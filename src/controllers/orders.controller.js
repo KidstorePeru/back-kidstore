@@ -1,6 +1,8 @@
 // src/controllers/orders.controller.js
 import pool from '../db.js';
 import { sendOrderEmails } from './email.controller.js';
+import { sendEmail } from '../services/email.service.js';
+import { trackLinksEmail } from '../emails/templates.js';
 import { putObject, deleteObject } from '../lib/storage.js';
 import { addMessage } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
@@ -182,7 +184,7 @@ export const getMyOrdersController = async (req, res) => {
         const result = await pool.query(
             `SELECT
                 o.order_id, o.total, o.currency, o.payment_method,
-                o.status, o.form_data, o.created_at, o.updated_at,
+                o.status, o.form_data, o.created_at, o.updated_at, o.access_token, o.proof_key,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -213,6 +215,10 @@ export const getMyOrdersController = async (req, res) => {
             createdAt:     row.created_at,
             updatedAt:     row.updated_at,
             items:         row.items.map((i) => ({ ...i, price: parseFloat(i.price) })),
+            // Enlace a la página del pedido (y su chat, si tiene comprobante). Es su propio pedido:
+            // la sesión ya demuestra que el correo es suyo.
+            trackToken:    row.access_token || null,
+            hasChat:       !!row.proof_key,
         }));
 
         res.status(200).json({ success: true, orders });
@@ -266,5 +272,48 @@ export const trackOrderController = async (req, res) => {
     } catch (err) {
         console.error('❌ Error consultando pedido:', err.message);
         res.status(500).json({ success: false, error: 'Error al consultar el pedido.' });
+    }
+};
+
+/* ── Reenviar los enlaces de seguimiento (cliente sin cuenta que perdió el correo) ──
+   Se envían SOLO al correo del pedido; la respuesta es siempre la misma, exista o no, para
+   no revelar qué correos compraron. */
+const LINK_STATUS = {
+    ES: { pending: 'Esperando pago', payment_review: 'Verificando el pago', processing: 'Pago confirmado', delivered: 'Entregado', rejected: 'Pago no confirmado', cancelled: 'Cancelado' },
+    EN: { pending: 'Awaiting payment', payment_review: 'Verifying payment', processing: 'Payment confirmed', delivered: 'Delivered', rejected: 'Payment not confirmed', cancelled: 'Cancelled' },
+};
+
+export const resendTrackLinksController = async (req, res) => {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 200) : '';
+    const lang = String(req.body?.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
+    if (!EMAIL_RE.test(email)) {
+        return res.status(400).json({ success: false, error: lang === 'EN' ? 'Enter a valid email.' : 'Escribe un correo válido.' });
+    }
+    // Respuesta inmediata e igual para todos; el envío sigue en segundo plano.
+    res.status(200).json({ success: true });
+    try {
+        const r = await pool.query(
+            `SELECT order_id, status, access_token, created_at, user_email
+               FROM orders
+              WHERE LOWER(user_email) = LOWER($1) AND access_token IS NOT NULL
+                AND created_at > NOW() - INTERVAL '90 days'
+              ORDER BY created_at DESC
+              LIMIT 10`,
+            [email],
+        );
+        if (r.rows.length === 0) return;
+        const mail = trackLinksEmail({
+            lang,
+            orders: r.rows.map((o) => ({
+                orderId: o.order_id,
+                date: new Date(o.created_at).toLocaleDateString(lang === 'EN' ? 'en-US' : 'es-PE', { dateStyle: 'medium', timeZone: 'America/Lima' }),
+                status: LINK_STATUS[lang][o.status] || o.status,
+                url: trackUrl(o.access_token),
+            })),
+        });
+        await sendEmail(r.rows[0].user_email, mail.subject, mail.html);
+        console.log(`📧 Enlaces de seguimiento reenviados (${r.rows.length} pedido/s)`);
+    } catch (err) {
+        console.error('❌ No se pudieron reenviar los enlaces de seguimiento:', err.message);
     }
 };

@@ -228,17 +228,17 @@ const ORDER_REVIEW = {
         subject: (id) => `Recibimos tu pedido #${id} — KidStore`,
         pre: (id) => `Recibimos tu pedido #${id} y tu comprobante. Estamos verificando el pago.`,
         eyebrow: 'Comprobante recibido',
-        lead: (id) => `Recibimos tu pedido <strong style="color:#171b2a;">#${id}</strong> y la captura de tu pago. Estamos verificándolo; en cuanto lo confirmemos te escribimos por WhatsApp para la entrega.`,
-        cta: 'Ver mi pedido',
-        after: 'En la página de tu pedido puedes ver en qué paso está. También te avisaremos por este medio.',
+        lead: (id) => `Recibimos tu pedido <strong style="color:#171b2a;">#${id}</strong> y la captura de tu pago. Estamos verificándolo; en cuanto lo confirmemos te avisamos en el chat de tu pedido para hacer la entrega.`,
+        cta: 'Ver mi pedido y chat',
+        after: '<strong style="color:#171b2a;">Guarda este correo:</strong> el botón de arriba es tu acceso al pedido y al chat, sin necesidad de cuenta. Si lo pierdes, pide el enlace de nuevo en kidstoreperu.com/mi-pedido con este mismo correo.',
     },
     EN: {
         subject: (id) => `We received your order #${id} — KidStore`,
         pre: (id) => `We received your order #${id} and your payment proof. We're verifying the payment.`,
         eyebrow: 'Payment proof received',
-        lead: (id) => `We received your order <strong style="color:#171b2a;">#${id}</strong> and your payment screenshot. We're verifying it; as soon as it's confirmed we'll message you on WhatsApp for the delivery.`,
-        cta: 'View my order',
-        after: "On your order page you can see which step it's on. We'll also let you know here.",
+        lead: (id) => `We received your order <strong style="color:#171b2a;">#${id}</strong> and your payment screenshot. We're verifying it; as soon as it's confirmed we'll let you know in your order chat to deliver it.`,
+        cta: 'View my order and chat',
+        after: '<strong style="color:#171b2a;">Keep this email:</strong> the button above is your access to the order and chat, no account needed. If you lose it, request the link again at kidstoreperu.com/mi-pedido with this same email.',
     },
 };
 
@@ -411,13 +411,13 @@ const STATUS_T = {
             h1: 'Estamos procesando tu pedido',
             lead: (id) => `Verificamos tu pago y ya estamos trabajando en tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te avisaremos por este medio en cuanto esté entregado.`,
         },
-        // Pedido con comprobante (pavos): toca entrar a la cuenta del cliente por WhatsApp.
+        // Pedido con comprobante (pavos): el cliente nos envía el acceso desde el chat del pedido.
         processing_proof: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
-            pre: (id) => `Confirmamos tu pago del pedido #${id}. Te escribimos por WhatsApp para la entrega.`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Envíanos el acceso a tu cuenta desde el chat.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te escribimos por WhatsApp para entrar a tu cuenta y hacer la entrega: ten tu celular a mano, puede llegarte un código de verificación que te pediremos.`,
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Para hacer la entrega, abre el chat de tu pedido y envíanos el acceso a tu cuenta con el botón seguro. Ten tu correo a mano: puede llegarte un código de verificación.`,
         },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
@@ -438,10 +438,11 @@ const STATUS_T = {
             pre: (id) => `Revisamos el comprobante del pedido #${id} y no pudimos confirmar el pago.`,
             eyebrow: 'Pago no confirmado',
             h1: 'No pudimos confirmar tu pago',
-            lead: (id) => `Revisamos el comprobante de tu pedido <strong style="color:#171b2a;">#${id}</strong> y no pudimos confirmar el pago. Si crees que es un error, escríbenos por WhatsApp y lo revisamos.`,
+            lead: (id) => `Revisamos el comprobante de tu pedido <strong style="color:#171b2a;">#${id}</strong> y no pudimos confirmar el pago. Si crees que es un error, envíanos otra captura desde el chat de tu pedido y lo revisamos.`,
             noteLabel: 'Motivo',
         },
         trackCta: 'Ver mi pedido',
+        trackCtaChat: 'Abrir mi pedido y chat',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -457,10 +458,10 @@ const STATUS_T = {
         },
         processing_proof: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
-            pre: (id) => `We confirmed your payment for order #${id}. We'll message you on WhatsApp for delivery.`,
+            pre: (id) => `We confirmed your payment for order #${id}. Send us your account access from the chat.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We'll message you on WhatsApp to access your account and deliver it: keep your phone handy, you may receive a verification code we'll ask you for.`,
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. To deliver it, open your order chat and send us your account access with the secure button. Keep your email handy: you may receive a verification code.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,
@@ -481,10 +482,11 @@ const STATUS_T = {
             pre: (id) => `We reviewed the payment proof for order #${id} and couldn't confirm the payment.`,
             eyebrow: 'Payment not confirmed',
             h1: "We couldn't confirm your payment",
-            lead: (id) => `We reviewed the payment proof for your order <strong style="color:#171b2a;">#${id}</strong> and couldn't confirm the payment. If you think this is a mistake, message us on WhatsApp and we'll look into it.`,
+            lead: (id) => `We reviewed the payment proof for your order <strong style="color:#171b2a;">#${id}</strong> and couldn't confirm the payment. If you think this is a mistake, send us another screenshot from your order chat and we'll look into it.`,
             noteLabel: 'Reason',
         },
         trackCta: 'View my order',
+        trackCtaChat: 'Open my order and chat',
     },
 };
 
@@ -525,7 +527,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
       </td></tr>` : ''}
       ${trackUrl ? `
       <tr><td style="padding:26px 36px 0;">
-        ${button(esc(trackUrl), T.trackCta)}
+        ${button(esc(trackUrl), proof ? T.trackCtaChat : T.trackCta)}
       </td></tr>` : ''}
       <tr><td style="padding:${trackUrl ? '12px' : '26px'} 36px 40px;">
         ${button(waHref, T.cta, 'whatsapp')}
@@ -593,4 +595,64 @@ export function chatMessageEmail({ orderId, name, text = '', image = false, lang
         subject: T.subject(orderId),
         html: renderEmail({ preheader: T.pre(orderId), content, lang }),
     };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Enlaces de seguimiento reenviados (el cliente sin cuenta perdió el correo del pedido)
+   ───────────────────────────────────────────────────────────── */
+
+const LINKS_T = {
+    ES: {
+        subject: 'Tus pedidos en KidStore',
+        pre: 'Aquí tienes los enlaces para ver tus pedidos y el chat.',
+        eyebrow: 'Tus pedidos',
+        h1: 'Aquí tienes tus pedidos',
+        lead: 'Nos pediste los enlaces de tus pedidos. Toca uno para ver en qué paso va y escribirnos por el chat:',
+        order: (id) => `Pedido #${id}`,
+        open: 'Abrir',
+        note: 'Si no fuiste tú, ignora este correo: nadie más puede ver tus pedidos.',
+        tip: '¿Quieres verlos siempre sin buscar correos? Crea tu cuenta en KidStore con este mismo correo y aparecerán en «Mis pedidos».',
+    },
+    EN: {
+        subject: 'Your KidStore orders',
+        pre: 'Here are the links to see your orders and chat.',
+        eyebrow: 'Your orders',
+        h1: 'Here are your orders',
+        lead: 'You asked for the links to your orders. Tap one to see its progress and message us in the chat:',
+        order: (id) => `Order #${id}`,
+        open: 'Open',
+        note: "If this wasn't you, just ignore this email: nobody else can see your orders.",
+        tip: 'Want to see them anytime? Create your KidStore account with this same email and they will show up in "My orders".',
+    },
+};
+
+/** @param {{ orders: { orderId: number|string, date: string, status: string, url: string }[], lang?: string }} p */
+export function trackLinksEmail({ orders, lang = 'ES' }) {
+    const T = LINKS_T[lang] || LINKS_T.ES;
+    const rows = orders.map((o) => `
+          <tr>
+            <td style="padding:12px 18px; border-top:1px solid #e6e9f1;">
+              <p style="margin:0; font-size:14px; font-weight:700; color:#171b2a;">${esc(T.order(o.orderId))}</p>
+              <p style="margin:2px 0 0; font-size:12px; color:#868ca0;">${esc(o.date)} · ${esc(o.status)}</p>
+            </td>
+            <td align="right" style="padding:12px 18px; border-top:1px solid #e6e9f1;">
+              <a href="${esc(o.url)}" style="display:inline-block; padding:8px 16px; border-radius:8px; background-color:#6846c5; color:#ffffff; font-size:13px; font-weight:700; text-decoration:none;">${T.open}</a>
+            </td>
+          </tr>`).join('');
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(T.lead)}
+      </td></tr>
+      <tr><td style="padding:18px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border:1px solid #e6e9f1; border-radius:12px; border-collapse:separate; overflow:hidden;">
+          ${rows}
+        </table>
+      </td></tr>
+      <tr><td style="padding:20px 36px 0;">${MUTED(T.tip)}</td></tr>
+      <tr><td style="padding:10px 36px 40px;">${MUTED(T.note)}</td></tr>
+    </table>`;
+    return { subject: T.subject, html: renderEmail({ preheader: T.pre, content, lang }) };
 }

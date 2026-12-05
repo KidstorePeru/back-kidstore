@@ -54,3 +54,14 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.equal(isOpenNow(new Date('2026-12-06T04:59:00Z')), true);
     assert.equal(isOpenNow(new Date('2026-12-06T05:30:00Z')), false);
 });
+
+test('correo con los enlaces de los pedidos: escapa y lista cada pedido', async () => {
+    const { trackLinksEmail } = await import('../src/emails/templates.js');
+    const m = trackLinksEmail({ lang: 'ES', orders: [
+        { orderId: 11, date: '5 dic 2026', status: 'Entregado', url: 'https://kidstoreperu.com/mi-pedido?c=a&b=<x>' },
+        { orderId: 22, date: '4 dic 2026', status: 'Pago confirmado', url: 'https://kidstoreperu.com/mi-pedido?c=b' },
+    ] });
+    assert.ok(m.html.includes('Pedido #11') && m.html.includes('Pedido #22'));
+    assert.ok(!m.html.includes('<x>'));
+    assert.equal(trackLinksEmail({ lang: 'EN', orders: [] }).subject, 'Your KidStore orders');
+});

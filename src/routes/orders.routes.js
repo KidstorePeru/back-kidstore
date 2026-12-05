@@ -1,6 +1,6 @@
 // src/routes/orders.routes.js
 import { Router } from 'express';
-import { saveOrderController, getMyOrdersController, trackOrderController } from '../controllers/orders.controller.js';
+import { saveOrderController, getMyOrdersController, trackOrderController, resendTrackLinksController } from '../controllers/orders.controller.js';
 import {
     customerMessagesController, customerSendController, customerAccessController, customerImageController,
 } from '../controllers/chat.controller.js';
@@ -27,6 +27,14 @@ router.get(
     '/orders/track/:token',
     rateLimit({ windowMs: 10 * 60 * 1000, max: 400, message: 'Demasiadas consultas. Espera unos minutos.' }),
     trackOrderController,
+);
+
+// "Perdí el enlace de mi pedido": se reenvían los enlaces al correo del pedido (si existe).
+// Límite bajo: cada intento manda un correo.
+router.post(
+    '/orders/track/resend',
+    rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Demasiados intentos. Espera unos minutos.' }),
+    resendTrackLinksController,
 );
 
 // Chat del pedido (solo pedidos con comprobante). La lectura espera hasta 25 s si no hay
