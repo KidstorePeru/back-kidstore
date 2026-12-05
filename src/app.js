@@ -29,6 +29,8 @@ const allowedOrigin = (origin) =>
     /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin) ||
     extraOrigins.includes(origin);
 app.use(cors({ origin: (origin, cb) => cb(null, allowedOrigin(origin)) }));
+// POST /orders puede traer la imagen del comprobante (base64, ~3 MB máx.); el resto, 200 kb.
+app.use('/orders', express.json({ limit: '4.5mb' }));
 app.use(express.json({ limit: '200kb' }));
 
 app.get('/health', (req, res) => res.status(200).json({ status: 'up' }));

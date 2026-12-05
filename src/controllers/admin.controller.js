@@ -3,6 +3,8 @@
 import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
+import { getObject } from '../lib/storage.js';
+import { trackUrl } from './orders.controller.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -21,6 +23,9 @@ export const getAllOrdersController = async (req, res) => {
           o.form_data,
           o.created_at,
           o.updated_at,
+          o.status_note,
+          (o.proof_key IS NOT NULL) AS has_proof,
+          o.access_token,
           COALESCE(
             json_agg(
               json_build_object(
@@ -50,6 +55,9 @@ export const getAllOrdersController = async (req, res) => {
       formData:      row.form_data || {},
       createdAt:     row.created_at,
       updatedAt:     row.updated_at,
+      statusNote:    row.status_note || null,
+      hasProof:      row.has_proof,
+      trackUrl:      row.access_token ? trackUrl(row.access_token) : null,
       items:         row.items,
     }));
 
@@ -94,7 +102,10 @@ export const getRegisteredUsersController = async (req, res) => {
 ══════════════════════════════════════════ */
 export const adminUpdateStatusController = async (req, res) => {
   const { id, status } = req.body || {};
-  const validStatuses = ['pending', 'processing', 'delivered', 'cancelled'];
+  // payment_review = pago por verificar (pedido con comprobante); rejected = pago no válido.
+  const validStatuses = ['pending', 'payment_review', 'processing', 'delivered', 'cancelled', 'rejected'];
+  // Motivo (se muestra al cliente) — obligatorio al rechazar.
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
 
   // Siempre por la PK interna: el número de pedido (order_id) puede repetirse entre clientes.
   if (!id || !status) {
@@ -103,6 +114,9 @@ export const adminUpdateStatusController = async (req, res) => {
   if (!validStatuses.includes(status)) {
     return res.status(400).json({ success: false, error: `Estado inválido. Valores: ${validStatuses.join(', ')}` });
   }
+  if (status === 'rejected' && !note) {
+    return res.status(400).json({ success: false, error: 'Escribe el motivo del rechazo (el cliente lo verá).' });
+  }
 
   try {
     const prev = await pool.query('SELECT status FROM orders WHERE id = $1', [id]);
@@ -110,10 +124,10 @@ export const adminUpdateStatusController = async (req, res) => {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
     }
     const result = await pool.query(
-      `UPDATE orders SET status = $1, updated_at = NOW()
+      `UPDATE orders SET status = $1, status_note = $3, updated_at = NOW()
         WHERE id = $2
-    RETURNING id, order_id, status, user_email, form_data, lang, updated_at`,
-      [status, id],
+    RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at`,
+      [status, id, status === 'rejected' ? note : null],
     );
     const order = result.rows[0];
 
@@ -144,8 +158,35 @@ async function notifyStatusChange(order) {
     status: order.status,
     items: items.rows,
     lang: order.lang === 'EN' ? 'EN' : 'ES',
+    note: order.status_note || '',
+    trackUrl: order.access_token ? trackUrl(order.access_token) : null,
+    proof: !!order.proof_key,
   });
   if (!mail) return; // "pending": no se avisa
   await sendEmail(order.user_email, mail.subject, mail.html);
   console.log(`📧 Aviso de estado "${order.status}" del pedido #${order.order_id} enviado a ${order.user_email}`);
 }
+
+/* ══════════════════════════════════════════
+   COMPROBANTE DE PAGO (imagen) — solo el panel
+══════════════════════════════════════════ */
+export const getOrderProofController = async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ success: false, error: 'id no válido.' });
+  try {
+    const r = await pool.query('SELECT proof_key, proof_type FROM orders WHERE id = $1', [id]);
+    const row = r.rows[0];
+    if (!row?.proof_key) return res.status(404).json({ success: false, error: 'Este pedido no tiene comprobante.' });
+    const file = await getObject(row.proof_key);
+    if (!file) return res.status(404).json({ success: false, error: 'No se encontró el archivo del comprobante.' });
+    res.set({
+      'Content-Type': row.proof_type || 'application/octet-stream',
+      'Cache-Control': 'private, max-age=300',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.status(200).send(file.body);
+  } catch (err) {
+    console.error('❌ Error leyendo comprobante:', err.message);
+    res.status(500).json({ success: false, error: 'Error al leer el comprobante.' });
+  }
+};

@@ -83,6 +83,14 @@ export const initDB = async () => {
             -- Idioma del cliente (ES / EN) para los correos de cambio de estado.
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS lang VARCHAR(2) DEFAULT 'ES';
 
+            -- Pedidos con comprobante (dic 2026): archivo del comprobante (R2 / disco), código
+            -- para que el cliente siga su pedido en /mi-pedido y motivo de rechazo.
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS proof_key    TEXT;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS proof_type   VARCHAR(40);
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS access_token VARCHAR(64);
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_note  TEXT;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_access_token ON orders(access_token);
+
             -- Migración anti-duplicados: si aún no existe la restricción única,
             -- borrar los pedidos duplicados (mismo email + order_id, se conserva
             -- el más antiguo — order_items cae en cascada) y añadir la restricción.

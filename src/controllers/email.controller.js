@@ -11,18 +11,18 @@ const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'no-reply@kidstoreperu.com';
  */
 export const sendOrderEmails = async ({
     email, customerName, orderId, total, items = [],
-    paymentMethod, formData = {}, currency = 'PEN', lang = 'ES',
+    paymentMethod, formData = {}, currency = 'PEN', lang = 'ES', review = false, trackUrl = null,
 }) => {
     const clientLang = String(lang).toUpperCase() === 'EN' ? 'EN' : 'ES';
     const phone = formData?.phone;
 
     const client = orderClientEmail({
         orderId, name: customerName, email, items, total,
-        currency, paymentMethod, formData, lang: clientLang,
+        currency, paymentMethod, formData, lang: clientLang, review, trackUrl,
     });
     const admin = orderAdminEmail({
         orderId, name: customerName, email, phone, items, total,
-        currency, paymentMethod, formData,
+        currency, paymentMethod, formData, review,
     });
 
     const [clientRes, adminRes] = await Promise.allSettled([

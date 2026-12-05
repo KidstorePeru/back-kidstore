@@ -222,8 +222,29 @@ const ORDER = {
     },
 };
 
-export function orderClientEmail({ orderId, name, email, items = [], total, currency = 'PEN', paymentMethod, formData = {}, lang = 'ES' }) {
-    const L = ORDER[lang] || ORDER.ES;
+// Pedido que ya llegó con su comprobante de pago: no hay que pedirle que lo envíe.
+const ORDER_REVIEW = {
+    ES: {
+        subject: (id) => `Recibimos tu pedido #${id} — KidStore`,
+        pre: (id) => `Recibimos tu pedido #${id} y tu comprobante. Estamos verificando el pago.`,
+        eyebrow: 'Comprobante recibido',
+        lead: (id) => `Recibimos tu pedido <strong style="color:#171b2a;">#${id}</strong> y la captura de tu pago. Estamos verificándolo; en cuanto lo confirmemos te escribimos por WhatsApp para la entrega.`,
+        cta: 'Ver mi pedido',
+        after: 'En la página de tu pedido puedes ver en qué paso está. También te avisaremos por este medio.',
+    },
+    EN: {
+        subject: (id) => `We received your order #${id} — KidStore`,
+        pre: (id) => `We received your order #${id} and your payment proof. We're verifying the payment.`,
+        eyebrow: 'Payment proof received',
+        lead: (id) => `We received your order <strong style="color:#171b2a;">#${id}</strong> and your payment screenshot. We're verifying it; as soon as it's confirmed we'll message you on WhatsApp for the delivery.`,
+        cta: 'View my order',
+        after: "On your order page you can see which step it's on. We'll also let you know here.",
+    },
+};
+
+export function orderClientEmail({ orderId, name, email, items = [], total, currency = 'PEN', paymentMethod, formData = {}, lang = 'ES', review = false, trackUrl = null }) {
+    const L = review ? { ...(ORDER[lang] || ORDER.ES), ...(ORDER_REVIEW[lang] || ORDER_REVIEW.ES),
+        h1: (ORDER[lang] || ORDER.ES).h1 } : (ORDER[lang] || ORDER.ES);
     const sym = currencySymbol(currency);
     const displayName = name && name !== String(email).split('@')[0] ? name : '';
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(L.waText(orderId))}`;
@@ -268,7 +289,7 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
       </td></tr>` : ''}
 
       <tr><td style="padding:28px 36px 8px;">
-        ${button(waHref, L.cta, 'whatsapp')}
+        ${review && trackUrl ? button(esc(trackUrl), L.cta) : button(waHref, L.cta, 'whatsapp')}
       </td></tr>
 
       <tr><td style="padding:16px 36px 40px;">
@@ -286,7 +307,7 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
    3. Aviso de pedido — ADMIN  (siempre en español)
    ───────────────────────────────────────────────────────────── */
 
-export function orderAdminEmail({ orderId, name, email, phone, items = [], total, currency = 'PEN', paymentMethod, formData = {} }) {
+export function orderAdminEmail({ orderId, name, email, phone, items = [], total, currency = 'PEN', paymentMethod, formData = {}, review = false }) {
     const sym = currencySymbol(currency);
     const notes = formData?.notes;
     const cleanPhone = String(phone || '').replace(/[^0-9]/g, '');
@@ -305,8 +326,9 @@ export function orderAdminEmail({ orderId, name, email, phone, items = [], total
     const content = `
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
       <tr><td style="padding:34px 36px 0;">
-        ${EYEBROW('Nuevo pedido')}
+        ${EYEBROW(review ? 'Nuevo pedido · pago por verificar' : 'Nuevo pedido')}
         ${H1(`Pedido #${esc(orderId)} · ${sym} ${Number(total).toFixed(2)}`)}
+        ${review ? LEAD('El cliente subió la captura de su pago. Revísala en el panel (Pedidos) y confirma o rechaza el pago.') : ''}
       </td></tr>
 
       <tr><td style="padding:20px 36px 0;">
@@ -389,6 +411,14 @@ const STATUS_T = {
             h1: 'Estamos procesando tu pedido',
             lead: (id) => `Verificamos tu pago y ya estamos trabajando en tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te avisaremos por este medio en cuanto esté entregado.`,
         },
+        // Pedido con comprobante (pavos): toca entrar a la cuenta del cliente por WhatsApp.
+        processing_proof: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Te escribimos por WhatsApp para la entrega.`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te escribimos por WhatsApp para entrar a tu cuenta y hacer la entrega: ten tu celular a mano, puede llegarte un código de verificación que te pediremos.`,
+        },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
             pre: (id) => `Completamos la entrega de tu pedido #${id}. ¡Gracias por tu compra!`,
@@ -403,6 +433,15 @@ const STATUS_T = {
             h1: 'Tu pedido fue cancelado',
             lead: (id) => `Tu pedido <strong style="color:#171b2a;">#${id}</strong> fue cancelado. Si crees que es un error o ya realizaste el pago, escríbenos por WhatsApp y lo revisamos.`,
         },
+        rejected: {
+            subject: (id) => `No pudimos confirmar el pago del pedido #${id} — KidStore`,
+            pre: (id) => `Revisamos el comprobante del pedido #${id} y no pudimos confirmar el pago.`,
+            eyebrow: 'Pago no confirmado',
+            h1: 'No pudimos confirmar tu pago',
+            lead: (id) => `Revisamos el comprobante de tu pedido <strong style="color:#171b2a;">#${id}</strong> y no pudimos confirmar el pago. Si crees que es un error, escríbenos por WhatsApp y lo revisamos.`,
+            noteLabel: 'Motivo',
+        },
+        trackCta: 'Ver mi pedido',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -415,6 +454,13 @@ const STATUS_T = {
             eyebrow: 'Order in progress',
             h1: "We're processing your order",
             lead: (id) => `We verified your payment and are working on your order <strong style="color:#171b2a;">#${id}</strong>. We'll let you know here as soon as it's delivered.`,
+        },
+        processing_proof: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id) => `We confirmed your payment for order #${id}. We'll message you on WhatsApp for delivery.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We'll message you on WhatsApp to access your account and deliver it: keep your phone handy, you may receive a verification code we'll ask you for.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,
@@ -430,12 +476,21 @@ const STATUS_T = {
             h1: 'Your order was cancelled',
             lead: (id) => `Your order <strong style="color:#171b2a;">#${id}</strong> was cancelled. If you think this is a mistake or you already paid, message us on WhatsApp and we'll look into it.`,
         },
+        rejected: {
+            subject: (id) => `We couldn't confirm the payment for order #${id} — KidStore`,
+            pre: (id) => `We reviewed the payment proof for order #${id} and couldn't confirm the payment.`,
+            eyebrow: 'Payment not confirmed',
+            h1: "We couldn't confirm your payment",
+            lead: (id) => `We reviewed the payment proof for your order <strong style="color:#171b2a;">#${id}</strong> and couldn't confirm the payment. If you think this is a mistake, message us on WhatsApp and we'll look into it.`,
+            noteLabel: 'Reason',
+        },
+        trackCta: 'View my order',
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES' }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
-    const S = T[status];
+    const S = (proof && status === 'processing' && T.processing_proof) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items
@@ -450,6 +505,15 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${LEAD(T.greeting(name))}
         ${LEAD(S.lead(orderId))}
       </td></tr>
+      ${status === 'rejected' && note ? `
+      <tr><td style="padding:14px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fef2f2; border-left:3px solid #dc2626; border-radius:0 8px 8px 0;">
+          <tr><td style="padding:12px 18px;">
+            <p style="margin:0 0 4px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#b91c1c;">${S.noteLabel}</p>
+            <p style="margin:0; font-size:14px; color:#171b2a; line-height:1.6;">${esc(note)}</p>
+          </td></tr>
+        </table>
+      </td></tr>` : ''}
       ${list ? `
       <tr><td style="padding:18px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
@@ -459,7 +523,11 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
           </td></tr>
         </table>
       </td></tr>` : ''}
-      <tr><td style="padding:26px 36px 40px;">
+      ${trackUrl ? `
+      <tr><td style="padding:26px 36px 0;">
+        ${button(esc(trackUrl), T.trackCta)}
+      </td></tr>` : ''}
+      <tr><td style="padding:${trackUrl ? '12px' : '26px'} 36px 40px;">
         ${button(waHref, T.cta, 'whatsapp')}
       </td></tr>
     </table>`;

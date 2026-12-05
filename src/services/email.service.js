@@ -18,6 +18,18 @@ const getResend = () => {
 };
 
 export const sendEmail = async (to, subject, html, replyTo) => {
+    // Solo en tu computadora (MAIL_PREVIEW_DIR, sin Resend): el correo se guarda como archivo
+    // HTML para verlo en el navegador en vez de enviarse.
+    if (process.env.MAIL_PREVIEW_DIR && !process.env.RESEND_API_KEY) {
+        const { mkdir, writeFile } = await import('node:fs/promises');
+        const { join } = await import('node:path');
+        await mkdir(process.env.MAIL_PREVIEW_DIR, { recursive: true });
+        const file = join(process.env.MAIL_PREVIEW_DIR,
+            `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(to).replace(/[^a-z0-9@._-]/gi, '_')}.html`);
+        await writeFile(file, `<!-- Para: ${to} | Asunto: ${subject} -->\n${html}`);
+        console.log(`📧 (local) correo "${subject}" → ${file}`);
+        return { id: 'local-preview' };
+    }
     const resend = getResend();
     if (!resend) {
         throw new Error('RESEND_API_KEY no configurada — correo no enviado');

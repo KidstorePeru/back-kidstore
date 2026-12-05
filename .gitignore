@@ -5,3 +5,7 @@ node_modules/
 local-mock.mjs
 local-mock-data.json
 local-mock.log
+# base de datos de pruebas local y comprobantes guardados en disco (desarrollo)
+.localdb/
+uploads/
+.env.local

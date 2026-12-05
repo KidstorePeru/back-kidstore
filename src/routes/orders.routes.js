@@ -1,6 +1,6 @@
 // src/routes/orders.routes.js
 import { Router } from 'express';
-import { saveOrderController, getMyOrdersController } from '../controllers/orders.controller.js';
+import { saveOrderController, getMyOrdersController, trackOrderController } from '../controllers/orders.controller.js';
 import { requireUser } from '../lib/session.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
 
@@ -17,5 +17,13 @@ router.post(
 // Historial del usuario con sesión (sus pedidos por el correo de su cuenta). El estado lo
 // cambia el administrador desde /admin/orders/status.
 router.get('/orders/me', requireUser, getMyOrdersController);
+
+// Seguimiento sin cuenta con el código del pedido (página /mi-pedido). La página lo consulta
+// cada pocos segundos mientras está abierta: el límite es amplio.
+router.get(
+    '/orders/track/:token',
+    rateLimit({ windowMs: 10 * 60 * 1000, max: 400, message: 'Demasiadas consultas. Espera unos minutos.' }),
+    trackOrderController,
+);
 
 export default router;

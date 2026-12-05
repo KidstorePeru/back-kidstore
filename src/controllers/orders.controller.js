@@ -1,6 +1,18 @@
 // src/controllers/orders.controller.js
 import pool from '../db.js';
 import { sendOrderEmails } from './email.controller.js';
+import { putObject, deleteObject } from '../lib/storage.js';
+import {
+    parseProof, proofKey, newAccessToken, PROOF_FLOW_KEY, itemNeedsProof,
+} from '../lib/paymentProof.js';
+
+const FRONT_URL = (process.env.FRONT_URL || 'https://www.kidstoreperu.com').replace(/\/$/, '');
+export const trackUrl = (token) => `${FRONT_URL}/mi-pedido?c=${encodeURIComponent(token)}`;
+
+async function proofFlowOn() {
+    const r = await pool.query('SELECT value FROM site_config WHERE key = $1', [PROOF_FLOW_KEY]);
+    return r.rows[0]?.value === true;
+}
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // EUR y Bizum se retiraron (nov 2026): los pedidos antiguos se conservan, pero no se aceptan nuevos.
@@ -56,24 +68,64 @@ export const saveOrderController = async (req, res) => {
     const currency = CURRENCIES.includes(order.currency) ? order.currency : 'PEN';
     const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
 
+    // Comprobante de pago: obligatorio si el interruptor del panel está encendido y el pedido
+    // lleva productos que lo exigen (por ahora, pavos). Con comprobante el pedido entra como
+    // "payment_review" (pago por verificar); sin él, como siempre ("pending").
+    let proof = null;
+    if (order.proof) {
+        proof = parseProof(order.proof);
+        if (proof.error) return res.status(400).json({ success: false, error: proof.error });
+    } else {
+        let needs = false;
+        try {
+            needs = items.some((i) => itemNeedsProof(i.id)) && await proofFlowOn();
+        } catch (err) {
+            console.error('❌ No se pudo leer el interruptor de comprobantes:', err.message);
+            return res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
+        }
+        if (needs) {
+            return res.status(400).json({ success: false, code: 'PROOF_REQUIRED', error: 'Sube la captura de tu pago para confirmar el pedido.' });
+        }
+    }
+    const status = proof ? 'payment_review' : 'pending';
+    const accessToken = newAccessToken();
+
+    // El archivo se guarda ANTES del pedido: si falla, el cliente ve el error y puede reintentar.
+    let storedKey = null;
+    if (proof) {
+        storedKey = proofKey(proof.ext);
+        try {
+            await putObject(storedKey, proof.buffer, proof.type);
+        } catch (err) {
+            console.error('❌ No se pudo guardar el comprobante:', err.message);
+            return res.status(503).json({ success: false, error: 'No pudimos guardar tu comprobante. Inténtalo de nuevo en unos minutos.' });
+        }
+    }
+    const discardProof = () => storedKey && deleteObject(storedKey).catch((e) => console.error('⚠️ Comprobante huérfano no borrado:', storedKey, e.message));
+
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
 
         // El estado inicial y la fecha los pone el servidor (no se aceptan del navegador).
         const orderResult = await client.query(
-            `INSERT INTO orders (order_id, user_email, total, currency, payment_method, status, form_data, lang)
-             VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
+            `INSERT INTO orders (order_id, user_email, total, currency, payment_method, status, form_data, lang,
+                                 proof_key, proof_type, access_token)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
              ON CONFLICT (user_email, order_id) DO NOTHING
              RETURNING id`,
-            [orderId, String(email).trim(), total, currency, String(order.paymentMethod).slice(0, 50), JSON.stringify(order.formData || {}), lang],
+            [orderId, String(email).trim(), total, currency, String(order.paymentMethod).slice(0, 50), status,
+             JSON.stringify(order.formData || {}), lang, storedKey, proof ? proof.type : null, accessToken],
         );
 
         // Sin fila devuelta = ya existía (reintento del checkout). No es un error
-        // y NO se reenvían los correos.
+        // y NO se reenvían los correos. Se devuelve su código de seguimiento.
         if (orderResult.rows.length === 0) {
             await client.query('ROLLBACK');
-            return res.status(200).json({ success: true, duplicate: true, message: 'Orden ya registrada.' });
+            discardProof();
+            const prev = await pool.query(
+                'SELECT access_token FROM orders WHERE user_email = $1 AND order_id = $2', [String(email).trim(), orderId]);
+            return res.status(200).json({ success: true, duplicate: true, token: prev.rows[0]?.access_token || null, message: 'Orden ya registrada.' });
         }
 
         const dbOrderId = orderResult.rows[0].id;
@@ -87,7 +139,7 @@ export const saveOrderController = async (req, res) => {
         }
 
         await client.query('COMMIT');
-        res.status(201).json({ success: true, id: dbOrderId, message: 'Orden guardada correctamente.' });
+        res.status(201).json({ success: true, id: dbOrderId, status, token: accessToken, message: 'Orden guardada correctamente.' });
 
         // Notificar (cliente + admin) fuera de la transacción y sin bloquear la
         // respuesta. Si Resend falla se registra pero el pedido ya está guardado.
@@ -102,9 +154,12 @@ export const saveOrderController = async (req, res) => {
             formData:      fd,
             items,
             lang,
+            review:        status === 'payment_review',
+            trackUrl:      trackUrl(accessToken),
         }).catch((err) => console.error('❌ Error enviando correos del pedido:', err?.message || err));
     } catch (err) {
         await client.query('ROLLBACK');
+        discardProof();
         console.error('❌ Error guardando orden:', err.message);
         res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
     } finally {
@@ -155,5 +210,52 @@ export const getMyOrdersController = async (req, res) => {
     } catch (err) {
         console.error('❌ Error obteniendo órdenes:', err.message);
         res.status(500).json({ success: false, error: 'Error al obtener órdenes.' });
+    }
+};
+
+/* ── Seguimiento del pedido sin cuenta (/mi-pedido?c=<código>) ──
+   El código es largo y aleatorio (se entrega solo al cliente: pantalla final y correos). No se
+   devuelve el correo ni el teléfono del cliente, solo lo necesario para ver el estado. */
+export const trackOrderController = async (req, res) => {
+    const token = String(req.params.token || '');
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+        return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
+    }
+    try {
+        const result = await pool.query(
+            `SELECT o.order_id, o.total, o.currency, o.payment_method, o.status, o.status_note,
+                    o.created_at, o.updated_at, (o.proof_key IS NOT NULL) AS has_proof,
+                    o.form_data->>'name' AS name, o.form_data->>'platform' AS platform,
+                    COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'price', oi.price,
+                             'quantity', oi.quantity, 'image', oi.image) ORDER BY oi.id)
+                             FILTER (WHERE oi.id IS NOT NULL), '[]') AS items
+               FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
+              WHERE o.access_token = $1
+              GROUP BY o.id`,
+            [token],
+        );
+        const row = result.rows[0];
+        if (!row) return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
+        res.set('Cache-Control', 'no-store');
+        res.status(200).json({
+            success: true,
+            order: {
+                orderId:       row.order_id,
+                total:         parseFloat(row.total),
+                currency:      row.currency,
+                paymentMethod: row.payment_method,
+                status:        row.status,
+                statusNote:    row.status === 'rejected' ? row.status_note || null : null,
+                hasProof:      row.has_proof,
+                name:          row.name || '',
+                platform:      row.platform || null,
+                createdAt:     row.created_at,
+                updatedAt:     row.updated_at,
+                items:         row.items.map((i) => ({ ...i, price: parseFloat(i.price) })),
+            },
+        });
+    } catch (err) {
+        console.error('❌ Error consultando pedido:', err.message);
+        res.status(500).json({ success: false, error: 'Error al consultar el pedido.' });
     }
 };

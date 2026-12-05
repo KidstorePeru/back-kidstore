@@ -6,6 +6,7 @@ import {
   getAllOrdersController,
   adminUpdateStatusController,
   getRegisteredUsersController,
+  getOrderProofController,
 } from '../controllers/admin.controller.js';
 import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
 
@@ -14,5 +15,6 @@ const router = Router();
 router.get('/admin/orders',          requireAdmin, getAllOrdersController);
 router.patch('/admin/orders/status', requireAdmin, adminUpdateStatusController);
 router.get('/admin/users',           requireAdmin, getRegisteredUsersController);
+router.get('/admin/orders/:id/proof', requireAdmin, getOrderProofController);
 
 export default router;
