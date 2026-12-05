@@ -48,6 +48,12 @@ export async function addMessage(orderId, { sender, kind = 'text', body = null, 
     return Number(r.rows[0].id);
 }
 
+/** Productos del pedido (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
+export async function orderProductIds(orderId) {
+    const r = await pool.query('SELECT product_id FROM order_items WHERE order_id = $1 ORDER BY id', [orderId]);
+    return r.rows.map((x) => x.product_id);
+}
+
 export async function countMessages(orderId) {
     const r = await pool.query('SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1', [orderId]);
     return r.rows[0].n;

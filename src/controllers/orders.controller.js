@@ -7,15 +7,17 @@ import { putObject, deleteObject } from '../lib/storage.js';
 import { addMessage } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import {
-    parseProof, proofKey, newAccessToken, PROOF_FLOW_KEY, itemNeedsProof,
+    parseProof, proofKey, newAccessToken, proofFlowKeyFor,
 } from '../lib/paymentProof.js';
 
 const FRONT_URL = (process.env.FRONT_URL || 'https://www.kidstoreperu.com').replace(/\/$/, '');
 export const trackUrl = (token) => `${FRONT_URL}/mi-pedido?c=${encodeURIComponent(token)}`;
 
-async function proofFlowOn() {
-    const r = await pool.query('SELECT value FROM site_config WHERE key = $1', [PROOF_FLOW_KEY]);
-    return r.rows[0]?.value === true;
+/** ¿Alguno de esos interruptores del panel está encendido? */
+async function proofFlowOn(keys) {
+    if (!keys.length) return false;
+    const r = await pool.query("SELECT 1 FROM site_config WHERE key = ANY($1::text[]) AND value = 'true'::jsonb LIMIT 1", [keys]);
+    return r.rowCount > 0;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -73,7 +75,7 @@ export const saveOrderController = async (req, res) => {
     const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
 
     // Comprobante de pago: obligatorio si el interruptor del panel está encendido y el pedido
-    // lleva productos que lo exigen (por ahora, pavos). Con comprobante el pedido entra como
+    // lleva productos que lo exigen (pavos, paquetes o pases de Fortnite, cada grupo con su interruptor). Con comprobante el pedido entra como
     // "payment_review" (pago por verificar); sin él, como siempre ("pending").
     let proof = null;
     if (order.proof) {
@@ -82,7 +84,8 @@ export const saveOrderController = async (req, res) => {
     } else {
         let needs = false;
         try {
-            needs = items.some((i) => itemNeedsProof(i.id)) && await proofFlowOn();
+            const keys = [...new Set(items.map((i) => proofFlowKeyFor(i.id)).filter(Boolean))];
+            needs = await proofFlowOn(keys);
         } catch (err) {
             console.error('❌ No se pudo leer el interruptor de comprobantes:', err.message);
             return res.status(500).json({ success: false, error: 'Error al guardar la orden.' });

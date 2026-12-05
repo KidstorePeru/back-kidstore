@@ -1,7 +1,7 @@
 // Comprobante de pago: validación de la imagen y textos de los correos (dic 2026).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseProof, proofKey, newAccessToken, itemNeedsProof, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
+import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, orderGroup, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -34,12 +34,27 @@ test('la clave del archivo no lleva datos del cliente y el código de seguimient
     assert.match(a, /^[A-Za-z0-9_-]{24}$/);
 });
 
-test('solo los pavos piden comprobante', () => {
+test('qué productos piden comprobante y con qué interruptor', () => {
     assert.ok(itemNeedsProof('pavos-800'));
     assert.ok(itemNeedsProof('pavos-13500'));
     assert.ok(!itemNeedsProof('pavos-800-extra'));
     assert.ok(!itemNeedsProof('club-fortnite'));
+    assert.ok(!itemNeedsProof('roblox-800'));
     assert.ok(!itemNeedsProof(undefined));
+    assert.equal(proofFlowKeyFor('pavos-800'), 'flow:comprobante');
+    assert.equal(proofFlowKeyFor('pack-dorado-tactico'), 'flow:comprobante:paquetes');
+    assert.equal(proofFlowKeyFor('mainframe-break-pack'), 'flow:comprobante:paquetes');
+    assert.equal(proofFlowKeyFor('club-xbox'), 'flow:comprobante:pases');
+    assert.equal(proofFlowKeyFor('pase-og'), 'flow:comprobante:pases');
+});
+
+test('cómo se entrega: regalo (pases), Xbox o acceso a la cuenta', () => {
+    assert.equal(deliveryKind(['pase-batalla', 'pase-og']), 'gift');
+    assert.equal(deliveryKind(['club-xbox']), 'xbox');
+    assert.equal(deliveryKind(['pase-og', 'pavos-800']), 'access'); // con acceso se puede todo
+    assert.equal(deliveryKind(['pack-dorado-tactico']), 'access');
+    assert.equal(orderGroup(['pavos-800', 'pavos-2400']), 'pavos');
+    assert.equal(orderGroup(['pavos-800', 'pase-og']), 'mixed');
 });
 
 test('correos de estado: pago confirmado con comprobante y rechazo con motivo', () => {

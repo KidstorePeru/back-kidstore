@@ -44,8 +44,15 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(r.startsWith('¡Hola, Ana!'));
     assert.ok(r.includes('#123') && r.includes('fuera de horario'));
     assert.ok(!autoText('received', { open: true }).includes('fuera de horario'));
-    assert.ok(autoText('confirmed', { pavos: true }).includes('Epic Games'));
-    assert.ok(!autoText('confirmed', { pavos: false }).includes('Epic'));
+    assert.ok(autoText('confirmed', {}).includes('tus V-Bucks') && autoText('confirmed', {}).includes('Epic Games'));
+    assert.ok(autoText('confirmed', { group: 'paquetes' }).includes('tu paquete'));
+    assert.ok(autoText('confirmed', { kind: 'xbox', group: 'club' }).includes('cuenta de Xbox'));
+    // Pases: regalo, sin contraseña, con el Epic ID
+    const gift = autoText('confirmed', { kind: 'gift', group: 'pases', epicId: 'Jugador123' });
+    assert.ok(gift.includes('«Jugador123»') && gift.includes('48 h') && !gift.includes('Enviar acceso'));
+    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('como regalo'));
+    assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
+    assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
     assert.ok(autoText('delivered', { lang: 'EN', name: 'Bo' }).includes('All set, Bo'));
     assert.equal(autoText('no-existe'), null);
     // Horario de Perú (UTC-5): 8:59 cerrado, 9:00 abierto, 23:59 abierto, 0:30 cerrado
@@ -101,4 +108,13 @@ test('cierre del chat tras la entrega: recibido, 48 h, problema y panel', async 
     assert.equal(chatClosure({ ...base, chat_state: 'open', delivered_at: h(200) }, now), null);
     assert.equal(chatClosure({ ...base, chat_state: 'open', received_at: h(0) }, now), null);
     assert.equal(chatClosure({ ...base, chat_state: 'closed' }, now), 'admin');
+});
+
+test('correo de pago confirmado de un pase: amistad y regalo, sin contraseña', async () => {
+    const { orderStatusEmail } = await import('../src/emails/templates.js');
+    const es = orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'gift' });
+    assert.ok(es.html.includes('solicitud de amistad') && !es.html.includes('botón seguro'));
+    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'gift', lang: 'EN' }).html.includes('friend request'));
+    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true }).html.includes('botón seguro'));
+    assert.ok(orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'gift' }).html.includes('acéptalo'));
 });

@@ -37,7 +37,50 @@ export function proofKey(ext) {
 export const newAccessToken = () => crypto.randomBytes(18).toString('base64url');
 
 // ── Qué pedidos exigen comprobante ─────────────────────────────────────────────
-// Interruptor del panel (site_config): "flow:comprobante" = true. Por ahora solo pavos de
-// Fortnite; para sumar productos se amplía esta función.
-export const PROOF_FLOW_KEY = 'flow:comprobante';
-export const itemNeedsProof = (productId) => /^pavos-\d+$/.test(String(productId || ''));
+// Productos de Fortnite con flujo de comprobante + chat, y un interruptor del panel por grupo
+// (site_config = true): pavos, paquetes y pases (pases incluye el Club de Fortnite).
+// Mismo criterio en el front: src/lib/paymentProof.ts.
+export const PROOF_FLOW_KEY = 'flow:comprobante'; // pavos (el primero; se mantiene el nombre)
+export const PROOF_FLOW_KEYS = {
+    pavos: PROOF_FLOW_KEY,
+    paquetes: 'flow:comprobante:paquetes',
+    pases: 'flow:comprobante:pases',
+};
+
+/** Grupo del producto: 'pavos' | 'paquetes' | 'club' | 'pases' | null (sin este flujo). */
+export function productGroup(productId) {
+    const id = String(productId || '');
+    if (/^pavos-\d+$/.test(id)) return 'pavos';
+    if (/^(pack-[a-z0-9-]+|[a-z0-9-]+-pack)$/.test(id)) return 'paquetes';
+    if (/^club-(turquia|xbox)$/.test(id)) return 'club';
+    if (/^pase-[a-z0-9-]+$/.test(id)) return 'pases';
+    return null;
+}
+
+/** Interruptor que manda en ese producto (null = ninguno). */
+export function proofFlowKeyFor(productId) {
+    const g = productGroup(productId);
+    if (!g) return null;
+    return g === 'club' ? PROOF_FLOW_KEYS.pases : PROOF_FLOW_KEYS[g];
+}
+
+export const itemNeedsProof = (productId) => proofFlowKeyFor(productId) !== null;
+
+/**
+ * Cómo se entrega el pedido:
+ *  - 'gift'   pases: regalo dentro del juego (amistad de 48 h en Epic), sin acceso a la cuenta
+ *  - 'xbox'   Club vía Xbox: entramos a su cuenta de Xbox
+ *  - 'access' el resto: entramos a su cuenta de Epic (o con la que inicia sesión en Fortnite)
+ */
+export function deliveryKind(productIds = []) {
+    const ids = productIds.map(String);
+    if (ids.length && ids.every((id) => productGroup(id) === 'pases')) return 'gift';
+    if (ids.includes('club-xbox')) return 'xbox';
+    return 'access';
+}
+
+/** Grupo del pedido completo: el de sus productos si todos son del mismo, o 'mixed'. */
+export function orderGroup(productIds = []) {
+    const groups = [...new Set(productIds.map(productGroup))];
+    return groups.length === 1 && groups[0] ? groups[0] : 'mixed';
+}

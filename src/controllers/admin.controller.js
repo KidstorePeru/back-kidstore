@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof } from '../lib/paymentProof.js';
+import { parseProof, deliveryKind } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
@@ -215,7 +215,7 @@ export const adminUpdateStatusController = async (req, res) => {
 };
 
 async function notifyStatusChange(order, { shot = false } = {}) {
-  const items = await pool.query('SELECT name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
+  const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
   const mail = orderStatusEmail({
     orderId: order.order_id,
     name: order.form_data?.name || '',
@@ -226,6 +226,7 @@ async function notifyStatusChange(order, { shot = false } = {}) {
     trackUrl: order.access_token ? trackUrl(order.access_token) : null,
     proof: !!order.proof_key,
     shot,
+    kind: deliveryKind(items.rows.map((i) => i.product_id)),
   });
   if (!mail) return; // "pending": no se avisa
   await sendEmail(order.user_email, mail.subject, mail.html);

@@ -411,13 +411,21 @@ const STATUS_T = {
             h1: 'Estamos procesando tu pedido',
             lead: (id) => `Verificamos tu pago y ya estamos trabajando en tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te avisaremos por este medio en cuanto esté entregado.`,
         },
-        // Pedido con comprobante (pavos): el cliente nos envía el acceso desde el chat del pedido.
+        // Pedido con comprobante: el cliente nos envía el acceso desde el chat del pedido.
         processing_proof: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
             pre: (id) => `Confirmamos tu pago del pedido #${id}. Envíanos el acceso a tu cuenta desde el chat.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
             lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Para hacer la entrega, abre el chat de tu pedido y envíanos el acceso a tu cuenta con el botón seguro. Ten tu correo a mano: puede llegarte un código de verificación.`,
+        },
+        // Pase (regalo): sin contraseña; solicitud de amistad + 48 h de Epic.
+        processing_gift: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Acepta nuestra solicitud de amistad en Fortnite.`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pase se entrega como regalo dentro de Fortnite: te enviaremos una solicitud de amistad, acéptala. Epic Games exige 48 h de amistad antes de poder enviar regalos (si ya somos amigos hace más de 48 h, te llega hoy). Todo te lo contamos en el chat de tu pedido.`,
         },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
@@ -445,6 +453,7 @@ const STATUS_T = {
         trackCtaChat: 'Abrir mi pedido y chat',
         shot: '📸 En el chat de tu pedido te dejamos la captura de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
+        giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -464,6 +473,13 @@ const STATUS_T = {
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
             lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. To deliver it, open your order chat and send us your account access with the secure button. Keep your email handy: you may receive a verification code.`,
+        },
+        processing_gift: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id) => `We confirmed your payment for order #${id}. Accept our friend request in Fortnite.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your pass is delivered as an in-game gift: we'll send you a friend request, please accept it. Epic Games requires 48 h of friendship before gifts can be sent (if we've been friends for more than 48 h, you'll get it today). We'll keep you posted in your order chat.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,
@@ -491,12 +507,14 @@ const STATUS_T = {
         trackCtaChat: 'Open my order and chat',
         shot: '📸 We left the delivery screenshot in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
+        giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access' }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
-    const S = (proof && status === 'processing' && T.processing_proof) || T[status];
+    const gift = kind === 'gift';
+    const S = (proof && status === 'processing' && (gift ? T.processing_gift : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items
@@ -511,6 +529,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${LEAD(T.greeting(name))}
         ${LEAD(S.lead(orderId))}
         ${status === 'delivered' && shot ? LEAD(T.shot) : ''}
+        ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
       </td></tr>
       ${status === 'rejected' && note ? `

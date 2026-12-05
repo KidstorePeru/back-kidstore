@@ -1,13 +1,14 @@
 // Mensajes automáticos del chat del pedido (dic 2026). Los escribe "KidStore" en cada paso para
 // que el cliente siempre sepa qué sigue, sin esperar a que alguien del equipo conteste:
 //   received  — al llegar el comprobante (con aviso si estamos fuera de horario)
-//   confirmed — pago confirmado: pide el acceso con el botón seguro
+//   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: solicitud de amistad)
 //   access    — el cliente envió el acceso
 //   delivered — pedido entregado (el acceso ya se borró)
 //   rejected  — pago no confirmado: cómo corregirlo
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
+import { deliveryKind, orderGroup } from './paymentProof.js';
 
 // Horario de atención (hora de Perú, UTC-5, sin horario de verano): 9:00 a. m. – 12:00 a. m.
 export const OPEN_HOUR = 9;
@@ -18,24 +19,42 @@ export function isOpenNow(date = new Date()) {
 
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0]?.slice(0, 30) || '';
 
+// Cómo se llama lo que compró, según el grupo del pedido (ver lib/paymentProof.js → orderGroup).
+const WHAT = {
+    ES: { pavos: 'tus V-Bucks', paquetes: 'tu paquete', club: 'tu Club de Fortnite', pases: 'tu pase', mixed: 'tu pedido' },
+    EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass', mixed: 'your order' },
+};
+const DONE = {
+    ES: { pavos: 'Tus V-Bucks ya están en tu cuenta', paquetes: 'Tu paquete ya está en tu cuenta', club: 'Tu Club de Fortnite ya está activo en tu cuenta',
+          pases: 'Tu pase ya está en tu cuenta', mixed: 'Tu pedido ya fue entregado' },
+    EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
+          pases: 'Your pass is in your account', mixed: 'Your order was delivered' },
+};
+
 const T = {
     ES: {
         received: ({ name, orderId, open }) =>
             `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
             'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.' +
             (open ? '' : '\n\n🌙 Ahora estamos fuera de horario (atendemos de 9:00 a. m. a 12:00 a. m., hora de Perú). Lo revisamos apenas abramos.'),
-        confirmed: ({ pavos }) =>
-            `Para cargar ${pavos ? 'tus V-Bucks' : 'tu pedido'} necesitamos entrar a ${pavos ? 'tu cuenta de Epic Games (la que usas en Fortnite)' : 'tu cuenta'}.\n\n` +
-            '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
-            '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
-        access: ({ pavos }) =>
+        confirmed: ({ kind, what, epicId }) => kind === 'gift'
+            ? `Tu pase se entrega como regalo dentro de Fortnite 🎁\n\n` +
+              `👉 Te enviaremos una solicitud de amistad${epicId ? ` a tu Epic ID «${epicId}»` : ''}: acéptala apenas te llegue.\n\n` +
+              'Epic Games exige 48 h de amistad antes de poder enviar regalos. Si ya somos amigos hace más de 48 h, te lo enviamos hoy mismo. ' +
+              'Ten activada la opción «Recibir regalos» en Fortnite. No necesitamos tu contraseña.'
+            : `Para cargar ${what} necesitamos entrar a ${kind === 'xbox' ? 'tu cuenta de Xbox (la vinculada a Epic Games)' : 'tu cuenta de Epic Games (la que usas en Fortnite)'}.\n\n` +
+              '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
+              '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
+        access: ({ kind }) =>
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
-            `Si ${pavos ? 'Epic Games' : 'el juego'} te envía un código de verificación a tu correo, escríbelo aquí. ` +
-            `Mientras tanto, no inicies sesión${pavos ? ' en Fortnite' : ''} ni cambies tu contraseña hasta que te avisemos.`,
-        delivered: ({ name, pavos, shot }) =>
-            `🎉 ¡Listo${name ? `, ${name}` : ''}! ${pavos ? 'Tus V-Bucks ya están en tu cuenta' : 'Tu pedido ya fue entregado'}.` +
-            (shot ? ' Arriba te dejamos la captura de la entrega 📸' : '') + '\n\n' +
-            'Por seguridad borramos el acceso que nos enviaste; si quieres, puedes cambiar tu contraseña. ¡Gracias por comprar en KidStore! 💜',
+            `Si ${kind === 'xbox' ? 'Xbox o Epic Games' : 'Epic Games'} te envía un código de verificación a tu correo, escríbelo aquí. ` +
+            'Mientras tanto, no inicies sesión en Fortnite ni cambies tu contraseña hasta que te avisemos.',
+        delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
+            ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Te enviamos ${what} como regalo. Acéptalo cuando te aparezca la notificación en Fortnite.` +
+              (shot ? ' Arriba te dejamos la captura del envío 📸' : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+            : `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.` +
+              (shot ? ' Arriba te dejamos la captura de la entrega 📸' : '') + '\n\n' +
+              'Por seguridad borramos el acceso que nos enviaste; si quieres, puedes cambiar tu contraseña. ¡Gracias por comprar en KidStore! 💜',
         rejected: () =>
             'Si crees que es un error, envíanos aquí otra captura del pago donde se vean el monto, la fecha y el n.º de operación, y lo revisamos. 🙏',
     },
@@ -44,27 +63,40 @@ const T = {
             `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
             "We're checking it and will let you know right here. You don't need to do anything else for now." +
             (open ? '' : "\n\n🌙 We're currently closed (we're open 9:00 AM – 12:00 AM, Peru time). We'll check it as soon as we open."),
-        confirmed: ({ pavos }) =>
-            `To load ${pavos ? 'your V-Bucks' : 'your order'} we need to log in to ${pavos ? 'your Epic Games account (the one you use in Fortnite)' : 'your account'}.\n\n` +
-            '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
-            '⚠️ Never type your password in a chat message.',
-        access: ({ pavos }) =>
+        confirmed: ({ kind, what, epicId }) => kind === 'gift'
+            ? 'Your pass is delivered as an in-game gift in Fortnite 🎁\n\n' +
+              `👉 We'll send you a friend request${epicId ? ` to your Epic ID "${epicId}"` : ''}: accept it as soon as it arrives.\n\n` +
+              "Epic Games requires 48 h of friendship before gifts can be sent. If we've been friends for more than 48 h, we'll send it today. " +
+              'Keep "Receive gifts" turned on in Fortnite. We don\'t need your password.'
+            : `To load ${what} we need to log in to ${kind === 'xbox' ? 'your Xbox account (the one linked to Epic Games)' : 'your Epic Games account (the one you use in Fortnite)'}.\n\n` +
+              '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
+              '⚠️ Never type your password in a chat message.',
+        access: ({ kind }) =>
             "🔒 We received your access securely. We're on it!\n\n" +
-            `If ${pavos ? 'Epic Games' : 'the game'} sends a verification code to your email, type it here. ` +
-            `Meanwhile, please don't log in${pavos ? ' to Fortnite' : ''} or change your password until we tell you.`,
-        delivered: ({ name, pavos, shot }) =>
-            `🎉 All set${name ? `, ${name}` : ''}! ${pavos ? 'Your V-Bucks are in your account' : 'Your order was delivered'}.` +
-            (shot ? ' We left you the delivery screenshot above 📸' : '') + '\n\n' +
-            "For your security we deleted the access you sent us; you can change your password if you like. Thanks for shopping at KidStore! 💜",
+            `If ${kind === 'xbox' ? 'Xbox or Epic Games' : 'Epic Games'} sends a verification code to your email, type it here. ` +
+            "Meanwhile, please don't log in to Fortnite or change your password until we tell you.",
+        delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
+            ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${what} as a gift. Accept it when the notification shows up in Fortnite.` +
+              (shot ? ' We left you a screenshot above 📸' : '') + '\n\nThanks for shopping at KidStore! 💜'
+            : `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.` +
+              (shot ? ' We left you the delivery screenshot above 📸' : '') + '\n\n' +
+              "For your security we deleted the access you sent us; you can change your password if you like. Thanks for shopping at KidStore! 💜",
         rejected: () =>
             "If you think this is a mistake, send us another screenshot of the payment here showing the amount, date and transaction number, and we'll check it. 🙏",
     },
 };
 
-/** Texto de un mensaje automático (exportado para las pruebas). */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', pavos = true, open = true, shot = false } = {}) {
-    const tpl = (T[lang] || T.ES)[key];
-    return tpl ? tpl({ name: firstName(name), orderId, pavos, open, shot }) : null;
+/**
+ * Texto de un mensaje automático (exportado para las pruebas).
+ * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: 'access'|'xbox'|'gift',
+ *           group?: string, epicId?: string, open?: boolean, shot?: boolean }} o
+ */
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', group = 'pavos', epicId = '', open = true, shot = false } = {}) {
+    const L = T[lang] ? lang : 'ES';
+    const tpl = T[L][key];
+    if (!tpl) return null;
+    const what = WHAT[L][group] || WHAT[L].mixed;
+    return tpl({ name: firstName(name), orderId, kind, group, what, epicId: String(epicId || '').trim().slice(0, 40), open, shot });
 }
 
 /**
@@ -74,8 +106,8 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', pavos = tr
  */
 export async function addAutoMessage(orderId, key, db = pool, { shot = false } = {}) {
     const r = await db.query(
-        `SELECT o.order_id, o.lang, o.form_data->>'name' AS name,
-                COALESCE(BOOL_AND(oi.product_id ~ '^pavos-'), TRUE) AS pavos
+        `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, o.form_data->>'gameName' AS epic_id,
+                COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products
            FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
           WHERE o.id = $1
           GROUP BY o.id`,
@@ -87,7 +119,9 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false } =
         lang: o.lang === 'EN' ? 'EN' : 'ES',
         name: o.name,
         orderId: o.order_id,
-        pavos: o.pavos,
+        kind: deliveryKind(o.products),
+        group: orderGroup(o.products),
+        epicId: o.epic_id,
         open: isOpenNow(),
         shot,
     });
