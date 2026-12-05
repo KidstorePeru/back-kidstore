@@ -188,7 +188,8 @@ export const adminReviewStatusController = async (req, res) => {
         if (status === 'approved' && !cur.rows[0].consent) {
             return res.status(409).json({ success: false, error: 'El cliente no aceptó que se publique: solo la ves tú.' });
         }
-        await pool.query('UPDATE order_reviews SET status = $2, moderated_at = NOW() WHERE id = $1', [id, status]);
+        const upd = await pool.query('UPDATE order_reviews SET status = $2, moderated_at = NOW() WHERE id = $1 RETURNING order_id', [id, status]);
+        notifyOrder(upd.rows[0].order_id); // el cliente ve "publicada" al instante
         pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
             ['review_status', JSON.stringify({ reviewId: id, status })]).catch(() => {});
         res.json({ success: true });

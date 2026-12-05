@@ -444,6 +444,7 @@ const STATUS_T = {
         trackCta: 'Ver mi pedido',
         trackCtaChat: 'Abrir mi pedido y chat',
         shot: '📸 En el chat de tu pedido te dejamos la captura de la entrega.',
+        reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -489,6 +490,7 @@ const STATUS_T = {
         trackCta: 'View my order',
         trackCtaChat: 'Open my order and chat',
         shot: '📸 We left the delivery screenshot in your order chat.',
+        reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
     },
 };
 
@@ -509,6 +511,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${LEAD(T.greeting(name))}
         ${LEAD(S.lead(orderId))}
         ${status === 'delivered' && shot ? LEAD(T.shot) : ''}
+        ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
       </td></tr>
       ${status === 'rejected' && note ? `
       <tr><td style="padding:14px 36px 0;">
