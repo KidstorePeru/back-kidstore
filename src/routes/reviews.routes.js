@@ -1,7 +1,7 @@
 // src/routes/reviews.routes.js — recepción, reseñas del cliente, moderación y lista pública.
 import { Router } from 'express';
 import {
-    customerReceivedController, customerReviewController,
+    customerReceivedController, customerReviewController, customerProblemController, adminChatStateController,
     adminReviewsController, adminReviewStatusController, adminReviewImageController,
     publicReviewsController, publicReviewImageController,
 } from '../controllers/reviews.controller.js';
@@ -14,6 +14,8 @@ const read = rateLimit({ windowMs: 10 * 60 * 1000, max: 300, message: 'Demasiada
 
 router.post('/orders/track/:token/received', write, customerReceivedController);
 router.post('/orders/track/:token/review',   write, customerReviewController);
+router.post('/orders/track/:token/problem',  write, customerProblemController);
+router.patch('/admin/orders/:id/chat',       requireAdmin, adminChatStateController);
 
 router.get('/admin/reviews',               requireAdmin, adminReviewsController);
 router.patch('/admin/reviews/:id',         requireAdmin, adminReviewStatusController);

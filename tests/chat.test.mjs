@@ -84,3 +84,21 @@ test('reseñas: en la web solo se ve el nombre y la inicial del apellido', async
     assert.equal(publicName(null), 'Cliente');
     assert.ok(publicName('X'.repeat(80)).length <= 24);
 });
+
+test('cierre del chat tras la entrega: recibido, 48 h, problema y panel', async () => {
+    const { chatClosure, CHAT_GRACE_HOURS } = await import('../src/lib/chat.js');
+    const now = Date.parse('2026-12-10T12:00:00Z');
+    const h = (n) => new Date(now - n * 3600_000).toISOString();
+    const base = { status: 'delivered', delivered_at: h(1), received_at: null, chat_state: null };
+    assert.equal(chatClosure({ ...base, status: 'processing' }, now), null);
+    assert.equal(chatClosure({ ...base, status: 'cancelled' }, now), 'cancelled');
+    assert.equal(chatClosure(base, now), null); // recién entregado: abierto
+    assert.equal(chatClosure({ ...base, received_at: h(0) }, now), 'received');
+    assert.equal(chatClosure({ ...base, delivered_at: h(CHAT_GRACE_HOURS) }, now), 'timeout');
+    // Sin delivered_at (pedidos antiguos) se usa updated_at
+    assert.equal(chatClosure({ ...base, delivered_at: null, updated_at: h(CHAT_GRACE_HOURS + 1) }, now), 'timeout');
+    // "Tengo un problema" o reabierto en el panel: sigue abierto aunque pasen las 48 h
+    assert.equal(chatClosure({ ...base, chat_state: 'open', delivered_at: h(200) }, now), null);
+    assert.equal(chatClosure({ ...base, chat_state: 'open', received_at: h(0) }, now), null);
+    assert.equal(chatClosure({ ...base, chat_state: 'closed' }, now), 'admin');
+});

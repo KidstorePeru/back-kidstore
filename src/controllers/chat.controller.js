@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
-import { addMessage, listMessages, countMessages, chatImageKey, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
+import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
@@ -18,7 +18,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
                     form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at,
-                    received_at`;
+                    received_at, delivered_at, chat_state`;
 
 export async function orderByToken(token) {
     if (!TOKEN_RE.test(String(token || ''))) return null;
@@ -27,7 +27,7 @@ export async function orderByToken(token) {
     return o?.proof_key ? o : null; // el chat solo existe en pedidos con comprobante
 }
 
-async function orderById(id) {
+export async function orderById(id) {
     const n = Number(id);
     if (!Number.isInteger(n) || n < 1) return null;
     const r = await pool.query(`SELECT ${ORDER_COLS} FROM orders WHERE id = $1`, [n]);
@@ -106,12 +106,20 @@ async function readChat(req, res, load, viewer) {
         }
 
         res.set('Cache-Control', 'no-store');
-        const base = { success: true, messages, order: orderState(order), ...(await deliveryState(order)) };
+        const closed = chatClosure(order);
+        const chat = {
+            closed, // null = abierto
+            state: order.chat_state || 'auto',
+            // Avisó de un problema tras la entrega y aún no confirma que lo recibió.
+            problem: order.status === 'delivered' && order.chat_state === 'open' && !order.received_at,
+        };
+        const base = { success: true, messages, order: orderState(order), chat, ...(await deliveryState(order)) };
         if (viewer === 'customer') {
             return res.json({
                 ...base,
+                orderId: order.order_id,
                 seenByAdmin: Number(order.admin_seen_msg),
-                canWrite: order.status !== 'cancelled',
+                canWrite: !closed,
                 canSendAccess: ACCESS_STATUSES.includes(order.status) && vaultReady(),
             });
         }
@@ -190,6 +198,9 @@ export const customerSendController = async (req, res) => {
         const order = await orderByToken(req.params.token);
         if (!order) return notFound(res);
         if (order.status === 'cancelled') return res.status(409).json({ success: false, error: 'Este pedido fue cancelado.' });
+        if (chatClosure(order)) {
+            return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Si necesitas ayuda, escríbenos por WhatsApp.' });
+        }
         await sendMessage(req, res, order, 'customer');
     } catch (err) {
         console.error('❌ Chat (cliente) envío:', err.message);

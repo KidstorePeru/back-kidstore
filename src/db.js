@@ -114,6 +114,11 @@ export const initDB = async () => {
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_emailed_at   TIMESTAMPTZ;
             -- El cliente confirmó que recibió su pedido (botón en Mi pedido).
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS received_at       TIMESTAMPTZ;
+            -- Cierre del chat tras la entrega (ver lib/chat.js → chatClosure):
+            --   delivered_at = cuándo se marcó entregado (cuenta las 48 h)
+            --   chat_state   = NULL (automático) | 'open' (problema / reabierto) | 'closed' (cerrado por el admin)
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at      TIMESTAMPTZ;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_state        VARCHAR(10);
 
             -- Reseñas (dic 2026): una por pedido entregado. Solo se publican si el cliente lo
             -- aceptó (consent) y el administrador la aprobó (status = 'approved').

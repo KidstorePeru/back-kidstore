@@ -4,9 +4,9 @@
 //    entrega que le enviamos. Solo se publica si el cliente lo acepta y el administrador la aprueba.
 import pool from '../db.js';
 import { getObject } from '../lib/storage.js';
-import { addMessage } from '../lib/chat.js';
+import { addMessage, chatClosure } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
-import { orderByToken } from './chat.controller.js';
+import { orderByToken, orderById } from './chat.controller.js';
 
 export const MAX_REVIEW_COMMENT = 500;
 const notFound = (res) => res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
@@ -28,7 +28,10 @@ export const customerReceivedController = async (req, res) => {
         if (order.status !== 'delivered') {
             return res.status(409).json({ success: false, error: 'Tu pedido aún no figura como entregado.' });
         }
-        const r = await pool.query('UPDATE orders SET received_at = NOW() WHERE id = $1 AND received_at IS NULL RETURNING id', [order.id]);
+        // Confirmar la recepción cierra el chat (también si antes había avisado de un problema).
+        const r = await pool.query(
+            `UPDATE orders SET received_at = NOW(), chat_state = CASE WHEN chat_state = 'open' THEN NULL ELSE chat_state END
+              WHERE id = $1 AND received_at IS NULL RETURNING id`, [order.id]);
         if (r.rowCount) {
             await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'received' });
             notifyOrder(order.id);
@@ -37,6 +40,56 @@ export const customerReceivedController = async (req, res) => {
     } catch (err) {
         console.error('❌ Recepción no guardada:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
+    }
+};
+
+/** "Tengo un problema" tras la entrega: el chat sigue abierto hasta que lo cierres en el panel. */
+export const customerProblemController = async (req, res) => {
+    try {
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        if (order.status !== 'delivered') return res.json({ success: true }); // el chat ya está abierto
+        if (order.received_at) {
+            return res.status(409).json({ success: false, error: 'Ya confirmaste que lo recibiste. Escríbenos por WhatsApp.' });
+        }
+        if (chatClosure(order) === 'admin') {
+            return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Escríbenos por WhatsApp.' });
+        }
+        const r = await pool.query(
+            `UPDATE orders SET chat_state = 'open' WHERE id = $1 AND chat_state IS DISTINCT FROM 'open' RETURNING id`, [order.id]);
+        if (r.rowCount) {
+            await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'problem' });
+            notifyOrder(order.id);
+        }
+        res.json({ success: true });
+    } catch (err) {
+        console.error('❌ Aviso de problema no guardado:', err.message);
+        res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
+    }
+};
+
+/** Panel: reabrir o cerrar el chat de un pedido entregado. */
+export const adminChatStateController = async (req, res) => {
+    const state = req.body?.state;
+    if (!['open', 'closed'].includes(state)) return res.status(400).json({ success: false, error: 'Estado no válido.' });
+    try {
+        const order = await orderById(req.params.id);
+        if (!order) return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+        if (order.status !== 'delivered') {
+            return res.status(409).json({ success: false, error: 'Solo se puede abrir o cerrar el chat de un pedido entregado.' });
+        }
+        const wasClosed = !!chatClosure(order);
+        await pool.query('UPDATE orders SET chat_state = $2 WHERE id = $1', [order.id, state]);
+        if (wasClosed !== (state === 'closed')) {
+            await addMessage(order.id, { sender: 'system', kind: 'status', body: state === 'open' ? 'chat_open' : 'chat_closed' });
+        }
+        notifyOrder(order.id);
+        pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
+            ['chat_state', JSON.stringify({ orderId: order.id, state })]).catch(() => {});
+        res.json({ success: true });
+    } catch (err) {
+        console.error('❌ Chat: abrir/cerrar:', err.message);
+        res.status(500).json({ success: false, error: 'No se pudo cambiar el chat.' });
     }
 };
 
@@ -85,7 +138,9 @@ export const customerReviewController = async (req, res) => {
             [order.id, rating, comment || null, imageKey, imageType, publicName(order.name), product, consent, order.lang === 'EN' ? 'EN' : 'ES'],
         );
         // Dejar la reseña también confirma la recepción.
-        await pool.query('UPDATE orders SET received_at = NOW() WHERE id = $1 AND received_at IS NULL', [order.id]);
+        await pool.query(
+            `UPDATE orders SET received_at = NOW(), chat_state = CASE WHEN chat_state = 'open' THEN NULL ELSE chat_state END
+              WHERE id = $1 AND received_at IS NULL`, [order.id]);
         if (!prev.rows[0]) await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'reviewed', meta: { rating } });
         notifyOrder(order.id);
         res.status(prev.rows[0] ? 200 : 201).json({ success: true });

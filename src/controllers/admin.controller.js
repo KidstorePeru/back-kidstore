@@ -35,7 +35,7 @@ export const getAllOrdersController = async (req, res) => {
             WHERE m.order_id = o.id AND m.sender = 'customer' AND m.id > o.admin_seen_msg)::int AS chat_unread,
           (SELECT MAX(m.created_at) FROM order_messages m WHERE m.order_id = o.id) AS chat_last_at,
           (SELECT rv.status FROM order_reviews rv WHERE rv.order_id = o.id) AS review_status,
-          o.received_at,
+          o.received_at, o.delivered_at, o.chat_state,
           COALESCE(
             json_agg(
               json_build_object(
@@ -72,6 +72,8 @@ export const getAllOrdersController = async (req, res) => {
       chatLastAt:    row.chat_last_at || null,
       reviewStatus:  row.review_status || null,
       receivedAt:    row.received_at || null,
+      chatState:     row.chat_state || null,
+      deliveredAt:   row.delivered_at || null,
       items:         row.items,
     }));
 
@@ -158,7 +160,10 @@ export const adminUpdateStatusController = async (req, res) => {
       }
     }
     const result = await pool.query(
-      `UPDATE orders SET status = $1, status_note = $3, updated_at = NOW()
+      `UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
+              -- (aquí "status" es el estado anterior) hora de la entrega, para cerrar el chat a las 48 h
+              delivered_at = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NOW() ELSE delivered_at END,
+              chat_state   = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END
         WHERE id = $2
     RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at`,
       [status, id, status === 'rejected' ? note : null],

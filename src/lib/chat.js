@@ -12,6 +12,25 @@ export const MAX_TEXT = 1000;
 export const MAX_MESSAGES_PER_ORDER = 400;
 export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled'];
 
+// Tras la entrega el chat se cierra solo: cuando el cliente confirma que lo recibió o, si no
+// responde, a las 48 h. Si avisa de un problema (o lo reabres desde el panel) sigue abierto
+// hasta que lo cierres. Cerrado = se puede leer, pero el cliente ya no escribe.
+export const CHAT_GRACE_HOURS = 48;
+
+/**
+ * ¿Por qué está cerrado el chat? null = abierto.
+ * @returns {null | 'cancelled' | 'admin' | 'received' | 'timeout'}
+ */
+export function chatClosure(order, now = Date.now()) {
+    if (order.status === 'cancelled') return 'cancelled';
+    if (order.status !== 'delivered') return null;
+    if (order.chat_state === 'open') return null;
+    if (order.chat_state === 'closed') return 'admin';
+    if (order.received_at) return 'received';
+    const since = new Date(order.delivered_at || order.updated_at).getTime();
+    return now - since >= CHAT_GRACE_HOURS * 3600_000 ? 'timeout' : null;
+}
+
 /** Ruta de una imagen del chat en el almacenamiento (R2 / disco). */
 export function chatImageKey(ext) {
     const d = new Date();
