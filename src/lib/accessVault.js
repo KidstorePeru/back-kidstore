@@ -1,0 +1,47 @@
+// Acceso a la cuenta del cliente (correo/usuario + contraseña) enviado con el botón seguro del
+// chat. Se guarda CIFRADO (AES-256-GCM) y solo el panel lo descifra; se borra al terminar el
+// pedido (entregado / rechazado / cancelado) o a las 24 h, lo que ocurra antes.
+//
+// Clave: CHAT_VAULT_KEY si existe; si no, se deriva de ADMIN_SESSION_TOKEN (secreto que solo
+// vive en el servidor, nunca en la base de datos). Cambiar esa variable solo afecta a los
+// accesos que aún no se han borrado (máximo 24 h).
+import crypto from 'node:crypto';
+
+export const ACCESS_TTL_HOURS = 24;
+
+let cached = null;
+function key() {
+    if (cached) return cached;
+    const raw = process.env.CHAT_VAULT_KEY || process.env.ADMIN_SESSION_TOKEN || '';
+    if (!raw) return null;
+    cached = Buffer.from(crypto.hkdfSync('sha256', raw, 'kidstore-chat', 'account-access-v1', 32));
+    return cached;
+}
+
+export const vaultReady = () => key() !== null;
+
+/** @param {{ login: string, password: string }} data */
+export function sealAccess(data) {
+    const k = key();
+    if (!k) throw new Error('Cifrado no configurado.');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', k, iv);
+    const enc = Buffer.concat([cipher.update(JSON.stringify(data), 'utf8'), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
+}
+
+/** @returns {{ login: string, password: string } | null} */
+export function openAccess(sealed) {
+    const k = key();
+    if (!k || !sealed) return null;
+    try {
+        const buf = Buffer.from(sealed, 'base64');
+        const decipher = crypto.createDecipheriv('aes-256-gcm', k, buf.subarray(0, 12));
+        decipher.setAuthTag(buf.subarray(12, 28));
+        const out = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString('utf8');
+        const data = JSON.parse(out);
+        return { login: String(data.login || ''), password: String(data.password || '') };
+    } catch {
+        return null;
+    }
+}

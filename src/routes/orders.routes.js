@@ -1,6 +1,9 @@
 // src/routes/orders.routes.js
 import { Router } from 'express';
 import { saveOrderController, getMyOrdersController, trackOrderController } from '../controllers/orders.controller.js';
+import {
+    customerMessagesController, customerSendController, customerAccessController, customerImageController,
+} from '../controllers/chat.controller.js';
 import { requireUser } from '../lib/session.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
 
@@ -24,6 +27,19 @@ router.get(
     '/orders/track/:token',
     rateLimit({ windowMs: 10 * 60 * 1000, max: 400, message: 'Demasiadas consultas. Espera unos minutos.' }),
     trackOrderController,
+);
+
+// Chat del pedido (solo pedidos con comprobante). La lectura espera hasta 25 s si no hay
+// mensajes nuevos ("long polling"): ~25 consultas cada 10 min por página abierta.
+const chatRead = rateLimit({ windowMs: 10 * 60 * 1000, max: 600, message: 'Demasiadas consultas. Espera unos minutos.' });
+const chatWrite = rateLimit({ windowMs: 10 * 60 * 1000, max: 60, message: 'Estás enviando muchos mensajes. Espera unos minutos.' });
+router.get('/orders/track/:token/messages', chatRead, customerMessagesController);
+router.post('/orders/track/:token/messages', chatWrite, customerSendController);
+router.get('/orders/track/:token/messages/:mid/image', chatRead, customerImageController);
+router.post(
+    '/orders/track/:token/access',
+    rateLimit({ windowMs: 10 * 60 * 1000, max: 10, message: 'Demasiados intentos. Espera unos minutos.' }),
+    customerAccessController,
 );
 
 export default router;

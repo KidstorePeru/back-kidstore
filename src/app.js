@@ -3,6 +3,7 @@ import express from 'express';
 import cors    from 'cors';
 import dotenv  from 'dotenv';
 import { initDB } from './db.js';
+import { sweepExpiredAccess } from './lib/chat.js';
 
 import verificationRoutes from './routes/verification.routes.js';
 import ordersRoutes       from './routes/orders.routes.js';
@@ -31,6 +32,7 @@ const allowedOrigin = (origin) =>
 app.use(cors({ origin: (origin, cb) => cb(null, allowedOrigin(origin)) }));
 // POST /orders puede traer la imagen del comprobante (base64, ~3 MB máx.); el resto, 200 kb.
 app.use('/orders', express.json({ limit: '4.5mb' }));
+app.use('/admin/orders', express.json({ limit: '4.5mb' })); // imágenes del chat desde el panel
 app.use(express.json({ limit: '200kb' }));
 
 app.get('/health', (req, res) => res.status(200).json({ status: 'up' }));
@@ -60,6 +62,12 @@ initDB()
         app.listen(PORT, () => {
             console.log(`🚀 Servidor corriendo en el puerto ${PORT}`);
         });
+        // Accesos a cuentas guardados en el chat: se borran solos a las 24 h.
+        const sweep = () => sweepExpiredAccess()
+            .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) de chat borrados por antigüedad`); })
+            .catch((err) => console.error('❌ Limpieza de accesos del chat:', err.message));
+        sweep();
+        setInterval(sweep, 10 * 60 * 1000).unref();
     })
     .catch((err) => {
         console.error('❌ No se pudo conectar a la BD:', err.message);

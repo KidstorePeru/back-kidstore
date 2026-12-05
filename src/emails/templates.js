@@ -537,3 +537,60 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         html: renderEmail({ preheader: S.pre(orderId), content, lang }),
     };
 }
+
+/* ─────────────────────────────────────────────────────────────
+   Mensaje nuevo en el chat del pedido (el cliente no tenía la página abierta)
+   ───────────────────────────────────────────────────────────── */
+
+const CHAT_T = {
+    ES: {
+        subject: (id) => `Tienes un mensaje sobre tu pedido #${id} — KidStore`,
+        pre: (id) => `Te escribimos sobre tu pedido #${id}. Respóndenos desde el chat.`,
+        eyebrow: 'Mensaje nuevo',
+        h1: 'Te escribimos sobre tu pedido',
+        lead: (id) => `Tienes un mensaje nuevo en el chat de tu pedido <strong style="color:#171b2a;">#${id}</strong>:`,
+        image: '📷 Te enviamos una imagen.',
+        cta: 'Responder en el chat',
+        note: 'Para que tu entrega sea rápida, mantén abierta la página del pedido mientras coordinamos.',
+    },
+    EN: {
+        subject: (id) => `You have a message about your order #${id} — KidStore`,
+        pre: (id) => `We wrote to you about order #${id}. Reply from the chat.`,
+        eyebrow: 'New message',
+        h1: 'We wrote to you about your order',
+        lead: (id) => `You have a new message in the chat of your order <strong style="color:#171b2a;">#${id}</strong>:`,
+        image: '📷 We sent you an image.',
+        cta: 'Reply in the chat',
+        note: 'For a faster delivery, keep the order page open while we coordinate.',
+    },
+};
+
+export function chatMessageEmail({ orderId, name, text = '', image = false, lang = 'ES', trackUrl }) {
+    const T = CHAT_T[lang] || CHAT_T.ES;
+    const greeting = STATUS_T[lang]?.greeting || STATUS_T.ES.greeting;
+    const preview = text ? esc(text.length > 400 ? `${text.slice(0, 400)}…` : text).replace(/\n/g, '<br>') : T.image;
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(greeting(name))}
+        ${LEAD(T.lead(orderId))}
+      </td></tr>
+      <tr><td style="padding:12px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f3f0fc; border-left:3px solid #6846c5; border-radius:0 8px 8px 0;">
+          <tr><td style="padding:14px 18px; font-size:15px; line-height:1.6; color:#171b2a;">${preview}</td></tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:26px 36px 0;">
+        ${button(esc(trackUrl), T.cta)}
+      </td></tr>
+      <tr><td style="padding:16px 36px 40px; text-align:center;">
+        ${MUTED(T.note)}
+      </td></tr>
+    </table>`;
+    return {
+        subject: T.subject(orderId),
+        html: renderEmail({ preheader: T.pre(orderId), content, lang }),
+    };
+}

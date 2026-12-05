@@ -5,6 +5,8 @@ import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { getObject } from '../lib/storage.js';
 import { trackUrl } from './orders.controller.js';
+import { addMessage, purgeAccess, FINAL_STATUSES } from '../lib/chat.js';
+import { notifyOrder } from '../lib/chatBus.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -26,6 +28,10 @@ export const getAllOrdersController = async (req, res) => {
           o.status_note,
           (o.proof_key IS NOT NULL) AS has_proof,
           o.access_token,
+          -- Chat: mensajes del cliente sin leer y fecha del último mensaje.
+          (SELECT COUNT(*) FROM order_messages m
+            WHERE m.order_id = o.id AND m.sender = 'customer' AND m.id > o.admin_seen_msg)::int AS chat_unread,
+          (SELECT MAX(m.created_at) FROM order_messages m WHERE m.order_id = o.id) AS chat_last_at,
           COALESCE(
             json_agg(
               json_build_object(
@@ -58,6 +64,8 @@ export const getAllOrdersController = async (req, res) => {
       statusNote:    row.status_note || null,
       hasProof:      row.has_proof,
       trackUrl:      row.access_token ? trackUrl(row.access_token) : null,
+      chatUnread:    row.chat_unread || 0,
+      chatLastAt:    row.chat_last_at || null,
       items:         row.items,
     }));
 
@@ -130,6 +138,20 @@ export const adminUpdateStatusController = async (req, res) => {
       [status, id, status === 'rejected' ? note : null],
     );
     const order = result.rows[0];
+
+    // Chat del pedido: aviso del cambio de estado y, al terminar, se borra el acceso a la cuenta.
+    if (order.proof_key && prev.rows[0].status !== status) {
+      try {
+        await addMessage(order.id, { sender: 'system', kind: 'status', body: status, meta: status === 'rejected' ? { note } : null });
+        if (FINAL_STATUSES.includes(status)) {
+          const purged = await purgeAccess(order.id);
+          if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
+        }
+      } catch (err) {
+        console.error('❌ Chat: aviso de estado no guardado:', err.message);
+      }
+      notifyOrder(order.id);
+    }
 
     res.status(200).json({
       success: true,

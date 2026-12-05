@@ -1,0 +1,74 @@
+// Chat del pedido (dic 2026): mensajes entre el cliente (página /mi-pedido) y el panel.
+// Solo existe en pedidos con comprobante. Tipos de mensaje:
+//   text   — texto
+//   image  — imagen (R2 / disco); el comprobante inicial también se muestra así
+//   status — cambio de estado (lo escribe el sistema): body = estado, meta.note = motivo
+//   access — acceso a la cuenta cifrado (ver accessVault.js); se borra al terminar el pedido
+import pool from '../db.js';
+import { ACCESS_TTL_HOURS } from './accessVault.js';
+
+export const MAX_TEXT = 1000;
+export const MAX_MESSAGES_PER_ORDER = 400;
+export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled'];
+
+/** @param {import('pg').Pool | import('pg').PoolClient} [db] */
+export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null }, db = pool) {
+    const r = await db.query(
+        `INSERT INTO order_messages (order_id, sender, kind, body, meta, image_key, image_type, secret_enc)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id`,
+        [orderId, sender, kind, body, meta ? JSON.stringify(meta) : null, imageKey, imageType, secret],
+    );
+    return Number(r.rows[0].id);
+}
+
+export async function countMessages(orderId) {
+    const r = await pool.query('SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1', [orderId]);
+    return r.rows[0].n;
+}
+
+/** Mensajes con id > after (en orden). El contenido del acceso nunca sale de aquí. */
+export async function listMessages(orderId, after = 0) {
+    const r = await pool.query(
+        `SELECT id, sender, kind, body, meta, (image_key IS NOT NULL) AS has_image, created_at,
+                (secret_enc IS NOT NULL AND created_at > NOW() - make_interval(hours => $3)) AS access_available
+           FROM order_messages
+          WHERE order_id = $1 AND id > $2
+          ORDER BY id
+          LIMIT ${MAX_MESSAGES_PER_ORDER}`,
+        [orderId, after, ACCESS_TTL_HOURS],
+    );
+    return r.rows.map((m) => ({
+        id: Number(m.id),
+        from: m.sender,
+        kind: m.kind,
+        text: m.kind === 'text' ? m.body : undefined,
+        status: m.kind === 'status' ? m.body : undefined,
+        note: m.meta?.note || undefined,
+        proof: m.meta?.proof === true || undefined,
+        hasImage: m.has_image || undefined,
+        accessAvailable: m.kind === 'access' ? m.access_available : undefined,
+        at: m.created_at,
+    }));
+}
+
+/** Borra el acceso guardado de un pedido (al terminarlo). Devuelve cuántos se borraron. */
+export async function purgeAccess(orderId, db = pool) {
+    const r = await db.query(
+        `UPDATE order_messages SET secret_enc = NULL
+          WHERE order_id = $1 AND kind = 'access' AND secret_enc IS NOT NULL`,
+        [orderId],
+    );
+    return r.rowCount;
+}
+
+/** Borra los accesos con más de 24 h (se llama cada pocos minutos desde app.js). */
+export async function sweepExpiredAccess() {
+    const r = await pool.query(
+        `UPDATE order_messages SET secret_enc = NULL
+          WHERE kind = 'access' AND secret_enc IS NOT NULL
+            AND created_at < NOW() - make_interval(hours => $1)`,
+        [ACCESS_TTL_HOURS],
+    );
+    return r.rowCount;
+}

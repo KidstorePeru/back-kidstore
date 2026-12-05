@@ -91,6 +91,28 @@ export const initDB = async () => {
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_note  TEXT;
             CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_access_token ON orders(access_token);
 
+            -- Chat del pedido (dic 2026): mensajes entre el cliente y el panel. secret_enc guarda
+            -- el acceso a la cuenta CIFRADO y se vacía al terminar el pedido o a las 24 h.
+            CREATE TABLE IF NOT EXISTS order_messages (
+                id          BIGSERIAL    PRIMARY KEY,
+                order_id    INTEGER      NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+                sender      VARCHAR(10)  NOT NULL,
+                kind        VARCHAR(10)  NOT NULL DEFAULT 'text',
+                body        TEXT,
+                meta        JSONB,
+                image_key   TEXT,
+                image_type  VARCHAR(40),
+                secret_enc  TEXT,
+                created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_order_messages_order ON order_messages(order_id, id);
+            CREATE INDEX IF NOT EXISTS idx_order_messages_secret ON order_messages(created_at) WHERE secret_enc IS NOT NULL;
+            -- Último mensaje visto por cada lado, última visita del cliente y último aviso por correo.
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS admin_seen_msg    BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_seen_msg BIGINT NOT NULL DEFAULT 0;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_seen_at  TIMESTAMPTZ;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_emailed_at   TIMESTAMPTZ;
+
             -- Migración anti-duplicados: si aún no existe la restricción única,
             -- borrar los pedidos duplicados (mismo email + order_id, se conserva
             -- el más antiguo — order_items cae en cascada) y añadir la restricción.

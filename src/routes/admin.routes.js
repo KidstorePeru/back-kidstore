@@ -8,6 +8,9 @@ import {
   getRegisteredUsersController,
   getOrderProofController,
 } from '../controllers/admin.controller.js';
+import {
+  adminMessagesController, adminSendController, adminImageController, adminAccessController,
+} from '../controllers/chat.controller.js';
 import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
 
 const router = Router();
@@ -16,5 +19,10 @@ router.get('/admin/orders',          requireAdmin, getAllOrdersController);
 router.patch('/admin/orders/status', requireAdmin, adminUpdateStatusController);
 router.get('/admin/users',           requireAdmin, getRegisteredUsersController);
 router.get('/admin/orders/:id/proof', requireAdmin, getOrderProofController);
+// Chat del pedido
+router.get('/admin/orders/:id/messages',                 requireAdmin, adminMessagesController);
+router.post('/admin/orders/:id/messages',                requireAdmin, adminSendController);
+router.get('/admin/orders/:id/messages/:mid/image',      requireAdmin, adminImageController);
+router.get('/admin/orders/:id/messages/:mid/access',     requireAdmin, adminAccessController);
 
 export default router;

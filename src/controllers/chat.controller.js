@@ -1,0 +1,308 @@
+// Chat del pedido entre el cliente (/mi-pedido, con el código del pedido) y el panel.
+// Mensajes nuevos al instante con "long polling" (GET …/messages?after=<id>&wait=1).
+import pool from '../db.js';
+import { getObject, putObject, deleteObject } from '../lib/storage.js';
+import { parseProof } from '../lib/paymentProof.js';
+import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
+import { addMessage, listMessages, countMessages, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
+import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
+import { sendEmail } from '../services/email.service.js';
+import { chatMessageEmail } from '../emails/templates.js';
+import { trackUrl } from './orders.controller.js';
+import crypto from 'node:crypto';
+
+const WAIT_MS = 25_000;
+// El acceso a la cuenta solo se pide mientras el pedido está en curso.
+const ACCESS_STATUSES = ['payment_review', 'processing'];
+const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
+const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
+                    form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at`;
+
+async function orderByToken(token) {
+    if (!TOKEN_RE.test(String(token || ''))) return null;
+    const r = await pool.query(`SELECT ${ORDER_COLS} FROM orders WHERE access_token = $1`, [token]);
+    const o = r.rows[0];
+    return o?.proof_key ? o : null; // el chat solo existe en pedidos con comprobante
+}
+
+async function orderById(id) {
+    const n = Number(id);
+    if (!Number.isInteger(n) || n < 1) return null;
+    const r = await pool.query(`SELECT ${ORDER_COLS} FROM orders WHERE id = $1`, [n]);
+    const o = r.rows[0];
+    return o?.proof_key ? o : null;
+}
+
+const afterParam = (v) => {
+    const n = Number(v);
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+};
+
+const orderState = (o) => ({
+    status: o.status,
+    statusNote: o.status === 'rejected' ? o.status_note || null : null,
+    updatedAt: o.updated_at,
+});
+
+const notFound = (res) => res.status(404).json({ success: false, error: 'Chat no encontrado.' });
+
+/* ── Lectura (cliente y panel) ─────────────────────────────────────────────── */
+
+async function readChat(req, res, load, viewer) {
+    let order = await load();
+    if (!order) return notFound(res);
+    const after = afterParam(req.query.after);
+    const wantsWait = req.query.wait === '1';
+
+    const sub = wantsWait ? subscribeOrder(order.id) : null;
+    try {
+        let messages = await listMessages(order.id, after);
+        // Sin novedades: se espera hasta que alguien escriba o cambie el estado (máx. 25 s).
+        // Si el estado cambió mientras tanto (updatedAt distinto), se responde enseguida.
+        const knownUpdate = req.query.since ? String(req.query.since) : null;
+        const stateChanged = knownUpdate && new Date(order.updated_at).toISOString() !== knownUpdate;
+        if (sub && messages.length === 0 && !stateChanged) {
+            const woke = await sub.wait(WAIT_MS, res);
+            if (res.writableEnded || res.destroyed) return;
+            if (woke) {
+                order = await load();
+                if (!order) return notFound(res);
+                messages = await listMessages(order.id, after);
+            }
+        }
+
+        // Visto / en línea.
+        const lastId = messages.length ? messages[messages.length - 1].id : after;
+        const seenFlag = req.query.seen === '1';
+        if (viewer === 'customer') {
+            const r = await pool.query(
+                `UPDATE orders SET customer_seen_at = NOW(),
+                        customer_seen_msg = CASE WHEN $3 AND customer_seen_msg < $2 THEN $2 ELSE customer_seen_msg END
+                  WHERE id = $1
+              RETURNING customer_seen_msg`,
+                [order.id, lastId, seenFlag],
+            );
+            if (seenFlag && Number(r.rows[0]?.customer_seen_msg) !== Number(order.customer_seen_msg)) notifyOrder(order.id);
+        } else if (seenFlag && lastId > Number(order.admin_seen_msg)) {
+            await pool.query('UPDATE orders SET admin_seen_msg = $2 WHERE id = $1 AND admin_seen_msg < $2', [order.id, lastId]);
+            notifyOrder(order.id);
+        }
+
+        res.set('Cache-Control', 'no-store');
+        const base = { success: true, messages, order: orderState(order) };
+        if (viewer === 'customer') {
+            return res.json({
+                ...base,
+                seenByAdmin: Number(order.admin_seen_msg),
+                canWrite: order.status !== 'cancelled',
+                canSendAccess: ACCESS_STATUSES.includes(order.status) && vaultReady(),
+            });
+        }
+        const online = order.customer_seen_at && Date.now() - new Date(order.customer_seen_at).getTime() < 45_000;
+        return res.json({
+            ...base,
+            orderId: order.order_id,
+            seenByCustomer: Number(order.customer_seen_msg),
+            customerOnline: !!online,
+        });
+    } finally {
+        sub?.cancel();
+    }
+}
+
+export const customerMessagesController = async (req, res) => {
+    try {
+        await readChat(req, res, () => orderByToken(req.params.token), 'customer');
+    } catch (err) {
+        console.error('❌ Chat (cliente) lectura:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar el chat.' });
+    }
+};
+
+export const adminMessagesController = async (req, res) => {
+    try {
+        await readChat(req, res, () => orderById(req.params.id), 'admin');
+    } catch (err) {
+        console.error('❌ Chat (panel) lectura:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar el chat.' });
+    }
+};
+
+/* ── Envío (texto o imagen) ────────────────────────────────────────────────── */
+
+async function sendMessage(req, res, order, sender) {
+    const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
+    const image = req.body?.image;
+    if (!text && !image) return res.status(400).json({ success: false, error: 'Escribe un mensaje.' });
+    if (text.length > MAX_TEXT) return res.status(400).json({ success: false, error: `El mensaje es demasiado largo (máx. ${MAX_TEXT} caracteres).` });
+    if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
+        return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
+    }
+
+    let id;
+    if (image) {
+        const parsed = parseProof(image);
+        if (parsed.error) {
+            const error = /JPG/.test(parsed.error) ? 'Solo se pueden enviar imágenes (JPG, PNG o WEBP).'
+                : /grande/.test(parsed.error) ? 'La imagen es demasiado grande (máximo 3 MB).' : 'La imagen no es válida.';
+            return res.status(400).json({ success: false, error });
+        }
+        const d = new Date();
+        const key = `chat/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomBytes(16).toString('hex')}.${parsed.ext}`;
+        try {
+            await putObject(key, parsed.buffer, parsed.type);
+        } catch (err) {
+            console.error('❌ Chat: no se pudo guardar la imagen:', err.message);
+            return res.status(503).json({ success: false, error: 'No se pudo subir la imagen. Inténtalo de nuevo.' });
+        }
+        try {
+            id = await addMessage(order.id, { sender, kind: 'image', imageKey: key, imageType: parsed.type, body: text || null });
+        } catch (err) {
+            deleteObject(key).catch(() => {});
+            throw err;
+        }
+    } else {
+        id = await addMessage(order.id, { sender, kind: 'text', body: text });
+    }
+    notifyOrder(order.id);
+    res.status(201).json({ success: true, id });
+    return { id, text, image: !!image };
+}
+
+export const customerSendController = async (req, res) => {
+    try {
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        if (order.status === 'cancelled') return res.status(409).json({ success: false, error: 'Este pedido fue cancelado.' });
+        await sendMessage(req, res, order, 'customer');
+    } catch (err) {
+        console.error('❌ Chat (cliente) envío:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar el mensaje.' });
+    }
+};
+
+export const adminSendController = async (req, res) => {
+    try {
+        const order = await orderById(req.params.id);
+        if (!order) return notFound(res);
+        const sent = await sendMessage(req, res, order, 'admin');
+        if (sent) emailCustomerIfAway(order, sent).catch((err) => console.error('❌ Aviso de chat por correo:', err?.message || err));
+    } catch (err) {
+        console.error('❌ Chat (panel) envío:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar el mensaje.' });
+    }
+};
+
+// Si el cliente no tiene la página abierta, se le avisa por correo (como mucho uno cada 30 min).
+async function emailCustomerIfAway(order, sent) {
+    const away = !order.customer_seen_at || Date.now() - new Date(order.customer_seen_at).getTime() > 90_000;
+    if (!away) return;
+    const claim = await pool.query(
+        `UPDATE orders SET chat_emailed_at = NOW()
+          WHERE id = $1 AND (chat_emailed_at IS NULL OR chat_emailed_at < NOW() - INTERVAL '30 minutes')
+          RETURNING id`,
+        [order.id],
+    );
+    if (claim.rowCount === 0) return;
+    const mail = chatMessageEmail({
+        orderId: order.order_id,
+        name: order.name || '',
+        text: sent.text,
+        image: sent.image,
+        lang: order.lang === 'EN' ? 'EN' : 'ES',
+        trackUrl: trackUrl(order.access_token),
+    });
+    await sendEmail(order.user_email, mail.subject, mail.html);
+    console.log(`📧 Aviso de mensaje del pedido #${order.order_id} enviado a ${order.user_email}`);
+}
+
+/* ── Acceso a la cuenta (botón seguro) ─────────────────────────────────────── */
+
+export const customerAccessController = async (req, res) => {
+    try {
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        if (!ACCESS_STATUSES.includes(order.status)) {
+            return res.status(409).json({ success: false, error: 'En este momento no necesitamos el acceso a tu cuenta.' });
+        }
+        if (!vaultReady()) return res.status(503).json({ success: false, error: 'No disponible. Escríbenos por WhatsApp.' });
+        const login = typeof req.body?.login === 'string' ? req.body.login.trim() : '';
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        if (!login || login.length > 200) return res.status(400).json({ success: false, error: 'Escribe el correo o usuario de tu cuenta.' });
+        if (!password || password.length > 200) return res.status(400).json({ success: false, error: 'Escribe la contraseña de tu cuenta.' });
+        if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
+            return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
+        }
+        const id = await addMessage(order.id, { sender: 'customer', kind: 'access', secret: sealAccess({ login, password }) });
+        notifyOrder(order.id);
+        res.status(201).json({ success: true, id });
+    } catch (err) {
+        console.error('❌ Chat: acceso no guardado:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar. Inténtalo de nuevo.' });
+    }
+};
+
+export const adminAccessController = async (req, res) => {
+    try {
+        const order = await orderById(req.params.id);
+        if (!order) return notFound(res);
+        const mid = Number(req.params.mid);
+        const r = await pool.query(
+            `SELECT secret_enc FROM order_messages
+              WHERE id = $1 AND order_id = $2 AND kind = 'access'
+                AND created_at > NOW() - make_interval(hours => $3)`,
+            [Number.isSafeInteger(mid) ? mid : 0, order.id, ACCESS_TTL_HOURS],
+        );
+        const data = openAccess(r.rows[0]?.secret_enc);
+        res.set('Cache-Control', 'no-store');
+        if (!data) return res.status(410).json({ success: false, error: 'Este acceso ya se borró.' });
+        // Registro de quién/cuándo (sin el contenido).
+        pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
+            ['chat_access_view', JSON.stringify({ orderId: order.order_id, messageId: mid })]).catch(() => {});
+        res.json({ success: true, access: data });
+    } catch (err) {
+        console.error('❌ Chat: lectura de acceso:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al leer el acceso.' });
+    }
+};
+
+/* ── Imágenes del chat ─────────────────────────────────────────────────────── */
+
+async function sendImage(res, order, midParam) {
+    const mid = Number(midParam);
+    if (!order || !Number.isSafeInteger(mid)) return notFound(res);
+    const r = await pool.query(
+        'SELECT image_key, image_type FROM order_messages WHERE id = $1 AND order_id = $2 AND image_key IS NOT NULL',
+        [mid, order.id],
+    );
+    const row = r.rows[0];
+    if (!row) return notFound(res);
+    const file = await getObject(row.image_key);
+    if (!file) return res.status(404).json({ success: false, error: 'No se encontró la imagen.' });
+    res.set({
+        'Content-Type': row.image_type || 'application/octet-stream',
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'",
+    });
+    res.status(200).send(file.body);
+}
+
+export const customerImageController = async (req, res) => {
+    try {
+        await sendImage(res, await orderByToken(req.params.token), req.params.mid);
+    } catch (err) {
+        console.error('❌ Chat: imagen (cliente):', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar la imagen.' });
+    }
+};
+
+export const adminImageController = async (req, res) => {
+    try {
+        await sendImage(res, await orderById(req.params.id), req.params.mid);
+    } catch (err) {
+        console.error('❌ Chat: imagen (panel):', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar la imagen.' });
+    }
+};
