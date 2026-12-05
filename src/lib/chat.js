@@ -46,6 +46,7 @@ export async function listMessages(orderId, after = 0) {
         status: m.kind === 'status' ? m.body : undefined,
         note: m.meta?.note || undefined,
         proof: m.meta?.proof === true || undefined,
+        auto: m.meta?.auto || undefined, // mensaje automático (ver chatAuto.js)
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,
         at: m.created_at,

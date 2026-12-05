@@ -3,6 +3,7 @@ import pool from '../db.js';
 import { sendOrderEmails } from './email.controller.js';
 import { putObject, deleteObject } from '../lib/storage.js';
 import { addMessage } from '../lib/chat.js';
+import { addAutoMessage } from '../lib/chatAuto.js';
 import {
     parseProof, proofKey, newAccessToken, PROOF_FLOW_KEY, itemNeedsProof,
 } from '../lib/paymentProof.js';
@@ -143,6 +144,7 @@ export const saveOrderController = async (req, res) => {
         if (proof) {
             await addMessage(dbOrderId, { sender: 'customer', kind: 'image', imageKey: storedKey, imageType: proof.type, meta: { proof: true } }, client);
             await addMessage(dbOrderId, { sender: 'system', kind: 'status', body: status }, client);
+            await addAutoMessage(dbOrderId, 'received', client);
         }
 
         await client.query('COMMIT');

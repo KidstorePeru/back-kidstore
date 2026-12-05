@@ -5,6 +5,7 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import { addMessage, listMessages, countMessages, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
+import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
 import { chatMessageEmail } from '../emails/templates.js';
@@ -235,6 +236,7 @@ export const customerAccessController = async (req, res) => {
             return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
         }
         const id = await addMessage(order.id, { sender: 'customer', kind: 'access', secret: sealAccess({ login, password }) });
+        await addAutoMessage(order.id, 'access').catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.status(201).json({ success: true, id });
     } catch (err) {

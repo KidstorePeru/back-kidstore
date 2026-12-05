@@ -37,3 +37,20 @@ test('correo de mensaje nuevo: ES/EN, escapa HTML y no rompe con imagen', () => 
     const en = chatMessageEmail({ orderId: 5, name: 'Bo', image: true, lang: 'EN', trackUrl: 'https://kidstoreperu.com/mi-pedido?c=y' });
     assert.ok(/message|reply/i.test(en.subject + en.html));
 });
+
+test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async () => {
+    const { autoText, isOpenNow } = await import('../src/lib/chatAuto.js');
+    const r = autoText('received', { name: 'Ana María López', orderId: 123, open: false });
+    assert.ok(r.startsWith('¡Hola, Ana!'));
+    assert.ok(r.includes('#123') && r.includes('fuera de horario'));
+    assert.ok(!autoText('received', { open: true }).includes('fuera de horario'));
+    assert.ok(autoText('confirmed', { pavos: true }).includes('Epic Games'));
+    assert.ok(!autoText('confirmed', { pavos: false }).includes('Epic'));
+    assert.ok(autoText('delivered', { lang: 'EN', name: 'Bo' }).includes('All set, Bo'));
+    assert.equal(autoText('no-existe'), null);
+    // Horario de Perú (UTC-5): 8:59 cerrado, 9:00 abierto, 23:59 abierto, 0:30 cerrado
+    assert.equal(isOpenNow(new Date('2026-12-05T13:59:00Z')), false);
+    assert.equal(isOpenNow(new Date('2026-12-05T14:00:00Z')), true);
+    assert.equal(isOpenNow(new Date('2026-12-06T04:59:00Z')), true);
+    assert.equal(isOpenNow(new Date('2026-12-06T05:30:00Z')), false);
+});

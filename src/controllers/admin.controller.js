@@ -7,6 +7,7 @@ import { getObject } from '../lib/storage.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, FINAL_STATUSES } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
+import { addAutoMessage } from '../lib/chatAuto.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -147,6 +148,9 @@ export const adminUpdateStatusController = async (req, res) => {
           const purged = await purgeAccess(order.id);
           if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
         }
+        // Mensaje automático de KidStore con el siguiente paso (ver lib/chatAuto.js).
+        const auto = { processing: 'confirmed', delivered: 'delivered', rejected: 'rejected' }[status];
+        if (auto) await addAutoMessage(order.id, auto);
       } catch (err) {
         console.error('❌ Chat: aviso de estado no guardado:', err.message);
       }
