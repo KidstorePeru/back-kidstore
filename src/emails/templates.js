@@ -443,6 +443,7 @@ const STATUS_T = {
         },
         trackCta: 'Ver mi pedido',
         trackCtaChat: 'Abrir mi pedido y chat',
+        shot: '📸 En el chat de tu pedido te dejamos la captura de la entrega.',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -487,10 +488,11 @@ const STATUS_T = {
         },
         trackCta: 'View my order',
         trackCtaChat: 'Open my order and chat',
+        shot: '📸 We left the delivery screenshot in your order chat.',
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const S = (proof && status === 'processing' && T.processing_proof) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
@@ -506,6 +508,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${H1(S.h1)}
         ${LEAD(T.greeting(name))}
         ${LEAD(S.lead(orderId))}
+        ${status === 'delivered' && shot ? LEAD(T.shot) : ''}
       </td></tr>
       ${status === 'rejected' && note ? `
       <tr><td style="padding:14px 36px 0;">

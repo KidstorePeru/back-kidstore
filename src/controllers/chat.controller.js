@@ -4,13 +4,12 @@ import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
-import { addMessage, listMessages, countMessages, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
+import { addMessage, listMessages, countMessages, chatImageKey, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
 import { chatMessageEmail } from '../emails/templates.js';
 import { trackUrl } from './orders.controller.js';
-import crypto from 'node:crypto';
 
 const WAIT_MS = 25_000;
 // El acceso a la cuenta solo se pide mientras el pedido está en curso.
@@ -149,8 +148,7 @@ async function sendMessage(req, res, order, sender) {
                 : /grande/.test(parsed.error) ? 'La imagen es demasiado grande (máximo 3 MB).' : 'La imagen no es válida.';
             return res.status(400).json({ success: false, error });
         }
-        const d = new Date();
-        const key = `chat/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomBytes(16).toString('hex')}.${parsed.ext}`;
+        const key = chatImageKey(parsed.ext);
         try {
             await putObject(key, parsed.buffer, parsed.type);
         } catch (err) {

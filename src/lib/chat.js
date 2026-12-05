@@ -4,12 +4,19 @@
 //   image  — imagen (R2 / disco); el comprobante inicial también se muestra así
 //   status — cambio de estado (lo escribe el sistema): body = estado, meta.note = motivo
 //   access — acceso a la cuenta cifrado (ver accessVault.js); se borra al terminar el pedido
+import crypto from 'node:crypto';
 import pool from '../db.js';
 import { ACCESS_TTL_HOURS } from './accessVault.js';
 
 export const MAX_TEXT = 1000;
 export const MAX_MESSAGES_PER_ORDER = 400;
 export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled'];
+
+/** Ruta de una imagen del chat en el almacenamiento (R2 / disco). */
+export function chatImageKey(ext) {
+    const d = new Date();
+    return `chat/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomBytes(16).toString('hex')}.${ext}`;
+}
 
 /** @param {import('pg').Pool | import('pg').PoolClient} [db] */
 export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null }, db = pool) {
@@ -47,6 +54,7 @@ export async function listMessages(orderId, after = 0) {
         note: m.meta?.note || undefined,
         proof: m.meta?.proof === true || undefined,
         auto: m.meta?.auto || undefined, // mensaje automático (ver chatAuto.js)
+        delivery: m.meta?.delivery === true || undefined, // captura de la entrega (al marcar entregado)
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,
         at: m.created_at,

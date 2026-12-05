@@ -32,8 +32,9 @@ const T = {
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
             `Si ${pavos ? 'Epic Games' : 'el juego'} te envía un código de verificación a tu correo, escríbelo aquí. ` +
             `Mientras tanto, no inicies sesión${pavos ? ' en Fortnite' : ''} ni cambies tu contraseña hasta que te avisemos.`,
-        delivered: ({ name, pavos }) =>
-            `🎉 ¡Listo${name ? `, ${name}` : ''}! ${pavos ? 'Tus V-Bucks ya están en tu cuenta' : 'Tu pedido ya fue entregado'}.\n\n` +
+        delivered: ({ name, pavos, shot }) =>
+            `🎉 ¡Listo${name ? `, ${name}` : ''}! ${pavos ? 'Tus V-Bucks ya están en tu cuenta' : 'Tu pedido ya fue entregado'}.` +
+            (shot ? ' Arriba te dejamos la captura de la entrega 📸' : '') + '\n\n' +
             'Por seguridad borramos el acceso que nos enviaste; si quieres, puedes cambiar tu contraseña. ¡Gracias por comprar en KidStore! 💜',
         rejected: () =>
             'Si crees que es un error, envíanos aquí otra captura del pago donde se vean el monto, la fecha y el n.º de operación, y lo revisamos. 🙏',
@@ -51,8 +52,9 @@ const T = {
             "🔒 We received your access securely. We're on it!\n\n" +
             `If ${pavos ? 'Epic Games' : 'the game'} sends a verification code to your email, type it here. ` +
             `Meanwhile, please don't log in${pavos ? ' to Fortnite' : ''} or change your password until we tell you.`,
-        delivered: ({ name, pavos }) =>
-            `🎉 All set${name ? `, ${name}` : ''}! ${pavos ? 'Your V-Bucks are in your account' : 'Your order was delivered'}.\n\n` +
+        delivered: ({ name, pavos, shot }) =>
+            `🎉 All set${name ? `, ${name}` : ''}! ${pavos ? 'Your V-Bucks are in your account' : 'Your order was delivered'}.` +
+            (shot ? ' We left you the delivery screenshot above 📸' : '') + '\n\n' +
             "For your security we deleted the access you sent us; you can change your password if you like. Thanks for shopping at KidStore! 💜",
         rejected: () =>
             "If you think this is a mistake, send us another screenshot of the payment here showing the amount, date and transaction number, and we'll check it. 🙏",
@@ -60,9 +62,9 @@ const T = {
 };
 
 /** Texto de un mensaje automático (exportado para las pruebas). */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', pavos = true, open = true } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', pavos = true, open = true, shot = false } = {}) {
     const tpl = (T[lang] || T.ES)[key];
-    return tpl ? tpl({ name: firstName(name), orderId, pavos, open }) : null;
+    return tpl ? tpl({ name: firstName(name), orderId, pavos, open, shot }) : null;
 }
 
 /**
@@ -70,7 +72,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', pavos = tr
  * @param {number} orderId id interno del pedido
  * @param {keyof typeof T.ES} key
  */
-export async function addAutoMessage(orderId, key, db = pool) {
+export async function addAutoMessage(orderId, key, db = pool, { shot = false } = {}) {
     const r = await db.query(
         `SELECT o.order_id, o.lang, o.form_data->>'name' AS name,
                 COALESCE(BOOL_AND(oi.product_id ~ '^pavos-'), TRUE) AS pavos
@@ -87,6 +89,7 @@ export async function addAutoMessage(orderId, key, db = pool) {
         orderId: o.order_id,
         pavos: o.pavos,
         open: isOpenNow(),
+        shot,
     });
     if (!text) return null;
     return addMessage(orderId, { sender: 'admin', kind: 'text', body: text, meta: { auto: key } }, db);

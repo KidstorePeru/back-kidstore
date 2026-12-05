@@ -3,9 +3,10 @@
 import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
-import { getObject } from '../lib/storage.js';
+import { getObject, putObject, deleteObject } from '../lib/storage.js';
+import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
-import { addMessage, purgeAccess, FINAL_STATUSES } from '../lib/chat.js';
+import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 
@@ -128,9 +129,29 @@ export const adminUpdateStatusController = async (req, res) => {
   }
 
   try {
-    const prev = await pool.query('SELECT status FROM orders WHERE id = $1', [id]);
+    const prev = await pool.query('SELECT status, proof_key FROM orders WHERE id = $1', [id]);
     if (prev.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
+    }
+
+    // Captura de la entrega (opcional, solo al marcar entregado un pedido con chat): se guarda
+    // antes de cambiar el estado para no dejar el pedido "entregado" sin su captura si falla.
+    let shotKey = null;
+    let shotType = null;
+    if (req.body?.image && status === 'delivered' && prev.rows[0].proof_key && prev.rows[0].status !== 'delivered') {
+      const parsed = parseProof(req.body.image);
+      if (parsed.error) {
+        const error = /grande/.test(parsed.error) ? 'La captura es demasiado grande (máximo 3 MB).' : 'La captura debe ser una imagen JPG, PNG o WEBP.';
+        return res.status(400).json({ success: false, error });
+      }
+      shotKey = chatImageKey(parsed.ext);
+      shotType = parsed.type;
+      try {
+        await putObject(shotKey, parsed.buffer, parsed.type);
+      } catch (err) {
+        console.error('❌ Captura de entrega no guardada:', err.message);
+        return res.status(503).json({ success: false, error: 'No se pudo subir la captura. Inténtalo de nuevo.' });
+      }
     }
     const result = await pool.query(
       `UPDATE orders SET status = $1, status_note = $3, updated_at = NOW()
@@ -148,12 +169,18 @@ export const adminUpdateStatusController = async (req, res) => {
           const purged = await purgeAccess(order.id);
           if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
         }
+        // Captura de la entrega: va entre el aviso "Pedido entregado" y el mensaje automático.
+        if (shotKey) {
+          await addMessage(order.id, { sender: 'admin', kind: 'image', imageKey: shotKey, imageType: shotType, meta: { delivery: true } });
+        }
         // Mensaje automático de KidStore con el siguiente paso (ver lib/chatAuto.js).
         const auto = { processing: 'confirmed', delivered: 'delivered', rejected: 'rejected' }[status];
-        if (auto) await addAutoMessage(order.id, auto);
+        if (auto) await addAutoMessage(order.id, auto, undefined, { shot: !!shotKey });
       } catch (err) {
         console.error('❌ Chat: aviso de estado no guardado:', err.message);
       }
+    } else if (shotKey) {
+      deleteObject(shotKey).catch(() => {}); // no se usó
       notifyOrder(order.id);
     }
 
@@ -166,7 +193,7 @@ export const adminUpdateStatusController = async (req, res) => {
     // Aviso al cliente por correo (en proceso / entregado / cancelado), sin bloquear la respuesta
     // y solo si el estado cambió de verdad.
     if (prev.rows[0].status !== status) {
-      notifyStatusChange(order).catch((err) =>
+      notifyStatusChange(order, { shot: !!shotKey }).catch((err) =>
         console.error(`❌ Aviso de estado del pedido #${order.order_id} no enviado:`, err?.message || err),
       );
     }
@@ -176,7 +203,7 @@ export const adminUpdateStatusController = async (req, res) => {
   }
 };
 
-async function notifyStatusChange(order) {
+async function notifyStatusChange(order, { shot = false } = {}) {
   const items = await pool.query('SELECT name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
   const mail = orderStatusEmail({
     orderId: order.order_id,
@@ -187,6 +214,7 @@ async function notifyStatusChange(order) {
     note: order.status_note || '',
     trackUrl: order.access_token ? trackUrl(order.access_token) : null,
     proof: !!order.proof_key,
+    shot,
   });
   if (!mail) return; // "pending": no se avisa
   await sendEmail(order.user_email, mail.subject, mail.html);

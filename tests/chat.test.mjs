@@ -65,3 +65,12 @@ test('correo con los enlaces de los pedidos: escapa y lista cada pedido', async 
     assert.ok(!m.html.includes('<x>'));
     assert.equal(trackLinksEmail({ lang: 'EN', orders: [] }).subject, 'Your KidStore orders');
 });
+
+test('entregado con captura: el mensaje y el correo la mencionan', async () => {
+    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { orderStatusEmail } = await import('../src/emails/templates.js');
+    assert.ok(autoText('delivered', { shot: true }).includes('captura de la entrega'));
+    assert.ok(!autoText('delivered', { shot: false }).includes('captura'));
+    assert.ok(orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, shot: true }).html.includes('captura de la entrega'));
+    assert.ok(!orderStatusEmail({ orderId: 1, status: 'delivered', proof: true }).html.includes('captura de la entrega'));
+});
