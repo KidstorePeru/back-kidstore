@@ -11,6 +11,7 @@ import authRoutes         from './routes/auth.routes.js';
 import adminRoutes        from './routes/admin.routes.js';
 import configRoutes       from './routes/config.routes.js';
 import seasonRoutes       from './routes/season.routes.js';
+import reviewsRoutes      from './routes/reviews.routes.js';
 
 dotenv.config();
 
@@ -43,6 +44,7 @@ app.use('/', authRoutes);
 app.use('/', adminRoutes);
 app.use('/', configRoutes);
 app.use('/', seasonRoutes);
+app.use('/', reviewsRoutes);
 
 // Ruta inexistente: JSON (como el resto de la API) en vez de la página HTML de Express.
 app.use((req, res) => res.status(404).json({ success: false, error: 'Ruta no encontrada.' }));

@@ -55,6 +55,7 @@ export async function listMessages(orderId, after = 0) {
         proof: m.meta?.proof === true || undefined,
         auto: m.meta?.auto || undefined, // mensaje automático (ver chatAuto.js)
         delivery: m.meta?.delivery === true || undefined, // captura de la entrega (al marcar entregado)
+        rating: m.meta?.rating || undefined, // aviso "dejó una reseña"
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,
         at: m.created_at,

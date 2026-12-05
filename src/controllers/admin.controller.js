@@ -34,6 +34,8 @@ export const getAllOrdersController = async (req, res) => {
           (SELECT COUNT(*) FROM order_messages m
             WHERE m.order_id = o.id AND m.sender = 'customer' AND m.id > o.admin_seen_msg)::int AS chat_unread,
           (SELECT MAX(m.created_at) FROM order_messages m WHERE m.order_id = o.id) AS chat_last_at,
+          (SELECT rv.status FROM order_reviews rv WHERE rv.order_id = o.id) AS review_status,
+          o.received_at,
           COALESCE(
             json_agg(
               json_build_object(
@@ -68,6 +70,8 @@ export const getAllOrdersController = async (req, res) => {
       trackUrl:      row.access_token ? trackUrl(row.access_token) : null,
       chatUnread:    row.chat_unread || 0,
       chatLastAt:    row.chat_last_at || null,
+      reviewStatus:  row.review_status || null,
+      receivedAt:    row.received_at || null,
       items:         row.items,
     }));
 
@@ -181,8 +185,10 @@ export const adminUpdateStatusController = async (req, res) => {
       }
     } else if (shotKey) {
       deleteObject(shotKey).catch(() => {}); // no se usó
-      notifyOrder(order.id);
     }
+    // Despierta al chat abierto (cliente y panel) para que vea el cambio al instante,
+    // sin esperar a que venza su consulta (hasta 25 s).
+    notifyOrder(order.id);
 
     res.status(200).json({
       success: true,

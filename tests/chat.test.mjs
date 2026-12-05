@@ -74,3 +74,13 @@ test('entregado con captura: el mensaje y el correo la mencionan', async () => {
     assert.ok(orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, shot: true }).html.includes('captura de la entrega'));
     assert.ok(!orderStatusEmail({ orderId: 1, status: 'delivered', proof: true }).html.includes('captura de la entrega'));
 });
+
+test('reseñas: en la web solo se ve el nombre y la inicial del apellido', async () => {
+    const { publicName } = await import('../src/controllers/reviews.controller.js');
+    assert.equal(publicName('Diego Pérez García'), 'Diego P.');
+    assert.equal(publicName('  elena   ñuñez '), 'elena Ñ.');
+    assert.equal(publicName('Ana'), 'Ana');
+    assert.equal(publicName(''), 'Cliente');
+    assert.equal(publicName(null), 'Cliente');
+    assert.ok(publicName('X'.repeat(80)).length <= 24);
+});

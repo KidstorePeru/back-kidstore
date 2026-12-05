@@ -112,6 +112,27 @@ export const initDB = async () => {
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_seen_msg BIGINT NOT NULL DEFAULT 0;
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_seen_at  TIMESTAMPTZ;
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_emailed_at   TIMESTAMPTZ;
+            -- El cliente confirmó que recibió su pedido (botón en Mi pedido).
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS received_at       TIMESTAMPTZ;
+
+            -- Reseñas (dic 2026): una por pedido entregado. Solo se publican si el cliente lo
+            -- aceptó (consent) y el administrador la aprobó (status = 'approved').
+            CREATE TABLE IF NOT EXISTS order_reviews (
+                id           SERIAL       PRIMARY KEY,
+                order_id     INTEGER      NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+                rating       SMALLINT     NOT NULL CHECK (rating BETWEEN 1 AND 5),
+                comment      TEXT,
+                image_key    TEXT,
+                image_type   VARCHAR(40),
+                display_name VARCHAR(60),
+                product      VARCHAR(200),
+                consent      BOOLEAN      NOT NULL DEFAULT FALSE,
+                status       VARCHAR(10)  NOT NULL DEFAULT 'pending',
+                lang         VARCHAR(2)   DEFAULT 'ES',
+                created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+                moderated_at TIMESTAMPTZ
+            );
+            CREATE INDEX IF NOT EXISTS idx_order_reviews_public ON order_reviews(status, created_at DESC);
 
             -- Migración anti-duplicados: si aún no existe la restricción única,
             -- borrar los pedidos duplicados (mismo email + order_id, se conserva

@@ -17,9 +17,10 @@ const ACCESS_STATUSES = ['payment_review', 'processing'];
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
-                    form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at`;
+                    form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at,
+                    received_at`;
 
-async function orderByToken(token) {
+export async function orderByToken(token) {
     if (!TOKEN_RE.test(String(token || ''))) return null;
     const r = await pool.query(`SELECT ${ORDER_COLS} FROM orders WHERE access_token = $1`, [token]);
     const o = r.rows[0];
@@ -48,6 +49,21 @@ const orderState = (o) => ({
 const notFound = (res) => res.status(404).json({ success: false, error: 'Chat no encontrado.' });
 
 /* ── Lectura (cliente y panel) ─────────────────────────────────────────────── */
+
+// Después de entregar: si el cliente confirmó que lo recibió, su reseña y la captura de la entrega.
+async function deliveryState(order) {
+    if (order.status !== 'delivered') return { received: false, review: null, deliveryShot: null };
+    const [rev, shot] = await Promise.all([
+        pool.query('SELECT rating, comment, consent, status, (image_key IS NOT NULL) AS has_image FROM order_reviews WHERE order_id = $1', [order.id]),
+        pool.query(`SELECT id FROM order_messages WHERE order_id = $1 AND kind = 'image' AND meta->>'delivery' = 'true' ORDER BY id DESC LIMIT 1`, [order.id]),
+    ]);
+    const r = rev.rows[0];
+    return {
+        received: !!order.received_at,
+        review: r ? { rating: r.rating, comment: r.comment || '', consent: r.consent, status: r.status, withImage: r.has_image } : null,
+        deliveryShot: shot.rows[0] ? Number(shot.rows[0].id) : null,
+    };
+}
 
 async function readChat(req, res, load, viewer) {
     let order = await load();
@@ -90,7 +106,7 @@ async function readChat(req, res, load, viewer) {
         }
 
         res.set('Cache-Control', 'no-store');
-        const base = { success: true, messages, order: orderState(order) };
+        const base = { success: true, messages, order: orderState(order), ...(await deliveryState(order)) };
         if (viewer === 'customer') {
             return res.json({
                 ...base,
