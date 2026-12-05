@@ -49,7 +49,8 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(autoText('confirmed', { kind: 'xbox', group: 'club' }).includes('cuenta de Xbox'));
     // Pases: regalo, sin contraseña, con el Epic ID
     const gift = autoText('confirmed', { kind: 'gift', group: 'pases', epicId: 'Jugador123' });
-    assert.ok(gift.includes('«Jugador123»') && gift.includes('48 h') && !gift.includes('Enviar acceso'));
+    assert.ok(gift.includes('«Jugador123»') && gift.includes('48 h') && gift.includes('KIDSTORE0001') && !gift.includes('Enviar acceso'));
+    assert.ok(!gift.includes('solicitud de amistad'));
     assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('como regalo'));
     assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
     assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
@@ -110,11 +111,11 @@ test('cierre del chat tras la entrega: recibido, 48 h, problema y panel', async 
     assert.equal(chatClosure({ ...base, chat_state: 'closed' }, now), 'admin');
 });
 
-test('correo de pago confirmado de un pase: amistad y regalo, sin contraseña', async () => {
+test('correo de pago confirmado de un pase: agregar un bot y regalo, sin contraseña', async () => {
     const { orderStatusEmail } = await import('../src/emails/templates.js');
     const es = orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'gift' });
-    assert.ok(es.html.includes('solicitud de amistad') && !es.html.includes('botón seguro'));
-    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'gift', lang: 'EN' }).html.includes('friend request'));
+    assert.ok(es.html.includes('nuestros bots') && !es.html.includes('solicitud de amistad') && !es.html.includes('botón seguro'));
+    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'gift', lang: 'EN' }).html.includes('our bots'));
     assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true }).html.includes('botón seguro'));
     assert.ok(orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'gift' }).html.includes('acéptalo'));
 });

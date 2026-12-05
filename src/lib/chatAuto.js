@@ -1,7 +1,7 @@
 // Mensajes automáticos del chat del pedido (dic 2026). Los escribe "KidStore" en cada paso para
 // que el cliente siempre sepa qué sigue, sin esperar a que alguien del equipo conteste:
 //   received  — al llegar el comprobante (con aviso si estamos fuera de horario)
-//   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: solicitud de amistad)
+//   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h)
 //   access    — el cliente envió el acceso
 //   delivered — pedido entregado (el acceso ya se borró)
 //   rejected  — pago no confirmado: cómo corregirlo
@@ -39,8 +39,9 @@ const T = {
             (open ? '' : '\n\n🌙 Ahora estamos fuera de horario (atendemos de 9:00 a. m. a 12:00 a. m., hora de Perú). Lo revisamos apenas abramos.'),
         confirmed: ({ kind, what, epicId }) => kind === 'gift'
             ? `Tu pase se entrega como regalo dentro de Fortnite 🎁\n\n` +
-              `👉 Te enviaremos una solicitud de amistad${epicId ? ` a tu Epic ID «${epicId}»` : ''}: acéptala apenas te llegue.\n\n` +
-              'Epic Games exige 48 h de amistad antes de poder enviar regalos. Si ya somos amigos hace más de 48 h, te lo enviamos hoy mismo. ' +
+              '👉 Si aún no lo hiciste, agrega como amigo a uno de nuestros bots desde Fortnite o la app de Epic Games ' +
+              '(del KIDSTORE0001 al KIDSTORE0020; están en la pestaña «Agregar Bots» de Fortnite en nuestra web).\n\n' +
+              `Epic Games exige 48 h de amistad antes de poder enviar regalos. Si nos agregaste hace más de 48 h, te lo enviamos hoy mismo${epicId ? ` a tu Epic ID «${epicId}»` : ''}. ` +
               'Ten activada la opción «Recibir regalos» en Fortnite. No necesitamos tu contraseña.'
             : `Para cargar ${what} necesitamos entrar a ${kind === 'xbox' ? 'tu cuenta de Xbox (la vinculada a Epic Games)' : 'tu cuenta de Epic Games (la que usas en Fortnite)'}.\n\n` +
               '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
@@ -65,8 +66,9 @@ const T = {
             (open ? '' : "\n\n🌙 We're currently closed (we're open 9:00 AM – 12:00 AM, Peru time). We'll check it as soon as we open."),
         confirmed: ({ kind, what, epicId }) => kind === 'gift'
             ? 'Your pass is delivered as an in-game gift in Fortnite 🎁\n\n' +
-              `👉 We'll send you a friend request${epicId ? ` to your Epic ID "${epicId}"` : ''}: accept it as soon as it arrives.\n\n` +
-              "Epic Games requires 48 h of friendship before gifts can be sent. If we've been friends for more than 48 h, we'll send it today. " +
+              "👉 If you haven't yet, add one of our bots as a friend from Fortnite or the Epic Games app " +
+              '(KIDSTORE0001 to KIDSTORE0020; they\'re in the "Add Bots" tab of Fortnite on our website).\n\n' +
+              `Epic Games requires 48 h of friendship before gifts can be sent. If you added us more than 48 h ago, we'll send it today${epicId ? ` to your Epic ID "${epicId}"` : ''}. ` +
               'Keep "Receive gifts" turned on in Fortnite. We don\'t need your password.'
             : `To load ${what} we need to log in to ${kind === 'xbox' ? 'your Xbox account (the one linked to Epic Games)' : 'your Epic Games account (the one you use in Fortnite)'}.\n\n` +
               '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +

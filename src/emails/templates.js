@@ -419,13 +419,13 @@ const STATUS_T = {
             h1: '¡Tu pago está confirmado!',
             lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Para hacer la entrega, abre el chat de tu pedido y envíanos el acceso a tu cuenta con el botón seguro. Ten tu correo a mano: puede llegarte un código de verificación.`,
         },
-        // Pase (regalo): sin contraseña; solicitud de amistad + 48 h de Epic.
+        // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_gift: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
-            pre: (id) => `Confirmamos tu pago del pedido #${id}. Acepta nuestra solicitud de amistad en Fortnite.`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Si aún no lo hiciste, agrega a uno de nuestros bots en Fortnite.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pase se entrega como regalo dentro de Fortnite: te enviaremos una solicitud de amistad, acéptala. Epic Games exige 48 h de amistad antes de poder enviar regalos (si ya somos amigos hace más de 48 h, te llega hoy). Todo te lo contamos en el chat de tu pedido.`,
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pase se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del KIDSTORE0001 al KIDSTORE0020). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, te llega hoy). Todo te lo contamos en el chat de tu pedido.`,
         },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
@@ -476,10 +476,10 @@ const STATUS_T = {
         },
         processing_gift: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
-            pre: (id) => `We confirmed your payment for order #${id}. Accept our friend request in Fortnite.`,
+            pre: (id) => `We confirmed your payment for order #${id}. If you haven't yet, add one of our bots in Fortnite.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your pass is delivered as an in-game gift: we'll send you a friend request, please accept it. Epic Games requires 48 h of friendship before gifts can be sent (if we've been friends for more than 48 h, you'll get it today). We'll keep you posted in your order chat.`,
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your pass is delivered as an in-game gift: if you haven't yet, add one of our bots as a friend (KIDSTORE0001 to KIDSTORE0020). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, you'll get it today). We'll keep you posted in your order chat.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,
