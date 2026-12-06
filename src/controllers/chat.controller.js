@@ -5,7 +5,7 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
-import { deliveryKind, orderGroup } from '../lib/paymentProof.js';
+import { deliveryKind, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
@@ -114,7 +114,7 @@ async function readChat(req, res, load, viewer) {
             // Avisó de un problema tras la entrega y aún no confirma que lo recibió.
             problem: order.status === 'delivered' && order.chat_state === 'open' && !order.received_at,
         };
-        // Cómo se entrega (access / xbox / gift) y qué compró (pavos, paquetes, club, pases o mixed).
+        // Cómo se entrega (access / xbox / gift / wildrift / multi / uid) y qué compró (grupo o mixed).
         const products = await orderProductIds(order.id);
         const kind = deliveryKind(products);
         const base = { success: true, messages, order: orderState(order), chat, kind, group: orderGroup(products), ...(await deliveryState(order)) };
@@ -124,7 +124,7 @@ async function readChat(req, res, load, viewer) {
                 orderId: order.order_id,
                 seenByAdmin: Number(order.admin_seen_msg),
                 canWrite: !closed,
-                canSendAccess: ACCESS_STATUSES.includes(order.status) && kind !== 'gift' && vaultReady(),
+                canSendAccess: ACCESS_STATUSES.includes(order.status) && needsAccess(kind) && vaultReady(),
             });
         }
         const online = order.customer_seen_at && Date.now() - new Date(order.customer_seen_at).getTime() < 45_000;
@@ -256,9 +256,12 @@ export const customerAccessController = async (req, res) => {
         if (!ACCESS_STATUSES.includes(order.status)) {
             return res.status(409).json({ success: false, error: 'En este momento no necesitamos el acceso a tu cuenta.' });
         }
-        // Los pases se envían como regalo: nunca pedimos la contraseña.
-        if (deliveryKind(await orderProductIds(order.id)) === 'gift') {
-            return res.status(409).json({ success: false, error: 'Tu pedido se entrega como regalo: no necesitamos tu contraseña.' });
+        // Los pases se envían como regalo y Marvel Rivals se recarga por UID: nunca pedimos la contraseña.
+        const kind = deliveryKind(await orderProductIds(order.id));
+        if (!needsAccess(kind)) {
+            return res.status(409).json({ success: false, error: kind === 'gift'
+                ? 'Tu pedido se entrega como regalo: no necesitamos tu contraseña.'
+                : 'Tu pedido se recarga con tu UID: no necesitamos tu contraseña.' });
         }
         if (!vaultReady()) return res.status(503).json({ success: false, error: 'No disponible. Escríbenos por WhatsApp.' });
         const login = typeof req.body?.login === 'string' ? req.body.login.trim() : '';

@@ -420,6 +420,13 @@ const STATUS_T = {
             lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Para hacer la entrega, abre el chat de tu pedido y envíanos el acceso a tu cuenta con el botón seguro. Ten tu correo a mano: puede llegarte un código de verificación.`,
         },
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
+        processing_uid: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Ya estamos cargando tu recarga con tu UID.`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Ya estamos cargando tu recarga con tu UID: no necesitamos tu contraseña ni ningún acceso. Te avisamos en el chat de tu pedido apenas esté en tu cuenta.`,
+        },
         processing_gift: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
             pre: (id) => `Confirmamos tu pago del pedido #${id}. Si aún no lo hiciste, agrega a uno de nuestros bots en Fortnite.`,
@@ -474,6 +481,13 @@ const STATUS_T = {
             h1: 'Your payment is confirmed!',
             lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. To deliver it, open your order chat and send us your account access with the secure button. Keep your email handy: you may receive a verification code.`,
         },
+        processing_uid: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id) => `We confirmed your payment for order #${id}. We're loading your top-up with your UID.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We're loading your top-up with your UID: we don't need your password or any access. We'll let you know in your order chat as soon as it's in your account.`,
+        },
         processing_gift: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
             pre: (id) => `We confirmed your payment for order #${id}. If you haven't yet, add one of our bots in Fortnite.`,
@@ -514,7 +528,7 @@ const STATUS_T = {
 export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access' }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
-    const S = (proof && status === 'processing' && (gift ? T.processing_gift : T.processing_proof)) || T[status];
+    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? T.processing_uid : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items

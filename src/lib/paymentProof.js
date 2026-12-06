@@ -39,7 +39,7 @@ export const newAccessToken = () => crypto.randomBytes(18).toString('base64url')
 // ── Qué pedidos exigen comprobante ─────────────────────────────────────────────
 // Productos con flujo de comprobante + chat, y un interruptor del panel por grupo
 // (site_config = true): Fortnite pavos, paquetes y pases (pases incluye el Club de Fortnite) y
-// Wild Rift (Wild Cores y paquetes, un solo interruptor).
+// Wild Rift (Wild Cores y paquetes, un solo interruptor) y Marvel Rivals (Lattices, por UID).
 // Mismo criterio en el front: src/lib/paymentProof.ts.
 /** Paquetes de Wild Rift (sus slugs no siguen un patrón: añadir aquí y en el front los nuevos). */
 export const WR_BUNDLES = ['regalo-estelacornio', 'bendicion-celestial'];
@@ -50,9 +50,10 @@ export const PROOF_FLOW_KEYS = {
     paquetes: 'flow:comprobante:paquetes',
     pases: 'flow:comprobante:pases',
     wildrift: 'flow:comprobante:wildrift',
+    marvelrivals: 'flow:comprobante:marvelrivals',
 };
 
-/** Grupo del producto: 'pavos' | 'paquetes' | 'club' | 'pases' | 'wrcores' | 'wrpaquetes' | null (sin este flujo). */
+/** Grupo del producto: 'pavos' | 'paquetes' | 'club' | 'pases' | 'wrcores' | 'wrpaquetes' | 'mrlattices' | null (sin este flujo). */
 export function productGroup(productId) {
     const id = String(productId || '');
     if (/^pavos-\d+$/.test(id)) return 'pavos';
@@ -61,6 +62,7 @@ export function productGroup(productId) {
     if (/^pase-[a-z0-9-]+$/.test(id)) return 'pases';
     if (/^wild-cores-\d+$/.test(id)) return 'wrcores';
     if (WR_BUNDLES.includes(id)) return 'wrpaquetes';
+    if (/^lattices-\d+$/.test(id)) return 'mrlattices';
     return null;
 }
 
@@ -70,6 +72,7 @@ export function proofFlowKeyFor(productId) {
     if (!g) return null;
     if (g === 'club') return PROOF_FLOW_KEYS.pases;
     if (g === 'wrcores' || g === 'wrpaquetes') return PROOF_FLOW_KEYS.wildrift;
+    if (g === 'mrlattices') return PROOF_FLOW_KEYS.marvelrivals;
     return PROOF_FLOW_KEYS[g];
 }
 
@@ -81,11 +84,16 @@ export const itemNeedsProof = (productId) => proofFlowKeyFor(productId) !== null
  *  - 'xbox'   Club vía Xbox: entramos a su cuenta de Xbox
  *  - 'wildrift' Wild Rift: entramos a su cuenta de Wild Rift (Riot, Google, Facebook o Xbox)
  *  - 'multi'  Wild Rift + Fortnite en el mismo pedido: una cuenta de cada juego
+ *  - 'uid'    Marvel Rivals: se recarga con su UID, sin acceso a la cuenta
  *  - 'access' el resto: entramos a su cuenta de Epic (o con la que inicia sesión en Fortnite)
+ * Los Lattices van por UID: en un pedido mixto no cambian cómo se entrega lo demás.
  */
 export const isWildRift = (id) => ['wrcores', 'wrpaquetes'].includes(productGroup(id));
+const byUid = (id) => productGroup(id) === 'mrlattices';
 export function deliveryKind(productIds = []) {
-    const ids = productIds.map(String);
+    const all = productIds.map(String);
+    const ids = all.filter((id) => !byUid(id));
+    if (all.length && !ids.length) return 'uid';
     if (ids.length && ids.every((id) => productGroup(id) === 'pases')) return 'gift';
     const wr = ids.filter(isWildRift).length;
     if (wr && wr === ids.length) return 'wildrift';
@@ -93,6 +101,9 @@ export function deliveryKind(productIds = []) {
     if (ids.includes('club-xbox')) return 'xbox';
     return 'access';
 }
+
+/** ¿Hay que pedirle el acceso a su cuenta? (no en regalos ni en recargas por UID) */
+export const needsAccess = (kind) => kind !== 'gift' && kind !== 'uid';
 
 /** Grupo del pedido completo: el de sus productos si todos son del mismo, o 'mixed'. */
 export function orderGroup(productIds = []) {

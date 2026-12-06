@@ -63,6 +63,13 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(autoText('confirmed', { kind: 'wildrift', group: 'wrcores', lang: 'EN' }).includes('Wild Rift account'));
     const multi = autoText('confirmed', { kind: 'multi', group: 'mixed' });
     assert.ok(multi.includes('Epic Games') && multi.includes('Wild Rift'));
+    // Marvel Rivals: por UID, nunca pide contraseña ni acceso
+    const mr = autoText('confirmed', { kind: 'uid', group: 'mrlattices', uid: '123456789' });
+    assert.ok(mr.includes('tus Lattices') && mr.includes('«123456789»') && !mr.includes('botón') && !mr.includes('Epic'));
+    assert.equal(autoText('access', { kind: 'uid' }), null);
+    const mrDone = autoText('delivered', { kind: 'uid', group: 'mrlattices' });
+    assert.ok(mrDone.includes('Tus Lattices ya están en tu cuenta') && !mrDone.includes('acceso'));
+    assert.ok(autoText('confirmed', { kind: 'uid', group: 'mrlattices', lang: 'EN' }).includes('your Lattices'));
     assert.ok(autoText('delivered', { lang: 'EN', name: 'Bo' }).includes('All set, Bo'));
     assert.equal(autoText('no-existe'), null);
     // Horario de Perú (UTC-5): 8:59 cerrado, 9:00 abierto, 23:59 abierto, 0:30 cerrado

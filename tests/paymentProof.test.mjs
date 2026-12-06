@@ -51,6 +51,10 @@ test('qué productos piden comprobante y con qué interruptor', () => {
     assert.equal(proofFlowKeyFor('wild-cores-50000'), 'flow:comprobante:wildrift');
     assert.equal(proofFlowKeyFor('regalo-estelacornio'), 'flow:comprobante:wildrift');
     assert.equal(proofFlowKeyFor('bendicion-celestial'), 'flow:comprobante:wildrift');
+    // Marvel Rivals: Lattices con su propio interruptor
+    assert.equal(proofFlowKeyFor('lattices-100'), 'flow:comprobante:marvelrivals');
+    assert.equal(proofFlowKeyFor('lattices-11680'), 'flow:comprobante:marvelrivals');
+    assert.ok(!itemNeedsProof('lattices-x'));
     assert.ok(!itemNeedsProof('wild-cores-x'));
 });
 
@@ -64,6 +68,14 @@ test('cómo se entrega: regalo (pases), Xbox o acceso a la cuenta', () => {
     assert.equal(deliveryKind(['wild-cores-1000', 'bendicion-celestial']), 'wildrift');
     assert.equal(deliveryKind(['wild-cores-1000', 'pavos-800']), 'multi');
     assert.equal(deliveryKind(['wild-cores-1000', 'pase-og']), 'multi');
+    // Lattices por UID: solos no piden acceso; mezclados no cambian lo demás
+    assert.equal(deliveryKind(['lattices-500', 'lattices-1000']), 'uid');
+    assert.equal(deliveryKind(['lattices-500', 'pavos-800']), 'access');
+    assert.equal(deliveryKind(['lattices-500', 'pase-og']), 'gift');
+    assert.equal(deliveryKind(['lattices-500', 'wild-cores-1000']), 'wildrift');
+    assert.equal(orderGroup(['lattices-100', 'lattices-500']), 'mrlattices');
+    const mail = orderStatusEmail({ orderId: 1, name: 'A', status: 'processing', proof: true, kind: 'uid' });
+    assert.ok(mail.html.includes('UID') && !mail.html.includes('botón seguro'));
     assert.equal(orderGroup(['wild-cores-425', 'wild-cores-1000']), 'wrcores');
     assert.equal(orderGroup(['regalo-estelacornio']), 'wrpaquetes');
 });
