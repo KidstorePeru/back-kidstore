@@ -46,6 +46,12 @@ test('qué productos piden comprobante y con qué interruptor', () => {
     assert.equal(proofFlowKeyFor('mainframe-break-pack'), 'flow:comprobante:paquetes');
     assert.equal(proofFlowKeyFor('club-xbox'), 'flow:comprobante:pases');
     assert.equal(proofFlowKeyFor('pase-og'), 'flow:comprobante:pases');
+    // Wild Rift: Wild Cores y paquetes con un solo interruptor
+    assert.equal(proofFlowKeyFor('wild-cores-425'), 'flow:comprobante:wildrift');
+    assert.equal(proofFlowKeyFor('wild-cores-50000'), 'flow:comprobante:wildrift');
+    assert.equal(proofFlowKeyFor('regalo-estelacornio'), 'flow:comprobante:wildrift');
+    assert.equal(proofFlowKeyFor('bendicion-celestial'), 'flow:comprobante:wildrift');
+    assert.ok(!itemNeedsProof('wild-cores-x'));
 });
 
 test('cómo se entrega: regalo (pases), Xbox o acceso a la cuenta', () => {
@@ -55,6 +61,11 @@ test('cómo se entrega: regalo (pases), Xbox o acceso a la cuenta', () => {
     assert.equal(deliveryKind(['pack-dorado-tactico']), 'access');
     assert.equal(orderGroup(['pavos-800', 'pavos-2400']), 'pavos');
     assert.equal(orderGroup(['pavos-800', 'pase-og']), 'mixed');
+    assert.equal(deliveryKind(['wild-cores-1000', 'bendicion-celestial']), 'wildrift');
+    assert.equal(deliveryKind(['wild-cores-1000', 'pavos-800']), 'multi');
+    assert.equal(deliveryKind(['wild-cores-1000', 'pase-og']), 'multi');
+    assert.equal(orderGroup(['wild-cores-425', 'wild-cores-1000']), 'wrcores');
+    assert.equal(orderGroup(['regalo-estelacornio']), 'wrpaquetes');
 });
 
 test('correos de estado: pago confirmado con comprobante y rechazo con motivo', () => {

@@ -54,6 +54,15 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('como regalo'));
     assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
     assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
+    // Wild Rift: su cuenta (no la de Epic), LAN/LAS y no entrar a Wild Rift mientras tanto
+    const wr = autoText('confirmed', { kind: 'wildrift', group: 'wrcores' });
+    assert.ok(wr.includes('tus Wild Cores') && wr.includes('cuenta de Wild Rift') && wr.includes('LAN o LAS') && !wr.includes('Epic'));
+    const wrAccess = autoText('access', { kind: 'wildrift' });
+    assert.ok(wrAccess.includes('Wild Rift') && !wrAccess.includes('Fortnite') && !wrAccess.includes('Epic'));
+    assert.ok(autoText('delivered', { kind: 'wildrift', group: 'wrpaquetes' }).includes('paquete de Wild Rift'));
+    assert.ok(autoText('confirmed', { kind: 'wildrift', group: 'wrcores', lang: 'EN' }).includes('Wild Rift account'));
+    const multi = autoText('confirmed', { kind: 'multi', group: 'mixed' });
+    assert.ok(multi.includes('Epic Games') && multi.includes('Wild Rift'));
     assert.ok(autoText('delivered', { lang: 'EN', name: 'Bo' }).includes('All set, Bo'));
     assert.equal(autoText('no-existe'), null);
     // Horario de Perú (UTC-5): 8:59 cerrado, 9:00 abierto, 23:59 abierto, 0:30 cerrado

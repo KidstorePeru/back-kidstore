@@ -21,15 +21,45 @@ const firstName = (name) => String(name || '').trim().split(/\s+/)[0]?.slice(0, 
 
 // Cómo se llama lo que compró, según el grupo del pedido (ver lib/paymentProof.js → orderGroup).
 const WHAT = {
-    ES: { pavos: 'tus V-Bucks', paquetes: 'tu paquete', club: 'tu Club de Fortnite', pases: 'tu pase', mixed: 'tu pedido' },
-    EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass', mixed: 'your order' },
+    ES: { pavos: 'tus V-Bucks', paquetes: 'tu paquete', club: 'tu Club de Fortnite', pases: 'tu pase',
+          wrcores: 'tus Wild Cores', wrpaquetes: 'tu paquete de Wild Rift', mixed: 'tu pedido' },
+    EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass',
+          wrcores: 'your Wild Cores', wrpaquetes: 'your Wild Rift bundle', mixed: 'your order' },
 };
 const DONE = {
     ES: { pavos: 'Tus V-Bucks ya están en tu cuenta', paquetes: 'Tu paquete ya está en tu cuenta', club: 'Tu Club de Fortnite ya está activo en tu cuenta',
-          pases: 'Tu pase ya está en tu cuenta', mixed: 'Tu pedido ya fue entregado' },
+          pases: 'Tu pase ya está en tu cuenta', wrcores: 'Tus Wild Cores ya están en tu cuenta',
+          wrpaquetes: 'Tu paquete de Wild Rift ya está en tu cuenta', mixed: 'Tu pedido ya fue entregado' },
     EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
-          pases: 'Your pass is in your account', mixed: 'Your order was delivered' },
+          pases: 'Your pass is in your account', wrcores: 'Your Wild Cores are in your account',
+          wrpaquetes: 'Your Wild Rift bundle is in your account', mixed: 'Your order was delivered' },
 };
+
+// A qué cuenta entramos, quién envía el código de verificación y en qué juego no debe entrar,
+// según cómo se entrega (ver lib/paymentProof.js → deliveryKind).
+const ACCOUNT = {
+    ES: {
+        access: 'tu cuenta de Epic Games (la que usas en Fortnite)',
+        xbox: 'tu cuenta de Xbox (la vinculada a Epic Games)',
+        wildrift: 'tu cuenta de Wild Rift (la que usas para iniciar sesión: Riot, Google, Facebook o Xbox; debe ser de LAN o LAS)',
+        multi: 'tus cuentas: la de Epic Games (Fortnite) y la de Wild Rift. Envíanos el acceso de cada una por separado',
+    },
+    EN: {
+        access: 'your Epic Games account (the one you use in Fortnite)',
+        xbox: 'your Xbox account (the one linked to Epic Games)',
+        wildrift: 'your Wild Rift account (the one you sign in with: Riot, Google, Facebook or Xbox; it must be LAN or LAS)',
+        multi: 'your accounts: the Epic Games one (Fortnite) and the Wild Rift one. Send us the access for each one separately',
+    },
+};
+const CODE_FROM = {
+    ES: { access: 'Epic Games', xbox: 'Xbox o Epic Games', wildrift: 'Riot, Google, Facebook o Xbox', multi: 'Epic Games, Riot, Google, Facebook o Xbox' },
+    EN: { access: 'Epic Games', xbox: 'Xbox or Epic Games', wildrift: 'Riot, Google, Facebook or Xbox', multi: 'Epic Games, Riot, Google, Facebook or Xbox' },
+};
+const GAME = {
+    ES: { access: 'Fortnite', xbox: 'Fortnite', wildrift: 'Wild Rift', multi: 'Fortnite ni en Wild Rift' },
+    EN: { access: 'Fortnite', xbox: 'Fortnite', wildrift: 'Wild Rift', multi: 'Fortnite or Wild Rift' },
+};
+const pick = (map, kind) => map[kind] || map.access;
 
 const T = {
     ES: {
@@ -43,13 +73,13 @@ const T = {
               '(del KIDSTORE0001 al KIDSTORE0020; están en la pestaña «Agregar Bots» de Fortnite en nuestra web).\n\n' +
               `Epic Games exige 48 h de amistad antes de poder enviar regalos. Si nos agregaste hace más de 48 h, te lo enviamos hoy mismo${epicId ? ` a tu Epic ID «${epicId}»` : ''}. ` +
               'Ten activada la opción «Recibir regalos» en Fortnite. No necesitamos tu contraseña.'
-            : `Para cargar ${what} necesitamos entrar a ${kind === 'xbox' ? 'tu cuenta de Xbox (la vinculada a Epic Games)' : 'tu cuenta de Epic Games (la que usas en Fortnite)'}.\n\n` +
+            : `Para cargar ${what} necesitamos entrar a ${pick(ACCOUNT.ES, kind)}.\n\n` +
               '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
               '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
         access: ({ kind }) =>
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
-            `Si ${kind === 'xbox' ? 'Xbox o Epic Games' : 'Epic Games'} te envía un código de verificación a tu correo, escríbelo aquí. ` +
-            'Mientras tanto, no inicies sesión en Fortnite ni cambies tu contraseña hasta que te avisemos.',
+            `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
+            `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind)} ni cambies tu contraseña hasta que te avisemos.`,
         delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
             ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Te enviamos ${what} como regalo. Acéptalo cuando te aparezca la notificación en Fortnite.` +
               (shot ? ' Arriba te dejamos la captura del envío 📸' : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
@@ -70,13 +100,13 @@ const T = {
               '(KIDSTORE0001 to KIDSTORE0020; they\'re in the "Add Bots" tab of Fortnite on our website).\n\n' +
               `Epic Games requires 48 h of friendship before gifts can be sent. If you added us more than 48 h ago, we'll send it today${epicId ? ` to your Epic ID "${epicId}"` : ''}. ` +
               'Keep "Receive gifts" turned on in Fortnite. We don\'t need your password.'
-            : `To load ${what} we need to log in to ${kind === 'xbox' ? 'your Xbox account (the one linked to Epic Games)' : 'your Epic Games account (the one you use in Fortnite)'}.\n\n` +
+            : `To load ${what} we need to log in to ${pick(ACCOUNT.EN, kind)}.\n\n` +
               '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
               '⚠️ Never type your password in a chat message.',
         access: ({ kind }) =>
             "🔒 We received your access securely. We're on it!\n\n" +
-            `If ${kind === 'xbox' ? 'Xbox or Epic Games' : 'Epic Games'} sends a verification code to your email, type it here. ` +
-            "Meanwhile, please don't log in to Fortnite or change your password until we tell you.",
+            `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
+            `Meanwhile, please don't log in to ${pick(GAME.EN, kind)} or change your password until we tell you.`,
         delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
             ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${what} as a gift. Accept it when the notification shows up in Fortnite.` +
               (shot ? ' We left you a screenshot above 📸' : '') + '\n\nThanks for shopping at KidStore! 💜'
@@ -90,7 +120,7 @@ const T = {
 
 /**
  * Texto de un mensaje automático (exportado para las pruebas).
- * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: 'access'|'xbox'|'gift',
+ * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: 'access'|'xbox'|'gift'|'wildrift'|'multi',
  *           group?: string, epicId?: string, open?: boolean, shot?: boolean }} o
  */
 export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', group = 'pavos', epicId = '', open = true, shot = false } = {}) {
