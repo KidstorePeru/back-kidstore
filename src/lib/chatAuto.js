@@ -240,6 +240,27 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
         link: String(link || '').trim().slice(0, 120), open, shot });
 }
 
+const DETAIL_LABELS = {
+    ES: { uid: 'ID', gameName: 'Usuario', server: 'Servidor', link: 'Enlace', platform: 'Inicia sesión con' },
+    EN: { uid: 'ID', gameName: 'Username', server: 'Server', link: 'Link', platform: 'Signs in with' },
+};
+/** "• 800 Tokens → ID 123 · Servidor América" por cada producto con datos distintos. */
+export function perItemLines(items = [], lang = 'ES') {
+    const L = DETAIL_LABELS[lang] || DETAIL_LABELS.ES;
+    const seen = new Set();
+    const out = [];
+    for (const it of items) {
+        const d = it?.details || {};
+        const parts = Object.keys(L).filter((k) => d[k]).map((k) => `${L[k]} ${String(d[k]).slice(0, 120)}`);
+        if (!parts.length) continue;
+        const line = `• ${String(it.name || '').slice(0, 80)} → ${parts.join(' · ')}`;
+        seen.add(parts.join('|'));
+        out.push(line);
+    }
+    // Si todos los productos llevan los mismos datos, no hace falta la lista.
+    return seen.size > 1 ? out : [];
+}
+
 /**
  * Agrega un mensaje automático al chat del pedido. Usa `db` para ir dentro de una transacción.
  * @param {number} orderId id interno del pedido
@@ -248,7 +269,9 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
 export async function addAutoMessage(orderId, key, db = pool, { shot = false } = {}) {
     const r = await db.query(
         `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, o.form_data->>'gameName' AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
-                COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products
+                COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
+                COALESCE(json_agg(json_build_object('name', oi.name, 'details', oi.details) ORDER BY oi.id)
+                         FILTER (WHERE oi.details IS NOT NULL), '[]') AS details
            FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
           WHERE o.id = $1
           GROUP BY o.id`,
@@ -256,7 +279,12 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false } =
     );
     const o = r.rows[0];
     if (!o) return null;
-    const text = autoText(key, {
+    const lang = o.lang === 'EN' ? 'EN' : 'ES';
+    // Productos para cuentas distintas en el mismo pedido: el aviso de pago confirmado no cita un solo
+    // dato (sería el del primero), sino la lista de cada producto con el suyo.
+    const lines = perItemLines(o.details, lang);
+    const many = lines.length > 1;
+    let text = autoText(key, {
         lang: o.lang === 'EN' ? 'EN' : 'ES',
         name: o.name,
         orderId: o.order_id,
@@ -264,12 +292,15 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false } =
         mode: directMode(o.products),
         games: accessGames(o.products),
         group: orderGroup(o.products),
-        epicId: o.epic_id,
-        uid: o.uid,
-        link: o.link,
+        epicId: many ? '' : o.epic_id,
+        uid: many ? '' : o.uid,
+        link: many ? '' : o.link,
         open: isOpenNow(),
         shot,
     });
     if (!text) return null;
+    if (many && key === 'confirmed') {
+        text += `\n\n${lang === 'EN' ? 'Details for each product:' : 'Datos de cada producto:'}\n${lines.join('\n')}`;
+    }
     return addMessage(orderId, { sender: 'admin', kind: 'text', body: text, meta: { auto: key } }, db);
 }

@@ -1,6 +1,7 @@
 // src/db.js
 import pg from 'pg';
 import dotenv from 'dotenv';
+import { orderGames } from './lib/reviewGames.js';
 
 dotenv.config();
 
@@ -17,6 +18,19 @@ const pool = new Pool({
 pool.on('error', (err) => {
     console.error('⚠️ Conexión inactiva de la BD cerrada:', err.message);
 });
+
+/** Reseñas anteriores a la columna `games`: se calcula su juego a partir de los productos del pedido. */
+async function backfillReviewGames(client) {
+    const r = await client.query(
+        `SELECT rv.id, COALESCE(json_agg(json_build_object('product_id', i.product_id, 'image', i.image) ORDER BY i.id)
+                FILTER (WHERE i.id IS NOT NULL), '[]') AS items
+           FROM order_reviews rv LEFT JOIN order_items i ON i.order_id = rv.order_id
+          WHERE rv.games = '{}' GROUP BY rv.id`);
+    for (const row of r.rows) {
+        const games = orderGames(row.items);
+        if (games.length) await client.query('UPDATE order_reviews SET games = $2 WHERE id = $1', [row.id, games]);
+    }
+}
 
 export const initDB = async () => {
     const client = await pool.connect();
@@ -138,6 +152,11 @@ export const initDB = async () => {
                 moderated_at TIMESTAMPTZ
             );
             CREATE INDEX IF NOT EXISTS idx_order_reviews_public ON order_reviews(status, created_at DESC);
+            -- Juegos del pedido (slug de la web) para mostrar cada reseña en su juego, y reseñas
+            -- destacadas por el equipo (salen primero).
+            ALTER TABLE order_reviews ADD COLUMN IF NOT EXISTS games    TEXT[]  NOT NULL DEFAULT '{}';
+            ALTER TABLE order_reviews ADD COLUMN IF NOT EXISTS featured BOOLEAN NOT NULL DEFAULT FALSE;
+            CREATE INDEX IF NOT EXISTS idx_order_reviews_games ON order_reviews USING GIN (games);
 
             -- Migración anti-duplicados: si aún no existe la restricción única,
             -- borrar los pedidos duplicados (mismo email + order_id, se conserva
@@ -170,6 +189,10 @@ export const initDB = async () => {
                 image       TEXT
             );
 
+            -- Datos de cuenta de cada producto (UID, usuario, servidor, enlace…): un pedido puede llevar
+            -- productos para cuentas distintas. form_data guarda además los del primero (como antes).
+            ALTER TABLE order_items ADD COLUMN IF NOT EXISTS details JSONB;
+
             CREATE INDEX IF NOT EXISTS idx_orders_user_email ON orders(user_email);
             CREATE INDEX IF NOT EXISTS idx_orders_order_id   ON orders(order_id);
             CREATE INDEX IF NOT EXISTS idx_orders_status     ON orders(status);
@@ -201,6 +224,7 @@ export const initDB = async () => {
             );
             CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC);
         `);
+        await backfillReviewGames(client);
         console.log('✅ Base de datos inicializada correctamente');
     } catch (err) {
         console.error('❌ Error inicializando la BD:', err.message);

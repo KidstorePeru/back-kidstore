@@ -7,6 +7,7 @@ import { getObject } from '../lib/storage.js';
 import { addMessage, chatClosure } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { orderByToken, orderById } from './chat.controller.js';
+import { orderGames, isReviewGame, REVIEW_GAMES } from '../lib/reviewGames.js';
 
 export const MAX_REVIEW_COMMENT = 500;
 const notFound = (res) => res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
@@ -125,17 +126,18 @@ export const customerReviewController = async (req, res) => {
             imageKey = shot.rows[0]?.image_key || null;
             imageType = shot.rows[0]?.image_type || null;
         }
-        const items = await pool.query('SELECT name FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
+        const items = await pool.query('SELECT product_id, name, image FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
         const product = items.rows.map((i) => i.name).join(', ').slice(0, 200) || null;
+        const games = orderGames(items.rows);
 
         await pool.query(
-            `INSERT INTO order_reviews (order_id, rating, comment, image_key, image_type, display_name, product, consent, lang)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            `INSERT INTO order_reviews (order_id, rating, comment, image_key, image_type, display_name, product, consent, lang, games)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (order_id) DO UPDATE
                 SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, image_key = EXCLUDED.image_key,
                     image_type = EXCLUDED.image_type, consent = EXCLUDED.consent, created_at = NOW()
               WHERE order_reviews.status = 'pending'`,
-            [order.id, rating, comment || null, imageKey, imageType, publicName(order.name), product, consent, order.lang === 'EN' ? 'EN' : 'ES'],
+            [order.id, rating, comment || null, imageKey, imageType, publicName(order.name), product, consent, order.lang === 'EN' ? 'EN' : 'ES', games],
         );
         // Dejar la reseña también confirma la recepción.
         await pool.query(
@@ -155,7 +157,7 @@ export const customerReviewController = async (req, res) => {
 export const adminReviewsController = async (req, res) => {
     try {
         const r = await pool.query(
-            `SELECT rv.id, rv.rating, rv.comment, rv.display_name, rv.product, rv.consent, rv.status,
+            `SELECT rv.id, rv.rating, rv.comment, rv.display_name, rv.product, rv.consent, rv.status, rv.games, rv.featured,
                     rv.created_at, rv.moderated_at, (rv.image_key IS NOT NULL) AS has_image,
                     o.id AS db_id, o.order_id, o.form_data->>'name' AS customer_name, o.user_email
                FROM order_reviews rv JOIN orders o ON o.id = rv.order_id
@@ -168,7 +170,7 @@ export const adminReviewsController = async (req, res) => {
                 id: x.id, rating: x.rating, comment: x.comment || '', displayName: x.display_name, product: x.product,
                 consent: x.consent, status: x.status, createdAt: x.created_at, moderatedAt: x.moderated_at,
                 hasImage: x.has_image, dbId: String(x.db_id), orderId: x.order_id, customerName: x.customer_name || '',
-                email: x.user_email,
+                email: x.user_email, games: x.games || [], featured: x.featured,
             })),
         });
     } catch (err) {
@@ -181,6 +183,20 @@ export const adminReviewStatusController = async (req, res) => {
     const id = Number(req.params.id);
     const status = req.body?.status;
     if (!Number.isInteger(id) || id < 1) return res.status(400).json({ success: false, error: 'id no válido.' });
+    // Destacar / quitar de destacadas (sale primero en la web). Solo reseñas publicadas.
+    if (typeof req.body?.featured === 'boolean' && status === undefined) {
+        try {
+            const upd = await pool.query(
+                `UPDATE order_reviews SET featured = $2 WHERE id = $1 AND (status = 'approved' OR $2 = FALSE) RETURNING id`, [id, req.body.featured]);
+            if (!upd.rowCount) return res.status(409).json({ success: false, error: 'Primero publica la reseña para poder destacarla.' });
+            pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
+                ['review_featured', JSON.stringify({ reviewId: id, featured: req.body.featured })]).catch(() => {});
+            return res.json({ success: true });
+        } catch (err) {
+            console.error('❌ Reseña: destacar:', err.message);
+            return res.status(500).json({ success: false, error: 'No se pudo cambiar.' });
+        }
+    }
     if (!['approved', 'hidden', 'pending'].includes(status)) return res.status(400).json({ success: false, error: 'Estado no válido.' });
     try {
         const cur = await pool.query('SELECT consent FROM order_reviews WHERE id = $1', [id]);
@@ -188,7 +204,9 @@ export const adminReviewStatusController = async (req, res) => {
         if (status === 'approved' && !cur.rows[0].consent) {
             return res.status(409).json({ success: false, error: 'El cliente no aceptó que se publique: solo la ves tú.' });
         }
-        const upd = await pool.query('UPDATE order_reviews SET status = $2, moderated_at = NOW() WHERE id = $1 RETURNING order_id', [id, status]);
+        const upd = await pool.query(
+            `UPDATE order_reviews SET status = $2, moderated_at = NOW(), featured = (featured AND $3)
+              WHERE id = $1 RETURNING order_id`, [id, status, status === 'approved']);
         notifyOrder(upd.rows[0].order_id); // el cliente ve "publicada" al instante
         pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
             ['review_status', JSON.stringify({ reviewId: id, status })]).catch(() => {});
@@ -225,24 +243,52 @@ export const adminReviewImageController = async (req, res) => {
 
 /* ── Público (web) ───────────────────────────────────────────────────────── */
 
+/**
+ * Reseñas publicadas para la web.
+ *   ?game=<slug>   solo las de ese juego (si no, todas)
+ *   ?rating=1..5   solo las de esas estrellas
+ *   ?limit, ?offset
+ * Orden (prioridad): destacadas por el equipo → más estrellas → con comentario o captura → más recientes.
+ * stats.dist = cuántas hay de 5, 4, 3, 2 y 1 estrellas (para las barras). games = cuántas por juego.
+ */
 export const publicReviewsController = async (req, res) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 12, 1), 30);
+    const offset = Math.min(Math.max(Number(req.query.offset) || 0, 0), 5000);
+    const game = typeof req.query.game === 'string' && isReviewGame(req.query.game) ? req.query.game : null;
+    const rating = [1, 2, 3, 4, 5].includes(Number(req.query.rating)) ? Number(req.query.rating) : null;
+    const scope = `status = 'approved'${game ? ' AND $1 = ANY(games)' : ''}`;
+    const scopeArgs = game ? [game] : [];
     try {
-        const [list, stats] = await Promise.all([
+        const listArgs = [...scopeArgs];
+        let where = scope;
+        if (rating) { listArgs.push(rating); where += ` AND rating = $${listArgs.length}`; }
+        listArgs.push(limit, offset);
+        const [list, stats, dist, games] = await Promise.all([
             pool.query(
-                `SELECT id, rating, comment, display_name, product, created_at, (image_key IS NOT NULL) AS has_image
-                   FROM order_reviews WHERE status = 'approved'
-                  ORDER BY created_at DESC LIMIT $1`, [limit]),
+                `SELECT id, rating, comment, display_name, product, created_at, games, featured,
+                        (image_key IS NOT NULL) AS has_image
+                   FROM order_reviews WHERE ${where}
+                  ORDER BY featured DESC, rating DESC,
+                           ((comment IS NOT NULL)::int + (image_key IS NOT NULL)::int) DESC, created_at DESC
+                  LIMIT $${listArgs.length - 1} OFFSET $${listArgs.length}`, listArgs),
             pool.query(`SELECT COUNT(*)::int AS count, COALESCE(ROUND(AVG(rating)::numeric, 1), 0)::float AS avg
-                          FROM order_reviews WHERE status = 'approved'`),
+                          FROM order_reviews WHERE ${scope}`, scopeArgs),
+            pool.query(`SELECT rating, COUNT(*)::int AS n FROM order_reviews WHERE ${scope} GROUP BY rating`, scopeArgs),
+            pool.query(`SELECT g, COUNT(*)::int AS n FROM order_reviews, unnest(games) AS g
+                         WHERE status = 'approved' GROUP BY g ORDER BY n DESC`),
         ]);
-        res.set('Cache-Control', 'public, max-age=120');
+        const d = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+        for (const row of dist.rows) d[row.rating] = row.n;
+        res.set('Cache-Control', 'public, max-age=60');
         res.json({
             success: true,
-            stats: stats.rows[0],
+            stats: { ...stats.rows[0], dist: d },
+            total: rating ? d[rating] : stats.rows[0].count,
+            games: games.rows.filter((x) => isReviewGame(x.g)).map((x) => ({ slug: x.g, name: REVIEW_GAMES[x.g], count: x.n })),
             reviews: list.rows.map((x) => ({
                 id: x.id, rating: x.rating, comment: x.comment || '', name: x.display_name || 'Cliente',
-                product: x.product || '', date: x.created_at, hasImage: x.has_image,
+                product: x.product || '', date: x.created_at, hasImage: x.has_image, featured: x.featured,
+                games: (x.games || []).filter(isReviewGame).map((g) => ({ slug: g, name: REVIEW_GAMES[g] })),
             })),
         });
     } catch (err) {

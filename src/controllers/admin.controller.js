@@ -43,7 +43,8 @@ export const getAllOrdersController = async (req, res) => {
                 'name',     oi.name,
                 'price',    oi.price,
                 'quantity', oi.quantity,
-                'image',    oi.image
+                'image',    oi.image,
+                'details',  oi.details
               ) ORDER BY oi.id
             ) FILTER (WHERE oi.id IS NOT NULL),
             '[]'

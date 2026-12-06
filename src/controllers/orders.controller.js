@@ -10,6 +10,18 @@ import {
     parseProof, proofKey, newAccessToken, proofFlowKeyFor,
 } from '../lib/paymentProof.js';
 
+/** Datos de cuenta de un producto (nunca contraseñas): solo estas claves, texto corto. */
+const DETAIL_KEYS = ['uid', 'gameName', 'server', 'link', 'platform', 'user'];
+function itemDetails(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = {};
+    for (const k of DETAIL_KEYS) {
+        const v = typeof raw[k] === 'string' ? raw[k].trim().slice(0, 120) : '';
+        if (v) out[k] = v;
+    }
+    return Object.keys(out).length ? out : null;
+}
+
 const FRONT_URL = (process.env.FRONT_URL || 'https://www.kidstoreperu.com').replace(/\/$/, '');
 export const trackUrl = (token) => `${FRONT_URL}/mi-pedido?c=${encodeURIComponent(token)}`;
 
@@ -70,6 +82,7 @@ export const saveOrderController = async (req, res) => {
         price: Number(item.price),
         quantity: Number(item.quantity),
         image: safeImage(item.image),
+        details: itemDetails(item.details),
     }));
     const currency = CURRENCIES.includes(order.currency) ? order.currency : 'PEN';
     const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
@@ -139,9 +152,9 @@ export const saveOrderController = async (req, res) => {
 
         for (const item of items) {
             await client.query(
-                `INSERT INTO order_items (order_id, product_id, name, price, quantity, image)
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
-                [dbOrderId, item.id, item.name, item.price, item.quantity, item.image],
+                `INSERT INTO order_items (order_id, product_id, name, price, quantity, image, details)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                [dbOrderId, item.id, item.name, item.price, item.quantity, item.image, item.details ? JSON.stringify(item.details) : null],
             );
         }
 
