@@ -66,7 +66,7 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(autoText('access', { kind: 'multi', games: ['Fortnite', 'Wild Rift'] }).includes('Fortnite ni en Wild Rift'));
     // Pokémon GO: su cuenta (Trainer Club o Facebook), nunca Epic
     const pgo = autoText('confirmed', { kind: 'pokemongo', group: 'pgocoins' });
-    assert.ok(pgo.includes('tus Pokémonedas') && pgo.includes('cuenta de Pokémon GO') && pgo.includes('Trainer Club') && !pgo.includes('Epic'));
+    assert.ok(pgo.includes('tus Pokémonedas') && pgo.includes('cuenta de Pokémon GO') && pgo.includes('Central de Entrenadores Pokémon, Facebook o Google') && !pgo.includes('Epic'));
     const pgoAccess = autoText('access', { kind: 'pokemongo' });
     assert.ok(pgoAccess.includes('Pokémon GO') && !pgoAccess.includes('Fortnite'));
     assert.ok(autoText('delivered', { kind: 'pokemongo', group: 'pgoentradas' }).includes('entrada de Pokémon GO'));

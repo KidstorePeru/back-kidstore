@@ -103,7 +103,7 @@ export const itemNeedsProof = (productId) => proofFlowKeyFor(productId) !== null
  *  - 'gift'      pases de Fortnite: regalo dentro del juego (amistad de 48 h en Epic), sin acceso
  *  - 'xbox'      Club vía Xbox: entramos a su cuenta de Xbox
  *  - 'wildrift'  Wild Rift: entramos a su cuenta de Wild Rift (Riot, Google, Facebook o Xbox)
- *  - 'pokemongo' Pokémon GO: entramos a su cuenta de Pokémon GO (Trainer Club o Facebook)
+ *  - 'pokemongo' Pokémon GO: entramos a su cuenta de Pokémon GO (Central de Entrenadores, Facebook o Google)
  *  - 'multi'     varios juegos con acceso en el mismo pedido: una cuenta de cada juego
  *  - 'uid'       Marvel Rivals: se recarga con su UID, sin acceso a la cuenta
  *  - 'access'    el resto: entramos a su cuenta de Epic (o con la que inicia sesión en Fortnite)

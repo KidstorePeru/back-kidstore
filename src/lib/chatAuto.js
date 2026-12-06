@@ -52,22 +52,22 @@ const ACCOUNT = {
         access: 'tu cuenta de Epic Games (la que usas en Fortnite)',
         xbox: 'tu cuenta de Xbox (la vinculada a Epic Games)',
         wildrift: 'tu cuenta de Wild Rift (la que usas para iniciar sesión: Riot, Google, Facebook o Xbox; debe ser de LAN o LAS)',
-        pokemongo: 'tu cuenta de Pokémon GO (la que usas para iniciar sesión: Pokémon Trainer Club o Facebook)',
+        pokemongo: 'tu cuenta de Pokémon GO (la que usas para iniciar sesión: Central de Entrenadores Pokémon, Facebook o Google)',
         multi: (games) => `las cuentas de cada juego de tu pedido (${games.join(' y ')}). Envíanos el acceso de cada una por separado`,
     },
     EN: {
         access: 'your Epic Games account (the one you use in Fortnite)',
         xbox: 'your Xbox account (the one linked to Epic Games)',
         wildrift: 'your Wild Rift account (the one you sign in with: Riot, Google, Facebook or Xbox; it must be LAN or LAS)',
-        pokemongo: 'your Pokémon GO account (the one you sign in with: Pokémon Trainer Club or Facebook)',
+        pokemongo: 'your Pokémon GO account (the one you sign in with: Pokémon Trainer Club, Facebook or Google)',
         multi: (games) => `the account of each game in your order (${games.join(' and ')}). Send us the access for each one separately`,
     },
 };
 const CODE_FROM = {
     ES: { access: 'Epic Games', xbox: 'Xbox o Epic Games', wildrift: 'Riot, Google, Facebook o Xbox',
-          pokemongo: 'Pokémon Trainer Club o Facebook', multi: 'alguna de tus cuentas' },
+          pokemongo: 'la Central de Entrenadores Pokémon, Facebook o Google', multi: 'alguna de tus cuentas' },
     EN: { access: 'Epic Games', xbox: 'Xbox or Epic Games', wildrift: 'Riot, Google, Facebook or Xbox',
-          pokemongo: 'Pokémon Trainer Club or Facebook', multi: 'one of your accounts' },
+          pokemongo: 'Pokémon Trainer Club, Facebook or Google', multi: 'one of your accounts' },
 };
 const GAME = {
     ES: { access: 'Fortnite', xbox: 'Fortnite', wildrift: 'Wild Rift', pokemongo: 'Pokémon GO', multi: (games) => games.join(' ni en ') },
