@@ -1,13 +1,16 @@
 // Recepción y reseñas (dic 2026).
 //  - El cliente confirma en "Mi pedido" que recibió su pedido entregado.
 //  - Luego deja una reseña (estrellas + comentario opcional) que puede llevar la captura de la
-//    entrega que le enviamos. Solo se publica si el cliente lo acepta y el administrador la aprueba.
+//    entrega que le enviamos. Si el cliente acepta publicarla, sale sola en la web (buena o mala);
+//    solo se retiene para el panel si podría tener insultos o datos personales (lib/reviewCheck.js).
 import pool from '../db.js';
 import { getObject } from '../lib/storage.js';
 import { addMessage, chatClosure } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { orderByToken, orderById } from './chat.controller.js';
 import { orderGames, isReviewGame, REVIEW_GAMES } from '../lib/reviewGames.js';
+import { reviewHoldReason } from '../lib/reviewCheck.js';
+import { pushToAdmins, adminTexts } from '../lib/push.js';
 
 export const MAX_REVIEW_COMMENT = 500;
 const notFound = (res) => res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
@@ -61,6 +64,7 @@ export const customerProblemController = async (req, res) => {
         if (r.rowCount) {
             await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'problem' });
             notifyOrder(order.id);
+            pushToAdmins(adminTexts.problem({ dbId: order.id, orderId: order.order_id, name: order.name }));
         }
         res.json({ success: true });
     } catch (err) {
@@ -129,15 +133,19 @@ export const customerReviewController = async (req, res) => {
         const items = await pool.query('SELECT product_id, name, image FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
         const product = items.rows.map((i) => i.name).join(', ').slice(0, 200) || null;
         const games = orderGames(items.rows);
+        // Se publica sola si el cliente aceptó; se retiene solo si podría tener insultos o datos personales.
+        const flag = consent ? reviewHoldReason(comment) : null;
+        const status = !consent ? 'private' : flag ? 'pending' : 'approved';
 
         await pool.query(
-            `INSERT INTO order_reviews (order_id, rating, comment, image_key, image_type, display_name, product, consent, lang, games)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            `INSERT INTO order_reviews (order_id, rating, comment, image_key, image_type, display_name, product, consent, lang, games, status, flag)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (order_id) DO UPDATE
                 SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, image_key = EXCLUDED.image_key,
-                    image_type = EXCLUDED.image_type, consent = EXCLUDED.consent, created_at = NOW()
+                    image_type = EXCLUDED.image_type, consent = EXCLUDED.consent, status = EXCLUDED.status,
+                    flag = EXCLUDED.flag, created_at = NOW()
               WHERE order_reviews.status = 'pending'`,
-            [order.id, rating, comment || null, imageKey, imageType, publicName(order.name), product, consent, order.lang === 'EN' ? 'EN' : 'ES', games],
+            [order.id, rating, comment || null, imageKey, imageType, publicName(order.name), product, consent, order.lang === 'EN' ? 'EN' : 'ES', games, status, flag],
         );
         // Dejar la reseña también confirma la recepción.
         await pool.query(
@@ -145,7 +153,11 @@ export const customerReviewController = async (req, res) => {
               WHERE id = $1 AND received_at IS NULL`, [order.id]);
         if (!prev.rows[0]) await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'reviewed', meta: { rating } });
         notifyOrder(order.id);
-        res.status(prev.rows[0] ? 200 : 201).json({ success: true });
+        res.status(prev.rows[0] ? 200 : 201).json({ success: true, status });
+        // Aviso al equipo: las retenidas (hay que mirarlas) y las de 1–2 estrellas (cliente descontento).
+        if (status === 'pending' || (status === 'approved' && rating <= 2)) {
+            pushToAdmins(adminTexts.review({ orderId: order.order_id, rating, comment, held: status === 'pending' }));
+        }
     } catch (err) {
         console.error('❌ Reseña no guardada:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo enviar tu reseña. Inténtalo de nuevo.' });
@@ -157,7 +169,7 @@ export const customerReviewController = async (req, res) => {
 export const adminReviewsController = async (req, res) => {
     try {
         const r = await pool.query(
-            `SELECT rv.id, rv.rating, rv.comment, rv.display_name, rv.product, rv.consent, rv.status, rv.games, rv.featured,
+            `SELECT rv.id, rv.rating, rv.comment, rv.display_name, rv.product, rv.consent, rv.status, rv.games, rv.featured, rv.flag,
                     rv.created_at, rv.moderated_at, (rv.image_key IS NOT NULL) AS has_image,
                     o.id AS db_id, o.order_id, o.form_data->>'name' AS customer_name, o.user_email
                FROM order_reviews rv JOIN orders o ON o.id = rv.order_id
@@ -170,7 +182,7 @@ export const adminReviewsController = async (req, res) => {
                 id: x.id, rating: x.rating, comment: x.comment || '', displayName: x.display_name, product: x.product,
                 consent: x.consent, status: x.status, createdAt: x.created_at, moderatedAt: x.moderated_at,
                 hasImage: x.has_image, dbId: String(x.db_id), orderId: x.order_id, customerName: x.customer_name || '',
-                email: x.user_email, games: x.games || [], featured: x.featured,
+                email: x.user_email, games: x.games || [], featured: x.featured, flag: x.flag || null,
             })),
         });
     } catch (err) {
@@ -204,13 +216,15 @@ export const adminReviewStatusController = async (req, res) => {
         if (status === 'approved' && !cur.rows[0].consent) {
             return res.status(409).json({ success: false, error: 'El cliente no aceptó que se publique: solo la ves tú.' });
         }
+        // Sin permiso del cliente nunca vuelve a "por revisar": queda privada.
+        const next = status === 'pending' && !cur.rows[0].consent ? 'private' : status;
         const upd = await pool.query(
             `UPDATE order_reviews SET status = $2, moderated_at = NOW(), featured = (featured AND $3)
-              WHERE id = $1 RETURNING order_id`, [id, status, status === 'approved']);
+              WHERE id = $1 RETURNING order_id`, [id, next, next === 'approved']);
         notifyOrder(upd.rows[0].order_id); // el cliente ve "publicada" al instante
         pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
-            ['review_status', JSON.stringify({ reviewId: id, status })]).catch(() => {});
-        res.json({ success: true });
+            ['review_status', JSON.stringify({ reviewId: id, status: next })]).catch(() => {});
+        res.json({ success: true, status: next });
     } catch (err) {
         console.error('❌ Reseña: cambio de estado:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo cambiar el estado.' });

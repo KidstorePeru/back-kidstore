@@ -2,7 +2,8 @@
 import { sendEmail } from '../services/email.service.js';
 import { orderClientEmail, orderAdminEmail } from '../emails/templates.js';
 
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'no-reply@kidstoreperu.com';
+// Uno o varios correos del equipo, separados por comas (ADMIN_EMAIL=ana@…,beto@…).
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'no-reply@kidstoreperu.com').split(',').map((e) => e.trim()).filter(Boolean);
 
 /**
  * Construye y envía los dos correos de un pedido (cliente + admin) de forma
@@ -34,9 +35,9 @@ export const sendOrderEmails = async ({
         console.error(`❌ Email al cliente (${email}) falló:`, clientRes.reason?.message || clientRes.reason);
     }
     if (adminRes.status === 'rejected') {
-        console.error(`❌ Email al ADMIN (${ADMIN_EMAIL}) falló — pedido #${orderId}:`, adminRes.reason?.message || adminRes.reason);
+        console.error(`❌ Email al ADMIN (${ADMIN_EMAIL.join(', ')}) falló — pedido #${orderId}:`, adminRes.reason?.message || adminRes.reason);
     } else {
-        console.log(`📧 Aviso de pedido #${orderId} enviado al admin (${ADMIN_EMAIL})`);
+        console.log(`📧 Aviso de pedido #${orderId} enviado al admin (${ADMIN_EMAIL.join(', ')})`);
     }
 
     return { client: clientRes.status === 'fulfilled', admin: adminRes.status === 'fulfilled' };

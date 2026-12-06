@@ -37,7 +37,7 @@ export const sendEmail = async (to, subject, html, replyTo) => {
     try {
         const { data, error } = await resend.emails.send({
             from: FROM,
-            to: [to],
+            to: Array.isArray(to) ? to : [to],
             subject,
             html,
             ...(replyTo ? { replyTo } : {}),

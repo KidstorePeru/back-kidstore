@@ -1,0 +1,214 @@
+// Avisos push (Web Push, dic 2026): llegan al celular o a la PC aunque la web esté cerrada.
+//  - Administradores: cada dispositivo donde se activaron los avisos en el panel (audience 'admin').
+//  - Clientes: el dispositivo donde tocaron "Avísame" en la página de su pedido (audience 'customer').
+// Sin VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY no se envía nada y la web funciona igual (quedan los correos).
+// Claves nuevas: `npx web-push generate-vapid-keys` (si se cambian, cada dispositivo debe activar de nuevo).
+import webpush from 'web-push';
+import pool from '../db.js';
+
+let state = null; // se lee al primer uso (las variables de entorno ya están cargadas)
+function vapid() {
+    if (state) return state;
+    const publicKey = process.env.VAPID_PUBLIC_KEY || '';
+    const privateKey = process.env.VAPID_PRIVATE_KEY || '';
+    const front = process.env.FRONT_URL || '';
+    const subject = process.env.VAPID_SUBJECT || (/^https:\/\//.test(front) ? front : 'https://kidstoreperu.com');
+    state = { ready: false, publicKey };
+    if (publicKey && privateKey) {
+        try {
+            webpush.setVapidDetails(subject, publicKey, privateKey);
+            state.ready = true;
+        } catch (err) {
+            console.error('❌ Avisos push: claves VAPID no válidas:', err.message);
+        }
+    }
+    return state;
+}
+
+export const pushReady = () => vapid().ready;
+export const pushPublicKey = () => (vapid().ready ? vapid().publicKey : null);
+
+// Solo servicios de avisos reales (Chrome/Android, Firefox, Safari/iPhone, Edge/Windows): el servidor
+// nunca envía nada a otra dirección que le pase el navegador.
+const PUSH_HOST = /^https:\/\/(fcm\.googleapis\.com|android\.googleapis\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*notify\.windows\.com)\//i;
+
+/** Valida la suscripción que manda el navegador ({ endpoint, keys: { p256dh, auth } }). */
+export function cleanSubscription(sub) {
+    const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
+    const p256dh = sub?.keys?.p256dh;
+    const auth = sub?.keys?.auth;
+    if (endpoint.length > 1000 || !PUSH_HOST.test(endpoint)) return null;
+    if (typeof p256dh !== 'string' || !/^[A-Za-z0-9_-]{80,100}={0,2}$/.test(p256dh)) return null;
+    if (typeof auth !== 'string' || !/^[A-Za-z0-9_-]{16,32}={0,2}$/.test(auth)) return null;
+    return { endpoint, p256dh, auth };
+}
+
+const MAX_ADMIN_DEVICES = 40;
+const MAX_ORDER_DEVICES = 5;
+
+/** Guarda (o renueva) un dispositivo. `orderId` = id interno del pedido (solo clientes). */
+export async function saveSubscription(sub, { audience, orderId = null, lang = null, label = null }) {
+    await pool.query(
+        `INSERT INTO push_subscriptions (audience, order_id, endpoint, p256dh, auth, lang, label)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (audience, endpoint, (COALESCE(order_id, 0)))
+         DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, lang = EXCLUDED.lang,
+                       label = COALESCE(EXCLUDED.label, push_subscriptions.label), fails = 0, created_at = NOW()`,
+        [audience, orderId, sub.endpoint, sub.p256dh, sub.auth, lang, label ? String(label).slice(0, 60) : null],
+    );
+    // Tope de dispositivos: se quitan los más antiguos.
+    const max = audience === 'admin' ? MAX_ADMIN_DEVICES : MAX_ORDER_DEVICES;
+    await pool.query(
+        `DELETE FROM push_subscriptions WHERE id IN (
+            SELECT id FROM push_subscriptions
+             WHERE audience = $1 AND COALESCE(order_id, 0) = COALESCE($2::int, 0)
+             ORDER BY created_at DESC OFFSET $3)`,
+        [audience, orderId, max],
+    );
+}
+
+export async function removeSubscription(endpoint, { audience, orderId = null }) {
+    const r = await pool.query(
+        `DELETE FROM push_subscriptions WHERE audience = $1 AND endpoint = $2 AND COALESCE(order_id, 0) = COALESCE($3::int, 0)`,
+        [audience, String(endpoint || ''), orderId],
+    );
+    return r.rowCount;
+}
+
+// Envío real (se puede reemplazar en las pruebas).
+let sender = (subscription, body, options) => webpush.sendNotification(subscription, body, options);
+export const setPushSender = (fn) => { sender = fn; };
+
+/**
+ * Envía el aviso a cada fila. Devuelve cuántos dispositivos lo recibieron.
+ * Si el servicio responde 404/410 el dispositivo ya no existe (desinstaló, borró datos…): se olvida.
+ */
+async function sendRows(rows, payload, { ttl = 12 * 3600, urgency = 'high' } = {}) {
+    if (!rows.length || !pushReady()) return 0;
+    const body = JSON.stringify(payload);
+    const results = await Promise.all(rows.map(async (r) => {
+        try {
+            await sender({ endpoint: r.endpoint, keys: { p256dh: r.p256dh, auth: r.auth } }, body, { TTL: ttl, urgency, timeout: 10_000 });
+            pool.query('UPDATE push_subscriptions SET last_ok_at = NOW(), fails = 0 WHERE id = $1', [r.id]).catch(() => {});
+            return 1;
+        } catch (err) {
+            const code = err?.statusCode;
+            if (code === 404 || code === 410) {
+                await pool.query('DELETE FROM push_subscriptions WHERE id = $1', [r.id]).catch(() => {});
+            } else {
+                console.error(`⚠️ Aviso push no entregado (${code || err?.code || 'error'}):`, err?.body || err?.message || err);
+                // Tras muchos fallos seguidos se deja de intentar con ese dispositivo.
+                await pool.query('DELETE FROM push_subscriptions WHERE id = $1 AND fails >= 9', [r.id]).catch(() => {});
+                await pool.query('UPDATE push_subscriptions SET fails = fails + 1 WHERE id = $1', [r.id]).catch(() => {});
+            }
+            return 0;
+        }
+    }));
+    return results.reduce((a, b) => a + b, 0);
+}
+
+const SUB_COLS = 'id, endpoint, p256dh, auth';
+
+/** Aviso a todos los dispositivos de administradores. Nunca lanza error. */
+export async function pushToAdmins(payload, opts) {
+    try {
+        if (!pushReady()) return 0;
+        const r = await pool.query(`SELECT ${SUB_COLS} FROM push_subscriptions WHERE audience = 'admin'`);
+        return await sendRows(r.rows, { audience: 'admin', ...payload }, opts);
+    } catch (err) {
+        console.error('❌ Avisos push (admin):', err.message);
+        return 0;
+    }
+}
+
+/** Aviso a un solo dispositivo de administrador (botón "Probar aviso"). */
+export async function pushToAdminDevice(endpoint, payload) {
+    if (!pushReady()) return 0;
+    const r = await pool.query(`SELECT ${SUB_COLS} FROM push_subscriptions WHERE audience = 'admin' AND endpoint = $1`, [String(endpoint || '')]);
+    return sendRows(r.rows, { audience: 'admin', ...payload });
+}
+
+/** Aviso a los dispositivos del cliente de ese pedido (id interno). Nunca lanza error. */
+export async function pushToOrder(orderDbId, payload, opts) {
+    try {
+        if (!pushReady()) return 0;
+        const r = await pool.query(`SELECT ${SUB_COLS} FROM push_subscriptions WHERE audience = 'customer' AND order_id = $1`, [orderDbId]);
+        return await sendRows(r.rows, { audience: 'customer', ...payload }, opts);
+    } catch (err) {
+        console.error('❌ Avisos push (cliente):', err.message);
+        return 0;
+    }
+}
+
+export async function adminDeviceCount() {
+    const r = await pool.query(`SELECT COUNT(*)::int AS n FROM push_subscriptions WHERE audience = 'admin'`);
+    return r.rows[0].n;
+}
+
+/* ── Textos ──────────────────────────────────────────────────────────────── */
+
+const clip = (s, n = 120) => {
+    const t = String(s || '').replace(/\s+/g, ' ').trim();
+    return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+const money = (total, currency) => `${currency === 'USD' ? '$' : 'S/'} ${Number(total || 0).toFixed(2)}`;
+export const adminChatUrl = (dbId) => `/admin?chat=${dbId}`;
+export const trackPath = (token) => `/mi-pedido?c=${encodeURIComponent(token)}`;
+
+/** Avisos para el panel (siempre en español). */
+export const adminTexts = {
+    newOrder: ({ dbId, orderId, name, total, currency, items = [], proof }) => ({
+        title: proof ? `🧾 Pago por verificar · #${orderId}` : `🛒 Pedido nuevo (WhatsApp) · #${orderId}`,
+        body: clip(`${name || 'Cliente'} · ${money(total, currency)} · ${items.map((i) => i.name).filter(Boolean).join(', ')}`),
+        url: proof ? adminChatUrl(dbId) : '/admin?tab=pedidos',
+        tag: `order-${dbId}`,
+    }),
+    message: ({ dbId, orderId, name, text, image }) => ({
+        title: `💬 ${clip(name || 'Cliente', 40)} · #${orderId}`,
+        body: clip(text) || (image ? '📷 Envió una imagen' : 'Mensaje nuevo'),
+        url: adminChatUrl(dbId),
+        tag: `chat-${dbId}`,
+    }),
+    access: ({ dbId, orderId, name }) => ({
+        title: `🔐 Acceso recibido · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} envió el acceso a su cuenta: ya puedes hacer la entrega.`,
+        url: adminChatUrl(dbId),
+        tag: `chat-${dbId}`,
+    }),
+    problem: ({ dbId, orderId, name }) => ({
+        title: `⚠️ Problema con el pedido #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} dice que tiene un problema con la entrega. Respóndele en el chat.`,
+        url: adminChatUrl(dbId),
+        tag: `chat-${dbId}`,
+    }),
+    review: ({ orderId, rating, comment, held }) => ({
+        title: held ? `⭐ Reseña por revisar · #${orderId}` : `⭐ Reseña de ${rating} ${rating === 1 ? 'estrella' : 'estrellas'} publicada · #${orderId}`,
+        body: clip(comment) || (held ? 'Puede tener datos personales o insultos: revísala.' : 'Sin comentario.'),
+        url: '/admin?tab=resenas',
+        tag: `review-${orderId}`,
+    }),
+};
+
+/** Avisos para el cliente (en el idioma de su pedido). */
+export const customerTexts = {
+    status: ({ status, orderId, token, note, lang }) => {
+        const EN = lang === 'EN';
+        const t = {
+            processing: EN ? ['✅ Payment confirmed!', 'Tap to see the next step of your order.'] : ['✅ ¡Pago confirmado!', 'Toca para ver el siguiente paso de tu pedido.'],
+            delivered: EN ? ['🎉 Order delivered!', 'Check your account and confirm you got it.'] : ['🎉 ¡Pedido entregado!', 'Revisa tu cuenta y confírmanos que lo recibiste.'],
+            rejected: EN ? ['⚠️ Please check your payment', note || 'There is a problem with your payment proof.'] : ['⚠️ Revisa tu pago', note || 'Hay un problema con tu comprobante.'],
+            cancelled: EN ? ['Order cancelled', 'Tap to see the details.'] : ['Pedido cancelado', 'Toca para ver el detalle.'],
+        }[status];
+        if (!t) return null;
+        return { title: `${t[0]} · #${orderId}`, body: clip(t[1], 160), url: trackPath(token), tag: `order-${orderId}` };
+    },
+    message: ({ orderId, token, text, image, lang }) => {
+        const EN = lang === 'EN';
+        return {
+            title: EN ? `💬 KidStore wrote to you · #${orderId}` : `💬 KidStore te escribió · #${orderId}`,
+            body: clip(text, 160) || (image ? (EN ? '📷 Sent you an image' : '📷 Te envió una imagen') : ''),
+            url: trackPath(token),
+            tag: `chat-${orderId}`,
+        };
+    },
+};

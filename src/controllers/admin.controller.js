@@ -9,6 +9,7 @@ import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
+import { pushToOrder, customerTexts } from '../lib/push.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -208,6 +209,10 @@ export const adminUpdateStatusController = async (req, res) => {
       notifyStatusChange(order, { shot: !!shotKey }).catch((err) =>
         console.error(`❌ Aviso de estado del pedido #${order.order_id} no enviado:`, err?.message || err),
       );
+      // Y aviso push al celular/PC del cliente, si lo activó en la página de su pedido.
+      const push = order.access_token && customerTexts.status({
+        status, orderId: order.order_id, token: order.access_token, note: order.status_note, lang: order.lang === 'EN' ? 'EN' : 'ES' });
+      if (push) pushToOrder(order.id, push);
     }
   } catch (err) {
     console.error('❌ Error actualizando estado:', err.message);

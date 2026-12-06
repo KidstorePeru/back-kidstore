@@ -157,6 +157,10 @@ export const initDB = async () => {
             ALTER TABLE order_reviews ADD COLUMN IF NOT EXISTS games    TEXT[]  NOT NULL DEFAULT '{}';
             ALTER TABLE order_reviews ADD COLUMN IF NOT EXISTS featured BOOLEAN NOT NULL DEFAULT FALSE;
             CREATE INDEX IF NOT EXISTS idx_order_reviews_games ON order_reviews USING GIN (games);
+            -- Dic 2026: las reseñas se publican solas si el cliente acepta; se retienen ('pending') solo las
+            -- que podrían tener insultos o datos personales (flag = motivo). Sin permiso del cliente: 'private'.
+            ALTER TABLE order_reviews ADD COLUMN IF NOT EXISTS flag VARCHAR(40);
+            UPDATE order_reviews SET status = 'private' WHERE status = 'pending' AND consent = FALSE;
 
             -- Migración anti-duplicados: si aún no existe la restricción única,
             -- borrar los pedidos duplicados (mismo email + order_id, se conserva
@@ -223,6 +227,24 @@ export const initDB = async () => {
                 created_at TIMESTAMPTZ DEFAULT NOW()
             );
             CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC);
+
+            -- Avisos push (dic 2026): dispositivos de administradores y de clientes (por pedido).
+            CREATE TABLE IF NOT EXISTS push_subscriptions (
+                id         SERIAL       PRIMARY KEY,
+                audience   VARCHAR(10)  NOT NULL,               -- 'admin' | 'customer'
+                order_id   INTEGER      REFERENCES orders(id) ON DELETE CASCADE,
+                endpoint   TEXT         NOT NULL,
+                p256dh     TEXT         NOT NULL,
+                auth       TEXT         NOT NULL,
+                lang       VARCHAR(2),
+                label      VARCHAR(60),
+                fails      SMALLINT     NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+                last_ok_at TIMESTAMPTZ
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_push_subscriptions
+                ON push_subscriptions(audience, endpoint, (COALESCE(order_id, 0)));
+            CREATE INDEX IF NOT EXISTS idx_push_subscriptions_order ON push_subscriptions(order_id) WHERE order_id IS NOT NULL;
         `);
         await backfillReviewGames(client);
         console.log('✅ Base de datos inicializada correctamente');

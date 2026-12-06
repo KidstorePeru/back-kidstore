@@ -6,6 +6,7 @@ import { trackLinksEmail } from '../emails/templates.js';
 import { putObject, deleteObject } from '../lib/storage.js';
 import { addMessage } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
+import { pushToAdmins, adminTexts } from '../lib/push.js';
 import {
     parseProof, proofKey, newAccessToken, proofFlowKeyFor,
 } from '../lib/paymentProof.js';
@@ -184,6 +185,10 @@ export const saveOrderController = async (req, res) => {
             review:        status === 'payment_review',
             trackUrl:      trackUrl(accessToken),
         }).catch((err) => console.error('❌ Error enviando correos del pedido:', err?.message || err));
+        // Aviso push a los celulares/PC de los administradores (aunque tengan el panel cerrado).
+        pushToAdmins(adminTexts.newOrder({
+            dbId: dbOrderId, orderId, name: fd.name || String(email).split('@')[0], total, currency, items, proof: !!proof,
+        }));
     } catch (err) {
         await client.query('ROLLBACK');
         discardProof();

@@ -11,6 +11,7 @@ import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/acc
 import { sendEmail } from '../services/email.service.js';
 import { chatMessageEmail } from '../emails/templates.js';
 import { trackUrl } from './orders.controller.js';
+import { pushToAdmins, pushToOrder, adminTexts, customerTexts } from '../lib/push.js';
 
 const WAIT_MS = 25_000;
 // El acceso a la cuenta solo se pide mientras el pedido está en curso.
@@ -205,7 +206,8 @@ export const customerSendController = async (req, res) => {
         if (chatClosure(order)) {
             return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Si necesitas ayuda, escríbenos por WhatsApp.' });
         }
-        await sendMessage(req, res, order, 'customer');
+        const sent = await sendMessage(req, res, order, 'customer');
+        if (sent) pushToAdmins(adminTexts.message({ dbId: order.id, orderId: order.order_id, name: order.name, text: sent.text, image: sent.image }));
     } catch (err) {
         console.error('❌ Chat (cliente) envío:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar el mensaje.' });
@@ -217,17 +219,20 @@ export const adminSendController = async (req, res) => {
         const order = await orderById(req.params.id);
         if (!order) return notFound(res);
         const sent = await sendMessage(req, res, order, 'admin');
-        if (sent) emailCustomerIfAway(order, sent).catch((err) => console.error('❌ Aviso de chat por correo:', err?.message || err));
+        if (sent) notifyCustomer(order, sent).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
     } catch (err) {
         console.error('❌ Chat (panel) envío:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar el mensaje.' });
     }
 };
 
-// Si el cliente no tiene la página abierta, se le avisa por correo (como mucho uno cada 30 min).
-async function emailCustomerIfAway(order, sent) {
+// Aviso push a su celular/PC si lo activó (el navegador no lo muestra si tiene la página a la vista).
+// Si no tiene la página abierta y no le llegó ningún aviso: correo (como mucho uno cada 30 min).
+async function notifyCustomer(order, sent) {
+    const lang = order.lang === 'EN' ? 'EN' : 'ES';
+    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.text, image: sent.image, lang }));
     const away = !order.customer_seen_at || Date.now() - new Date(order.customer_seen_at).getTime() > 90_000;
-    if (!away) return;
+    if (!away || pushed > 0) return;
     const claim = await pool.query(
         `UPDATE orders SET chat_emailed_at = NOW()
           WHERE id = $1 AND (chat_emailed_at IS NULL OR chat_emailed_at < NOW() - INTERVAL '30 minutes')
@@ -275,6 +280,7 @@ export const customerAccessController = async (req, res) => {
         await addAutoMessage(order.id, 'access').catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.status(201).json({ success: true, id });
+        pushToAdmins(adminTexts.access({ dbId: order.id, orderId: order.order_id, name: order.name }));
     } catch (err) {
         console.error('❌ Chat: acceso no guardado:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar. Inténtalo de nuevo.' });
