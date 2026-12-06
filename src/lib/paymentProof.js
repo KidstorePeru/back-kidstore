@@ -118,9 +118,16 @@ export const PROOF_FLOW_KEYS = {
     ...Object.fromEntries(Object.keys(GAMES).map((g) => [g, `flow:comprobante:${g}`])),
 };
 
+/**
+ * Región Ucrania (dic 2026): "pavos-800-ua" = 800 pavos para una cuenta con región Ucrania (se compran
+ * en UAH). Mismo producto que el global: mismo grupo, juego y entrega. Igual en el front.
+ */
+export const isUkraineItem = (productId) => /-ua$/.test(String(productId || ''));
+export const baseProductId = (productId) => String(productId || '').replace(/-ua$/, '');
+
 /** Grupo del producto ('pavos', 'wrcores', 'hoktokens'…) o null (sin este flujo). */
 export function productGroup(productId) {
-    const id = String(productId || '');
+    const id = baseProductId(productId);
     const g = GROUPS.find((x) => (x.list ? x.list.includes(id) : x.test.test(id)));
     return g ? g.id : null;
 }
