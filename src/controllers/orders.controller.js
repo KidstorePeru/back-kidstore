@@ -7,9 +7,18 @@ import { putObject, deleteObject } from '../lib/storage.js';
 import { addMessage } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { pushToAdmins, adminTexts } from '../lib/push.js';
+import crypto from 'crypto';
 import {
     parseProof, proofKey, newAccessToken, proofFlowKeyFor,
 } from '../lib/paymentProof.js';
+
+/** Clave que genera el navegador en cada compra: si se repite el envío (se cortó la respuesta),
+ *  solo ese mismo navegador recupera el enlace del pedido. Se guarda su hash, no la clave. */
+const CHECKOUT_KEY_RE = /^[A-Za-z0-9_-]{16,100}$/;
+const checkoutKeyHash = (raw) => (typeof raw === 'string' && CHECKOUT_KEY_RE.test(raw)
+    ? crypto.createHash('sha256').update(raw).digest('hex') : null);
+const sameHash = (a, b) => !!a && !!b && a.length === b.length
+    && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 /** Datos de cuenta de un producto (nunca contraseñas): solo estas claves, texto corto. */
 const DETAIL_KEYS = ['uid', 'gameName', 'server', 'link', 'platform', 'user'];
@@ -110,6 +119,7 @@ export const saveOrderController = async (req, res) => {
     }
     const status = proof ? 'payment_review' : 'pending';
     const accessToken = newAccessToken();
+    const keyHash = checkoutKeyHash(order.checkoutKey);
 
     // El archivo se guarda ANTES del pedido: si falla, el cliente ve el error y puede reintentar.
     let storedKey = null;
@@ -131,22 +141,25 @@ export const saveOrderController = async (req, res) => {
         // El estado inicial y la fecha los pone el servidor (no se aceptan del navegador).
         const orderResult = await client.query(
             `INSERT INTO orders (order_id, user_email, total, currency, payment_method, status, form_data, lang,
-                                 proof_key, proof_type, access_token)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                                 proof_key, proof_type, access_token, checkout_key_hash)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (user_email, order_id) DO NOTHING
              RETURNING id`,
             [orderId, String(email).trim(), total, currency, String(order.paymentMethod).slice(0, 50), status,
-             JSON.stringify(order.formData || {}), lang, storedKey, proof ? proof.type : null, accessToken],
+             JSON.stringify(order.formData || {}), lang, storedKey, proof ? proof.type : null, accessToken, keyHash],
         );
 
         // Sin fila devuelta = ya existía (reintento del checkout). No es un error
-        // y NO se reenvían los correos. Se devuelve su código de seguimiento.
+        // y NO se reenvían los correos. El código de seguimiento solo vuelve si el
+        // reintento trae la misma clave de compra (el correo y el número no bastan).
         if (orderResult.rows.length === 0) {
             await client.query('ROLLBACK');
             discardProof();
             const prev = await pool.query(
-                'SELECT access_token FROM orders WHERE user_email = $1 AND order_id = $2', [String(email).trim(), orderId]);
-            return res.status(200).json({ success: true, duplicate: true, token: prev.rows[0]?.access_token || null, message: 'Orden ya registrada.' });
+                'SELECT access_token, checkout_key_hash FROM orders WHERE user_email = $1 AND order_id = $2', [String(email).trim(), orderId]);
+            const row = prev.rows[0];
+            const token = row && sameHash(keyHash, row.checkout_key_hash) ? row.access_token : null;
+            return res.status(200).json({ success: true, duplicate: true, token, message: 'Orden ya registrada.' });
         }
 
         const dbOrderId = orderResult.rows[0].id;

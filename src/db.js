@@ -104,6 +104,8 @@ export const initDB = async () => {
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS access_token VARCHAR(64);
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS status_note  TEXT;
             CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_access_token ON orders(access_token);
+            -- Hash de la clave de compra del navegador: un reintento del checkout recupera su enlace.
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_key_hash VARCHAR(64);
 
             -- Chat del pedido (dic 2026): mensajes entre el cliente y el panel. secret_enc guarda
             -- el acceso a la cuenta CIFRADO y se vacía al terminar el pedido o a las 24 h.

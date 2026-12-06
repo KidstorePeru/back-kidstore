@@ -160,13 +160,15 @@ export const adminMessagesController = async (req, res) => {
 
 /* ── Envío (texto o imagen) ────────────────────────────────────────────────── */
 
+/** Envía el mensaje y responde al navegador. Devuelve null si no se envió (ya respondió el error). */
 async function sendMessage(req, res, order, sender) {
     const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
     const image = req.body?.image;
-    if (!text && !image) return res.status(400).json({ success: false, error: 'Escribe un mensaje.' });
-    if (text.length > MAX_TEXT) return res.status(400).json({ success: false, error: `El mensaje es demasiado largo (máx. ${MAX_TEXT} caracteres).` });
+    if (!text && !image) { res.status(400).json({ success: false, error: 'Escribe un mensaje.' }); return null; }
+    if (text.length > MAX_TEXT) { res.status(400).json({ success: false, error: `El mensaje es demasiado largo (máx. ${MAX_TEXT} caracteres).` }); return null; }
     if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
-        return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
+        res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
+        return null;
     }
 
     let id;
@@ -175,14 +177,16 @@ async function sendMessage(req, res, order, sender) {
         if (parsed.error) {
             const error = /JPG/.test(parsed.error) ? 'Solo se pueden enviar imágenes (JPG, PNG o WEBP).'
                 : /grande/.test(parsed.error) ? 'La imagen es demasiado grande (máximo 3 MB).' : 'La imagen no es válida.';
-            return res.status(400).json({ success: false, error });
+            res.status(400).json({ success: false, error });
+            return null;
         }
         const key = chatImageKey(parsed.ext);
         try {
             await putObject(key, parsed.buffer, parsed.type);
         } catch (err) {
             console.error('❌ Chat: no se pudo guardar la imagen:', err.message);
-            return res.status(503).json({ success: false, error: 'No se pudo subir la imagen. Inténtalo de nuevo.' });
+            res.status(503).json({ success: false, error: 'No se pudo subir la imagen. Inténtalo de nuevo.' });
+            return null;
         }
         try {
             id = await addMessage(order.id, { sender, kind: 'image', imageKey: key, imageType: parsed.type, body: text || null });
