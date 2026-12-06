@@ -2,14 +2,14 @@
 // que el cliente siempre sepa qué sigue, sin esperar a que alguien del equipo conteste:
 //   received  — al llegar el comprobante (con aviso si estamos fuera de horario)
 //   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h;
-//               Marvel Rivals: ya se está cargando a su UID, no pide nada)
+//               entregas sin acceso —UID, grupo de Roblox, código o servidor de Discord—: no pide nada)
 //   access    — el cliente envió el acceso
 //   delivered — pedido entregado (el acceso ya se borró)
 //   rejected  — pago no confirmado: cómo corregirlo
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
-import { accessGames, deliveryKind, needsAccess, orderGroup } from './paymentProof.js';
+import { GAMES, accessGames, deliveryKind, directMode, needsAccess, orderGroup } from './paymentProof.js';
 
 // Horario de atención (hora de Perú, UTC-5, sin horario de verano): 9:00 a. m. – 12:00 a. m.
 export const OPEN_HOUR = 9;
@@ -25,10 +25,26 @@ const firstName = (name) => String(name || '').trim().split(/\s+/)[0]?.slice(0, 
 const WHAT = {
     ES: { pavos: 'tus V-Bucks', paquetes: 'tu paquete', club: 'tu Club de Fortnite', pases: 'tu pase',
           wrcores: 'tus Wild Cores', wrpaquetes: 'tu paquete de Wild Rift', mrlattices: 'tus Lattices',
-          pgocoins: 'tus Pokémonedas', pgopases: 'tu pase de Pokémon GO', pgoentradas: 'tu entrada de Pokémon GO', mixed: 'tu pedido' },
+          pgocoins: 'tus Pokémonedas', pgopases: 'tu pase de Pokémon GO', pgoentradas: 'tu entrada de Pokémon GO',
+          gicristales: 'tus Cristales de Génesis', giwelkin: 'tu Bendición de la Luna Welkin',
+          hsresquirlas: 'tus Esquirlas Oníricas', hsrpase: 'tu Pase de Suministros del Expreso',
+          zzzfotogramas: 'tus Fotogramas', zzzpase: 'tu Inter-Knot Membership',
+          wwlunita: 'tu Lunita', wwpase: 'tu Suscripción Mensual', wwlunitauid: 'tu Lunita', wwpaseuid: 'tu Suscripción Mensual',
+          hoktokens: 'tus Tokens', tftcoins: 'tus TFT Coins', rlcreditos: 'tus Créditos de Rocket League',
+          rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux',
+          dcnitro: 'tu Discord Nitro', dcprueba: 'tu prueba de Discord Nitro', dcmejoras: 'las mejoras (Server Boosts)',
+          mixed: 'tu pedido' },
     EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass',
           wrcores: 'your Wild Cores', wrpaquetes: 'your Wild Rift bundle', mrlattices: 'your Lattices',
-          pgocoins: 'your PokéCoins', pgopases: 'your Pokémon GO pass', pgoentradas: 'your Pokémon GO ticket', mixed: 'your order' },
+          pgocoins: 'your PokéCoins', pgopases: 'your Pokémon GO pass', pgoentradas: 'your Pokémon GO ticket',
+          gicristales: 'your Genesis Crystals', giwelkin: 'your Blessing of the Welkin Moon',
+          hsresquirlas: 'your Oneiric Shards', hsrpase: 'your Express Supply Pass',
+          zzzfotogramas: 'your Monochrome', zzzpase: 'your Inter-Knot Membership',
+          wwlunita: 'your Lunite', wwpase: 'your Monthly Subscription', wwlunitauid: 'your Lunite', wwpaseuid: 'your Monthly Subscription',
+          hoktokens: 'your Tokens', tftcoins: 'your TFT Coins', rlcreditos: 'your Rocket League Credits',
+          rbxrobux: 'your Robux', rbxplus: 'your Roblox Plus', rbxgrupo: 'your Robux',
+          dcnitro: 'your Discord Nitro', dcprueba: 'your Discord Nitro trial', dcmejoras: 'the Server Boosts',
+          mixed: 'your order' },
 };
 const DONE = {
     ES: { pavos: 'Tus V-Bucks ya están en tu cuenta', paquetes: 'Tu paquete ya está en tu cuenta', club: 'Tu Club de Fortnite ya está activo en tu cuenta',
@@ -36,12 +52,32 @@ const DONE = {
           wrpaquetes: 'Tu paquete de Wild Rift ya está en tu cuenta', mrlattices: 'Tus Lattices ya están en tu cuenta',
           pgocoins: 'Tus Pokémonedas ya están en tu cuenta', pgopases: 'Tu pase de Pokémon GO ya está en tu cuenta',
           pgoentradas: 'Tu entrada de Pokémon GO ya está activa en tu cuenta',
+          gicristales: 'Tus Cristales de Génesis ya están en tu cuenta', giwelkin: 'Tu Bendición de la Luna Welkin ya está activa en tu cuenta',
+          hsresquirlas: 'Tus Esquirlas Oníricas ya están en tu cuenta', hsrpase: 'Tu Pase de Suministros del Expreso ya está activo en tu cuenta',
+          zzzfotogramas: 'Tus Fotogramas ya están en tu cuenta', zzzpase: 'Tu Inter-Knot Membership ya está activa en tu cuenta',
+          wwlunita: 'Tu Lunita ya está en tu cuenta', wwpase: 'Tu Suscripción Mensual ya está activa en tu cuenta',
+          wwlunitauid: 'Tu Lunita ya está en tu cuenta', wwpaseuid: 'Tu Suscripción Mensual ya está activa en tu cuenta',
+          hoktokens: 'Tus Tokens ya están en tu cuenta', tftcoins: 'Tus TFT Coins ya están en tu cuenta',
+          rlcreditos: 'Tus Créditos ya están en tu cuenta', rbxrobux: 'Tus Robux ya están en tu cuenta',
+          rbxplus: 'Tu Roblox Plus ya está activo en tu cuenta', rbxgrupo: 'Te enviamos tus Robux desde el grupo',
+          dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Te dejamos aquí el código de tu prueba de Discord Nitro (actívalo hoy: vale 24 horas)',
+          dcmejoras: 'Las mejoras ya están aplicadas en tu servidor',
           mixed: 'Tu pedido ya fue entregado' },
     EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
           pases: 'Your pass is in your account', wrcores: 'Your Wild Cores are in your account',
           wrpaquetes: 'Your Wild Rift bundle is in your account', mrlattices: 'Your Lattices are in your account',
           pgocoins: 'Your PokéCoins are in your account', pgopases: 'Your Pokémon GO pass is in your account',
           pgoentradas: 'Your Pokémon GO ticket is active on your account',
+          gicristales: 'Your Genesis Crystals are in your account', giwelkin: 'Your Blessing of the Welkin Moon is active on your account',
+          hsresquirlas: 'Your Oneiric Shards are in your account', hsrpase: 'Your Express Supply Pass is active on your account',
+          zzzfotogramas: 'Your Monochrome is in your account', zzzpase: 'Your Inter-Knot Membership is active on your account',
+          wwlunita: 'Your Lunite is in your account', wwpase: 'Your Monthly Subscription is active on your account',
+          wwlunitauid: 'Your Lunite is in your account', wwpaseuid: 'Your Monthly Subscription is active on your account',
+          hoktokens: 'Your Tokens are in your account', tftcoins: 'Your TFT Coins are in your account',
+          rlcreditos: 'Your Credits are in your account', rbxrobux: 'Your Robux are in your account',
+          rbxplus: 'Your Roblox Plus is active on your account', rbxgrupo: 'We sent your Robux from the group',
+          dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Here is the code for your Discord Nitro trial (activate it today: it lasts 24 hours)',
+          dcmejoras: 'The boosts are applied to your server',
           mixed: 'Your order was delivered' },
 };
 
@@ -53,6 +89,14 @@ const ACCOUNT = {
         xbox: 'tu cuenta de Xbox (la vinculada a Epic Games)',
         wildrift: 'tu cuenta de Wild Rift (la que usas para iniciar sesión: Riot, Google, Facebook o Xbox; debe ser de LAN o LAS)',
         pokemongo: 'tu cuenta de Pokémon GO (la que usas para iniciar sesión: Central de Entrenadores Pokémon, Facebook o Google)',
+        genshin: 'tu cuenta de HoYoverse (la que usas en Genshin Impact)',
+        hsr: 'tu cuenta de HoYoverse (la que usas en Honkai: Star Rail)',
+        zzz: 'tu cuenta de HoYoverse (la que usas en Zenless Zone Zero)',
+        wuwa: 'tu cuenta de Wuthering Waves (la que usas para iniciar sesión: Kuro, correo, Facebook o Google)',
+        tft: 'tu cuenta de Riot Games (la que usas en Teamfight Tactics: Riot, Facebook, Xbox o PlayStation)',
+        rocketleague: 'tu cuenta de Epic Games (la que usas en Rocket League)',
+        roblox: 'tu cuenta de Roblox',
+        discord: 'tu cuenta de Discord',
         multi: (games) => `las cuentas de cada juego de tu pedido (${games.join(' y ')}). Envíanos el acceso de cada una por separado`,
     },
     EN: {
@@ -60,18 +104,30 @@ const ACCOUNT = {
         xbox: 'your Xbox account (the one linked to Epic Games)',
         wildrift: 'your Wild Rift account (the one you sign in with: Riot, Google, Facebook or Xbox; it must be LAN or LAS)',
         pokemongo: 'your Pokémon GO account (the one you sign in with: Pokémon Trainer Club, Facebook or Google)',
+        genshin: 'your HoYoverse account (the one you use in Genshin Impact)',
+        hsr: 'your HoYoverse account (the one you use in Honkai: Star Rail)',
+        zzz: 'your HoYoverse account (the one you use in Zenless Zone Zero)',
+        wuwa: 'your Wuthering Waves account (the one you sign in with: Kuro, email, Facebook or Google)',
+        tft: 'your Riot Games account (the one you use in Teamfight Tactics: Riot, Facebook, Xbox or PlayStation)',
+        rocketleague: 'your Epic Games account (the one you use in Rocket League)',
+        roblox: 'your Roblox account',
+        discord: 'your Discord account',
         multi: (games) => `the account of each game in your order (${games.join(' and ')}). Send us the access for each one separately`,
     },
 };
 const CODE_FROM = {
     ES: { access: 'Epic Games', xbox: 'Xbox o Epic Games', wildrift: 'Riot, Google, Facebook o Xbox',
-          pokemongo: 'la Central de Entrenadores Pokémon, Facebook o Google', multi: 'alguna de tus cuentas' },
+          pokemongo: 'la Central de Entrenadores Pokémon, Facebook o Google', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse',
+          wuwa: 'Kuro Games, Facebook o Google', tft: 'Riot, Facebook, Xbox o PlayStation', rocketleague: 'Epic Games',
+          roblox: 'Roblox', discord: 'Discord', multi: 'alguna de tus cuentas' },
     EN: { access: 'Epic Games', xbox: 'Xbox or Epic Games', wildrift: 'Riot, Google, Facebook or Xbox',
-          pokemongo: 'Pokémon Trainer Club, Facebook or Google', multi: 'one of your accounts' },
+          pokemongo: 'Pokémon Trainer Club, Facebook or Google', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse',
+          wuwa: 'Kuro Games, Facebook or Google', tft: 'Riot, Facebook, Xbox or PlayStation', rocketleague: 'Epic Games',
+          roblox: 'Roblox', discord: 'Discord', multi: 'one of your accounts' },
 };
 const GAME = {
-    ES: { access: 'Fortnite', xbox: 'Fortnite', wildrift: 'Wild Rift', pokemongo: 'Pokémon GO', multi: (games) => games.join(' ni en ') },
-    EN: { access: 'Fortnite', xbox: 'Fortnite', wildrift: 'Wild Rift', pokemongo: 'Pokémon GO', multi: (games) => games.join(' or ') },
+    ES: { access: 'Fortnite', xbox: 'Fortnite', ...GAMES, multi: (games) => games.join(' ni en ') },
+    EN: { access: 'Fortnite', xbox: 'Fortnite', ...GAMES, multi: (games) => games.join(' or ') },
 };
 // En "multi" el texto depende de los juegos del pedido (Fortnite aparece como "Fortnite (Epic Games)").
 const pick = (map, kind, games = []) => {
@@ -85,9 +141,18 @@ const T = {
             `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
             'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.' +
             (open ? '' : '\n\n🌙 Ahora estamos fuera de horario (atendemos de 9:00 a. m. a 12:00 a. m., hora de Perú). Lo revisamos apenas abramos.'),
-        confirmed: ({ kind, what, epicId, uid, games }) => kind === 'uid'
-            ? `✅ ¡Pago confirmado! Ya estamos cargando ${what}${uid ? ` a tu UID «${uid}»` : ' a tu UID'}.\n\n` +
-              'No necesitamos tu contraseña ni ningún acceso: no tienes que hacer nada más. Te avisamos aquí apenas estén en tu cuenta.'
+        confirmed: ({ kind, mode, group, what, epicId, uid, link, games }) => kind === 'uid'
+            ? (mode === 'group'
+              ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
+                'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
+              : mode === 'key'
+              ? `✅ ¡Pago confirmado! En breve te dejamos aquí mismo el código de ${what}.\n\n` +
+                'Actívalo apenas lo recibas: vale 24 horas. No necesitamos tu contraseña.'
+              : mode === 'server'
+              ? `✅ ¡Pago confirmado! Ya estamos aplicando ${what}${link ? ` a tu servidor (${link})` : ' a tu servidor'}.\n\n` +
+                'Mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos. No necesitamos tu contraseña.'
+              : `✅ ¡Pago confirmado! Ya estamos cargando ${what}${uid ? ` a tu ${group === 'hoktokens' ? 'ID de jugador' : 'UID'} «${uid}»` : ` a tu ${group === 'hoktokens' ? 'ID de jugador' : 'UID'}`}.\n\n` +
+                'No necesitamos tu contraseña ni ningún acceso: no tienes que hacer nada más. Te avisamos aquí apenas estén en tu cuenta.')
             : kind === 'gift'
             ? `Tu pase se entrega como regalo dentro de Fortnite 🎁\n\n` +
               '👉 Si aún no lo hiciste, agrega como amigo a uno de nuestros bots desde Fortnite o la app de Epic Games ' +
@@ -118,9 +183,18 @@ const T = {
             `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
             "We're checking it and will let you know right here. You don't need to do anything else for now." +
             (open ? '' : "\n\n🌙 We're currently closed (we're open 9:00 AM – 12:00 AM, Peru time). We'll check it as soon as we open."),
-        confirmed: ({ kind, what, epicId, uid, games }) => kind === 'uid'
-            ? `✅ Payment confirmed! We're loading ${what}${uid ? ` to your UID "${uid}"` : ' to your UID'}.\n\n` +
-              "We don't need your password or any access: you don't have to do anything else. We'll let you know here as soon as they're in your account."
+        confirmed: ({ kind, mode, group, what, epicId, uid, link, games }) => kind === 'uid'
+            ? (mode === 'group'
+              ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
+                "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
+              : mode === 'key'
+              ? `✅ Payment confirmed! We'll leave the code for ${what} right here shortly.\n\n` +
+                "Activate it as soon as you get it: it lasts 24 hours. We don't need your password."
+              : mode === 'server'
+              ? `✅ Payment confirmed! We're applying ${what}${link ? ` to your server (${link})` : ' to your server'}.\n\n` +
+                "Keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you. We don't need your password."
+              : `✅ Payment confirmed! We're loading ${what}${uid ? ` to your ${group === 'hoktokens' ? 'Player ID' : 'UID'} "${uid}"` : ` to your ${group === 'hoktokens' ? 'Player ID' : 'UID'}`}.\n\n` +
+                "We don't need your password or any access: you don't have to do anything else. We'll let you know here as soon as they're in your account.")
             : kind === 'gift'
             ? 'Your pass is delivered as an in-game gift in Fortnite 🎁\n\n' +
               "👉 If you haven't yet, add one of our bots as a friend from Fortnite or the Epic Games app " +
@@ -150,18 +224,20 @@ const T = {
 
 /**
  * Texto de un mensaje automático (exportado para las pruebas).
- * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: 'access'|'xbox'|'gift'|'wildrift'|'pokemongo'|'multi'|'uid',
- *           group?: string, epicId?: string, uid?: string, games?: string[], open?: boolean, shot?: boolean }} o
+ * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'group'|'key'|'server'|null,
+ *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], open?: boolean, shot?: boolean }} o
+ * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', group = 'pavos', epicId = '', uid = '', games = [], open = true, shot = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], open = true, shot = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
     const what = WHAT[L][group] || WHAT[L].mixed;
     // El acceso solo se confirma si de verdad lo pedimos (no en regalos ni recargas por UID).
     if (key === 'access' && !needsAccess(kind)) return null;
-    return tpl({ name: firstName(name), orderId, kind, group, what, games,
-        epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40), open, shot });
+    return tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
+        epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
+        link: String(link || '').trim().slice(0, 120), open, shot });
 }
 
 /**
@@ -171,7 +247,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
  */
 export async function addAutoMessage(orderId, key, db = pool, { shot = false } = {}) {
     const r = await db.query(
-        `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, o.form_data->>'gameName' AS epic_id, o.form_data->>'uid' AS uid,
+        `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, o.form_data->>'gameName' AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products
            FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
           WHERE o.id = $1
@@ -185,10 +261,12 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false } =
         name: o.name,
         orderId: o.order_id,
         kind: deliveryKind(o.products),
+        mode: directMode(o.products),
         games: accessGames(o.products),
         group: orderGroup(o.products),
         epicId: o.epic_id,
         uid: o.uid,
+        link: o.link,
         open: isOpenNow(),
         shot,
     });

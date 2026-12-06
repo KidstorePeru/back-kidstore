@@ -1,7 +1,7 @@
 // Comprobante de pago: validación de la imagen y textos de los correos (dic 2026).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, orderGroup, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
+import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, accessGames, orderGroup, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -57,7 +57,7 @@ test('qué productos piden comprobante y con qué interruptor', () => {
     assert.equal(proofFlowKeyFor('pase-iniciacion'), 'flow:comprobante:pokemongo');
     assert.equal(proofFlowKeyFor('entrada-area-silvestre-2026'), 'flow:comprobante:pokemongo');
     // Pases de otros juegos (Honkai, Wuthering Waves): sin este flujo
-    assert.equal(proofFlowKeyFor('pase-expreso'), null);
+    assert.equal(proofFlowKeyFor('pase-expreso'), 'flow:comprobante:hsr'); // Honkai: no es un pase de Fortnite
     assert.equal(proofFlowKeyFor('pase-mensual'), null);
     // Marvel Rivals: Lattices con su propio interruptor
     assert.equal(proofFlowKeyFor('lattices-100'), 'flow:comprobante:marvelrivals');
@@ -89,7 +89,7 @@ test('cómo se entrega: regalo (pases), Xbox o acceso a la cuenta', () => {
     assert.equal(deliveryKind(['lattices-500', 'wild-cores-1000']), 'wildrift');
     assert.equal(orderGroup(['lattices-100', 'lattices-500']), 'mrlattices');
     const mail = orderStatusEmail({ orderId: 1, name: 'A', status: 'processing', proof: true, kind: 'uid' });
-    assert.ok(mail.html.includes('UID') && !mail.html.includes('botón seguro'));
+    assert.ok(mail.html.includes('preparando tu entrega') && !mail.html.includes('botón seguro'));
     assert.equal(orderGroup(['wild-cores-425', 'wild-cores-1000']), 'wrcores');
     assert.equal(orderGroup(['regalo-estelacornio']), 'wrpaquetes');
 });
@@ -108,4 +108,35 @@ test('correos de estado: pago confirmado con comprobante y rechazo con motivo', 
     const no = orderStatusEmail({ ...base, status: 'rejected', note: 'No nos llegó <el> pago' });
     assert.match(no.html, /No nos llegó &lt;el&gt; pago/, 'el motivo se escapa');
     assert.equal(orderStatusEmail({ ...base, status: 'pending' }), null);
+});
+
+test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
+    const keys = {
+        'cristales-300': 'genshin', 'bendicion-welkin': 'genshin', 'esquirla-980': 'hsr', 'pase-expreso': 'hsr',
+        'fotogramas-60': 'zzz', 'inter-knot-membership': 'zzz', 'lunita-300-cuenta': 'wuwa', 'lunita-300-uid': 'wuwa',
+        'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft',
+        'creditos-500': 'rocketleague', 'cuenta-500-robux': 'roblox', 'roblox-plus': 'roblox', 'roblox-plus-1000': 'roblox',
+        'grupo-1000-robux': 'roblox', 'discord-nitro-boost-mensual': 'discord', 'discord-nitro-boost-3-meses': 'discord',
+        'discord-mejoras-x14-1-mes': 'discord',
+    };
+    for (const [id, game] of Object.entries(keys)) assert.equal(proofFlowKeyFor(id), `flow:comprobante:${game}`, id);
+    // Con acceso a la cuenta: el tipo es la clave del juego
+    assert.equal(deliveryKind(['cristales-300', 'bendicion-welkin']), 'genshin');
+    assert.equal(deliveryKind(['lunita-300-cuenta']), 'wuwa');
+    assert.equal(deliveryKind(['cuenta-500-robux', 'roblox-plus']), 'roblox');
+    assert.equal(deliveryKind(['discord-nitro-boost-mensual']), 'discord');
+    assert.equal(deliveryKind(['creditos-500', 'pavos-800']), 'multi'); // dos cuentas aunque ambas sean de Epic
+    assert.deepEqual(accessGames(['creditos-500', 'pavos-800', 'tokens-80']), ['Fortnite', 'Rocket League']);
+    // Sin acceso: UID, ID de jugador, grupo de Roblox, código o servidor de Discord
+    assert.equal(deliveryKind(['lunita-300-uid']), 'uid');
+    assert.equal(deliveryKind(['tokens-800']), 'uid');
+    assert.equal(directMode(['tokens-800']), 'uid');
+    assert.equal(directMode(['grupo-1000-robux']), 'group');
+    assert.equal(directMode(['discord-nitro-boost-3-meses']), 'key');
+    assert.equal(directMode(['discord-mejoras-x14-3-meses']), 'server');
+    assert.equal(deliveryKind(['grupo-1000-robux', 'cuenta-500-robux']), 'roblox');
+    assert.equal(orderGroup(['tokens-80', 'tokens-800']), 'hoktokens');
+    // Lo que no es de ningún grupo sigue sin este flujo
+    assert.equal(proofFlowKeyFor('pase-mensual'), null);
+    assert.equal(proofFlowKeyFor('rl-bulk-500'), null);
 });

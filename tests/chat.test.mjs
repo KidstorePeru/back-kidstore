@@ -144,3 +144,17 @@ test('correo de pago confirmado de un pase: agregar un bot y regalo, sin contras
     assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true }).html.includes('botón seguro'));
     assert.ok(orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'gift' }).html.includes('acéptalo'));
 });
+
+test('textos automáticos del resto de juegos', async () => {
+    const { autoText } = await import('../src/lib/chatAuto.js');
+    assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicristales' }).includes('cuenta de HoYoverse'));
+    assert.ok(autoText('access', { kind: 'genshin' }).includes('no inicies sesión en Genshin Impact'));
+    assert.ok(autoText('access', { kind: 'roblox' }).includes('Si Roblox te envía un código'));
+    assert.ok(autoText('confirmed', { kind: 'rocketleague', group: 'rlcreditos' }).includes('cuenta de Epic Games (la que usas en Rocket League)'));
+    assert.ok(autoText('confirmed', { kind: 'uid', group: 'hoktokens', uid: '777' }).includes('ID de jugador «777»'));
+    assert.ok(autoText('confirmed', { kind: 'uid', mode: 'group', group: 'rbxgrupo', epicId: 'Pepe' }).includes('14 días'));
+    assert.ok(autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba' }).includes('24 horas'));
+    assert.ok(autoText('confirmed', { kind: 'uid', mode: 'server', group: 'dcmejoras', link: 'https://discord.gg/abc' }).includes('discord.gg/abc'));
+    assert.equal(autoText('access', { kind: 'uid', mode: 'group' }), null);
+    assert.ok(autoText('delivered', { kind: 'wuwa', group: 'wwlunita' }).includes('Tu Lunita ya está en tu cuenta'));
+});

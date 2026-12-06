@@ -37,11 +37,11 @@ export function proofKey(ext) {
 export const newAccessToken = () => crypto.randomBytes(18).toString('base64url');
 
 // ── Qué pedidos exigen comprobante ─────────────────────────────────────────────
-// Productos con flujo de comprobante + chat, y un interruptor del panel por grupo
-// (site_config = true): Fortnite pavos, paquetes y pases (pases incluye el Club de Fortnite),
-// Wild Rift (Wild Cores y paquetes), Marvel Rivals (Lattices, por UID) y Pokémon GO
-// (Pokémonedas, pases y entradas): un interruptor por juego fuera de Fortnite.
-// Mismo criterio en el front: src/lib/paymentProof.ts.
+// Productos con flujo de comprobante + chat. Cada uno tiene un interruptor en el panel (site_config = true):
+// Fortnite, uno por grupo (pavos, paquetes y pases; pases incluye el Club); el resto de juegos, uno por juego
+// (`flow:comprobante:<juego>`). Un interruptor que no existe en la base de datos cuenta como apagado.
+// Mismo criterio en el front: src/lib/paymentProof.ts (añadir ahí también cada grupo o producto nuevo).
+
 /** Paquetes de Wild Rift (sus slugs no siguen un patrón: añadir aquí y en el front los nuevos). */
 export const WR_BUNDLES = ['regalo-estelacornio', 'bendicion-celestial'];
 /**
@@ -52,93 +52,132 @@ export const WR_BUNDLES = ['regalo-estelacornio', 'bendicion-celestial'];
 export const FN_PASES = ['pase-batalla', 'pase-og', 'pase-musical', 'pase-lego'];
 export const PGO_PASES = ['pase-go-deluxe', 'pase-go-deluxe-plus', 'pase-iniciacion'];
 
+/** Juegos fuera de Fortnite: nombre para los textos. Cada uno tiene su interruptor `flow:comprobante:<clave>`. */
+export const GAMES = {
+    wildrift: 'Wild Rift',
+    marvelrivals: 'Marvel Rivals',
+    pokemongo: 'Pokémon GO',
+    genshin: 'Genshin Impact',
+    hsr: 'Honkai: Star Rail',
+    zzz: 'Zenless Zone Zero',
+    wuwa: 'Wuthering Waves',
+    hok: 'Honor of Kings',
+    tft: 'Teamfight Tactics',
+    rocketleague: 'Rocket League',
+    roblox: 'Roblox',
+    discord: 'Discord',
+};
+
+/**
+ * Grupos de productos. `game`: juego (sin juego = Fortnite). `mode`: cómo se entrega sin acceso a la cuenta
+ *   'uid'    se recarga con su UID / ID de jugador
+ *   'group'  Robux desde nuestro grupo de Roblox a su usuario
+ *   'key'    le enviamos un código por el chat
+ *   'server' se aplica a su servidor de Discord (enlace de invitación)
+ * Sin `mode`: entramos a su cuenta (con el acceso que envía por el botón seguro del chat).
+ */
+const GROUPS = [
+    { id: 'pavos', test: /^pavos-\d+$/ },
+    { id: 'paquetes', test: /^(pack-[a-z0-9-]+|[a-z0-9-]+-pack)$/ },
+    { id: 'club', test: /^club-(turquia|xbox)$/ },
+    { id: 'pases', list: FN_PASES },
+    { id: 'wrcores', game: 'wildrift', test: /^wild-cores-\d+$/ },
+    { id: 'wrpaquetes', game: 'wildrift', list: WR_BUNDLES },
+    { id: 'mrlattices', game: 'marvelrivals', test: /^lattices-\d+$/, mode: 'uid' },
+    { id: 'pgocoins', game: 'pokemongo', test: /^pokecoins-\d+$/ },
+    { id: 'pgopases', game: 'pokemongo', list: PGO_PASES },
+    { id: 'pgoentradas', game: 'pokemongo', test: /^entrada-[a-z0-9-]+$/ },
+    { id: 'gicristales', game: 'genshin', test: /^cristales-\d+$/ },
+    { id: 'giwelkin', game: 'genshin', list: ['bendicion-welkin'] },
+    { id: 'hsresquirlas', game: 'hsr', test: /^esquirla-\d+$/ },
+    { id: 'hsrpase', game: 'hsr', list: ['pase-expreso'] },
+    { id: 'zzzfotogramas', game: 'zzz', test: /^fotogramas-\d+$/ },
+    { id: 'zzzpase', game: 'zzz', list: ['inter-knot-membership'] },
+    // Wuthering Waves: el carrito guarda el método en el slug (lunita-300-cuenta / lunita-300-uid).
+    { id: 'wwlunita', game: 'wuwa', test: /^lunita-\d+-cuenta$/ },
+    { id: 'wwpase', game: 'wuwa', list: ['pase-mensual-cuenta'] },
+    { id: 'wwlunitauid', game: 'wuwa', test: /^lunita-\d+-uid$/, mode: 'uid' },
+    { id: 'wwpaseuid', game: 'wuwa', list: ['pase-mensual-uid'], mode: 'uid' },
+    { id: 'hoktokens', game: 'hok', test: /^tokens-\d+$/, mode: 'uid' },
+    { id: 'tftcoins', game: 'tft', test: /^tft-coins-\d+$/ },
+    { id: 'rlcreditos', game: 'rocketleague', test: /^creditos-\d+$/ },
+    { id: 'rbxrobux', game: 'roblox', test: /^cuenta-\d+-robux$/ },
+    { id: 'rbxplus', game: 'roblox', test: /^roblox-plus(-\d+)?$/ },
+    { id: 'rbxgrupo', game: 'roblox', test: /^grupo-\d+-robux$/, mode: 'group' },
+    { id: 'dcnitro', game: 'discord', list: ['discord-nitro-boost-mensual', 'discord-nitro-boost-1-ano'] },
+    { id: 'dcprueba', game: 'discord', list: ['discord-nitro-boost-3-meses'], mode: 'key' },
+    { id: 'dcmejoras', game: 'discord', test: /^discord-mejoras-[a-z0-9-]+$/, mode: 'server' },
+];
+const BY_ID = Object.fromEntries(GROUPS.map((g) => [g.id, g]));
+
 export const PROOF_FLOW_KEY = 'flow:comprobante'; // pavos (el primero; se mantiene el nombre)
 export const PROOF_FLOW_KEYS = {
     pavos: PROOF_FLOW_KEY,
     paquetes: 'flow:comprobante:paquetes',
     pases: 'flow:comprobante:pases',
-    wildrift: 'flow:comprobante:wildrift',
-    marvelrivals: 'flow:comprobante:marvelrivals',
-    pokemongo: 'flow:comprobante:pokemongo',
+    ...Object.fromEntries(Object.keys(GAMES).map((g) => [g, `flow:comprobante:${g}`])),
 };
 
-/**
- * Grupo del producto: 'pavos' | 'paquetes' | 'club' | 'pases' | 'wrcores' | 'wrpaquetes' | 'mrlattices'
- * | 'pgocoins' | 'pgopases' | 'pgoentradas' | null (sin este flujo).
- */
+/** Grupo del producto ('pavos', 'wrcores', 'hoktokens'…) o null (sin este flujo). */
 export function productGroup(productId) {
     const id = String(productId || '');
-    if (/^pavos-\d+$/.test(id)) return 'pavos';
-    if (/^(pack-[a-z0-9-]+|[a-z0-9-]+-pack)$/.test(id)) return 'paquetes';
-    if (/^club-(turquia|xbox)$/.test(id)) return 'club';
-    if (FN_PASES.includes(id)) return 'pases';
-    if (/^wild-cores-\d+$/.test(id)) return 'wrcores';
-    if (WR_BUNDLES.includes(id)) return 'wrpaquetes';
-    if (/^lattices-\d+$/.test(id)) return 'mrlattices';
-    if (/^pokecoins-\d+$/.test(id)) return 'pgocoins';
-    if (PGO_PASES.includes(id)) return 'pgopases';
-    if (/^entrada-[a-z0-9-]+$/.test(id)) return 'pgoentradas';
-    return null;
+    const g = GROUPS.find((x) => (x.list ? x.list.includes(id) : x.test.test(id)));
+    return g ? g.id : null;
 }
 
-/** Juego de cada grupo fuera de Fortnite (cada uno con un solo interruptor). */
-const GAME_OF = {
-    wrcores: 'wildrift', wrpaquetes: 'wildrift',
-    mrlattices: 'marvelrivals',
-    pgocoins: 'pokemongo', pgopases: 'pokemongo', pgoentradas: 'pokemongo',
-};
+const groupOf = (id) => BY_ID[productGroup(id)];
+/** Juego del producto fuera de Fortnite (clave de GAMES) o undefined. */
+export const gameOf = (id) => groupOf(id)?.game;
+/** Cómo se entrega sin acceso ('uid' | 'group' | 'key' | 'server') o undefined si entramos a su cuenta. */
+const modeOf = (id) => groupOf(id)?.mode;
 
 /** Interruptor que manda en ese producto (null = ninguno). */
 export function proofFlowKeyFor(productId) {
-    const g = productGroup(productId);
+    const g = groupOf(productId);
     if (!g) return null;
-    if (g === 'club') return PROOF_FLOW_KEYS.pases;
-    return PROOF_FLOW_KEYS[GAME_OF[g] || g];
+    if (g.game) return PROOF_FLOW_KEYS[g.game];
+    return g.id === 'club' ? PROOF_FLOW_KEYS.pases : PROOF_FLOW_KEYS[g.id];
 }
 
 export const itemNeedsProof = (productId) => proofFlowKeyFor(productId) !== null;
+
+/** Juegos con acceso a la cuenta en el pedido, para los textos (p. ej. ['Fortnite', 'Wild Rift']). */
+export function accessGames(productIds = []) {
+    const ids = productIds.map(String).filter((id) => !modeOf(id));
+    const games = new Set(ids.map((id) => gameOf(id) || 'fortnite'));
+    return [games.has('fortnite') && 'Fortnite', ...Object.keys(GAMES).filter((g) => games.has(g)).map((g) => GAMES[g])].filter(Boolean);
+}
 
 /**
  * Cómo se entrega el pedido:
  *  - 'gift'      pases de Fortnite: regalo dentro del juego (amistad de 48 h en Epic), sin acceso
  *  - 'xbox'      Club vía Xbox: entramos a su cuenta de Xbox
- *  - 'wildrift'  Wild Rift: entramos a su cuenta de Wild Rift (Riot, Google, Facebook o Xbox)
- *  - 'pokemongo' Pokémon GO: entramos a su cuenta de Pokémon GO (Central de Entrenadores, Facebook o Google)
+ *  - 'access'    resto de Fortnite: entramos a su cuenta de Epic (o con la que inicia sesión)
+ *  - '<juego>'   un solo juego con acceso (clave de GAMES: 'wildrift', 'pokemongo', 'genshin'…)
  *  - 'multi'     varios juegos con acceso en el mismo pedido: una cuenta de cada juego
- *  - 'uid'       Marvel Rivals: se recarga con su UID, sin acceso a la cuenta
- *  - 'access'    el resto: entramos a su cuenta de Epic (o con la que inicia sesión en Fortnite)
- * Los Lattices van por UID: en un pedido mixto no cambian cómo se entrega lo demás.
+ *  - 'uid'       nada con acceso: UID, ID de jugador, grupo de Roblox, código o servidor de Discord
+ * Lo que va sin acceso no cambia cómo se entrega lo demás de un pedido mixto.
  */
-export const isWildRift = (id) => GAME_OF[productGroup(id)] === 'wildrift';
-export const isPokemonGo = (id) => GAME_OF[productGroup(id)] === 'pokemongo';
-const byUid = (id) => productGroup(id) === 'mrlattices';
-
-/** Juegos con acceso a la cuenta en el pedido, para los textos (p. ej. ['Fortnite', 'Wild Rift']). */
-export function accessGames(productIds = []) {
-    const ids = productIds.map(String).filter((id) => !byUid(id));
-    return [
-        ids.some((id) => productGroup(id) && !GAME_OF[productGroup(id)]) && 'Fortnite',
-        ids.some(isWildRift) && 'Wild Rift',
-        ids.some(isPokemonGo) && 'Pokémon GO',
-    ].filter(Boolean);
-}
-
 export function deliveryKind(productIds = []) {
     const all = productIds.map(String);
-    const ids = all.filter((id) => !byUid(id));
+    const ids = all.filter((id) => !modeOf(id));
     if (all.length && !ids.length) return 'uid';
     if (ids.length && ids.every((id) => productGroup(id) === 'pases')) return 'gift';
-    const wr = ids.filter(isWildRift).length;
-    const pgo = ids.filter(isPokemonGo).length;
-    const rest = ids.length - wr - pgo; // Fortnite (u otros productos sin este flujo)
-    if ([wr, pgo, rest].filter((n) => n > 0).length > 1) return 'multi';
-    if (wr) return 'wildrift';
-    if (pgo) return 'pokemongo';
+    const games = new Set(ids.map((id) => gameOf(id) || 'fortnite'));
+    if (games.size > 1) return 'multi';
+    const [g] = games;
+    if (g && g !== 'fortnite') return g;
     if (ids.includes('club-xbox')) return 'xbox';
     return 'access';
 }
 
-/** ¿Hay que pedirle el acceso a su cuenta? (no en regalos ni en recargas por UID) */
+/** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'group' | 'key' | 'server'). */
+export function directMode(productIds = []) {
+    const m = productIds.map(String).map(modeOf).filter(Boolean);
+    return m[0] || null;
+}
+
+/** ¿Hay que pedirle el acceso a su cuenta? (no en regalos ni en entregas sin acceso) */
 export const needsAccess = (kind) => kind !== 'gift' && kind !== 'uid';
 
 /** Grupo del pedido completo: el de sus productos si todos son del mismo, o 'mixed'. */

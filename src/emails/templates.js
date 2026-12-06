@@ -422,10 +422,10 @@ const STATUS_T = {
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_uid: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
-            pre: (id) => `Confirmamos tu pago del pedido #${id}. Ya estamos cargando tu recarga con tu UID.`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Ya estamos preparando tu entrega.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Ya estamos cargando tu recarga con tu UID: no necesitamos tu contraseña ni ningún acceso. Te avisamos en el chat de tu pedido apenas esté en tu cuenta.`,
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Ya estamos preparando tu entrega con los datos que nos diste: no necesitamos tu contraseña ni ningún acceso. Te avisamos en el chat de tu pedido apenas esté lista.`,
         },
         processing_gift: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
@@ -483,10 +483,10 @@ const STATUS_T = {
         },
         processing_uid: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
-            pre: (id) => `We confirmed your payment for order #${id}. We're loading your top-up with your UID.`,
+            pre: (id) => `We confirmed your payment for order #${id}. We're preparing your delivery.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We're loading your top-up with your UID: we don't need your password or any access. We'll let you know in your order chat as soon as it's in your account.`,
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We're preparing your delivery with the details you gave us: we don't need your password or any access. We'll let you know in your order chat as soon as it's ready.`,
         },
         processing_gift: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,

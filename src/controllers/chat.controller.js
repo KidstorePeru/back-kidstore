@@ -5,7 +5,7 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
-import { deliveryKind, needsAccess, orderGroup } from '../lib/paymentProof.js';
+import { deliveryKind, directMode, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
@@ -114,10 +114,10 @@ async function readChat(req, res, load, viewer) {
             // Avisó de un problema tras la entrega y aún no confirma que lo recibió.
             problem: order.status === 'delivered' && order.chat_state === 'open' && !order.received_at,
         };
-        // Cómo se entrega (access / xbox / gift / wildrift / multi / uid) y qué compró (grupo o mixed).
+        // Cómo se entrega (access / xbox / gift / <juego> / multi / uid), sin acceso cómo (mode) y qué compró (grupo o mixed).
         const products = await orderProductIds(order.id);
         const kind = deliveryKind(products);
-        const base = { success: true, messages, order: orderState(order), chat, kind, group: orderGroup(products), ...(await deliveryState(order)) };
+        const base = { success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), group: orderGroup(products), ...(await deliveryState(order)) };
         if (viewer === 'customer') {
             return res.json({
                 ...base,
