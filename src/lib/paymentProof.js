@@ -38,11 +38,19 @@ export const newAccessToken = () => crypto.randomBytes(18).toString('base64url')
 
 // ── Qué pedidos exigen comprobante ─────────────────────────────────────────────
 // Productos con flujo de comprobante + chat, y un interruptor del panel por grupo
-// (site_config = true): Fortnite pavos, paquetes y pases (pases incluye el Club de Fortnite) y
-// Wild Rift (Wild Cores y paquetes, un solo interruptor) y Marvel Rivals (Lattices, por UID).
+// (site_config = true): Fortnite pavos, paquetes y pases (pases incluye el Club de Fortnite),
+// Wild Rift (Wild Cores y paquetes), Marvel Rivals (Lattices, por UID) y Pokémon GO
+// (Pokémonedas, pases y entradas): un interruptor por juego fuera de Fortnite.
 // Mismo criterio en el front: src/lib/paymentProof.ts.
 /** Paquetes de Wild Rift (sus slugs no siguen un patrón: añadir aquí y en el front los nuevos). */
 export const WR_BUNDLES = ['regalo-estelacornio', 'bendicion-celestial'];
+/**
+ * Pases de Fortnite y de Pokémon GO. Van en lista porque otros juegos también usan "pase-…"
+ * (Honkai: pase-expreso, Wuthering Waves: pase-mensual) y no deben tratarse como Fortnite.
+ * Añadir aquí y en el front cada pase nuevo.
+ */
+export const FN_PASES = ['pase-batalla', 'pase-og', 'pase-musical', 'pase-lego'];
+export const PGO_PASES = ['pase-go-deluxe', 'pase-go-deluxe-plus', 'pase-iniciacion'];
 
 export const PROOF_FLOW_KEY = 'flow:comprobante'; // pavos (el primero; se mantiene el nombre)
 export const PROOF_FLOW_KEYS = {
@@ -51,53 +59,81 @@ export const PROOF_FLOW_KEYS = {
     pases: 'flow:comprobante:pases',
     wildrift: 'flow:comprobante:wildrift',
     marvelrivals: 'flow:comprobante:marvelrivals',
+    pokemongo: 'flow:comprobante:pokemongo',
 };
 
-/** Grupo del producto: 'pavos' | 'paquetes' | 'club' | 'pases' | 'wrcores' | 'wrpaquetes' | 'mrlattices' | null (sin este flujo). */
+/**
+ * Grupo del producto: 'pavos' | 'paquetes' | 'club' | 'pases' | 'wrcores' | 'wrpaquetes' | 'mrlattices'
+ * | 'pgocoins' | 'pgopases' | 'pgoentradas' | null (sin este flujo).
+ */
 export function productGroup(productId) {
     const id = String(productId || '');
     if (/^pavos-\d+$/.test(id)) return 'pavos';
     if (/^(pack-[a-z0-9-]+|[a-z0-9-]+-pack)$/.test(id)) return 'paquetes';
     if (/^club-(turquia|xbox)$/.test(id)) return 'club';
-    if (/^pase-[a-z0-9-]+$/.test(id)) return 'pases';
+    if (FN_PASES.includes(id)) return 'pases';
     if (/^wild-cores-\d+$/.test(id)) return 'wrcores';
     if (WR_BUNDLES.includes(id)) return 'wrpaquetes';
     if (/^lattices-\d+$/.test(id)) return 'mrlattices';
+    if (/^pokecoins-\d+$/.test(id)) return 'pgocoins';
+    if (PGO_PASES.includes(id)) return 'pgopases';
+    if (/^entrada-[a-z0-9-]+$/.test(id)) return 'pgoentradas';
     return null;
 }
+
+/** Juego de cada grupo fuera de Fortnite (cada uno con un solo interruptor). */
+const GAME_OF = {
+    wrcores: 'wildrift', wrpaquetes: 'wildrift',
+    mrlattices: 'marvelrivals',
+    pgocoins: 'pokemongo', pgopases: 'pokemongo', pgoentradas: 'pokemongo',
+};
 
 /** Interruptor que manda en ese producto (null = ninguno). */
 export function proofFlowKeyFor(productId) {
     const g = productGroup(productId);
     if (!g) return null;
     if (g === 'club') return PROOF_FLOW_KEYS.pases;
-    if (g === 'wrcores' || g === 'wrpaquetes') return PROOF_FLOW_KEYS.wildrift;
-    if (g === 'mrlattices') return PROOF_FLOW_KEYS.marvelrivals;
-    return PROOF_FLOW_KEYS[g];
+    return PROOF_FLOW_KEYS[GAME_OF[g] || g];
 }
 
 export const itemNeedsProof = (productId) => proofFlowKeyFor(productId) !== null;
 
 /**
  * Cómo se entrega el pedido:
- *  - 'gift'   pases: regalo dentro del juego (amistad de 48 h en Epic), sin acceso a la cuenta
- *  - 'xbox'   Club vía Xbox: entramos a su cuenta de Xbox
- *  - 'wildrift' Wild Rift: entramos a su cuenta de Wild Rift (Riot, Google, Facebook o Xbox)
- *  - 'multi'  Wild Rift + Fortnite en el mismo pedido: una cuenta de cada juego
- *  - 'uid'    Marvel Rivals: se recarga con su UID, sin acceso a la cuenta
- *  - 'access' el resto: entramos a su cuenta de Epic (o con la que inicia sesión en Fortnite)
+ *  - 'gift'      pases de Fortnite: regalo dentro del juego (amistad de 48 h en Epic), sin acceso
+ *  - 'xbox'      Club vía Xbox: entramos a su cuenta de Xbox
+ *  - 'wildrift'  Wild Rift: entramos a su cuenta de Wild Rift (Riot, Google, Facebook o Xbox)
+ *  - 'pokemongo' Pokémon GO: entramos a su cuenta de Pokémon GO (Trainer Club o Facebook)
+ *  - 'multi'     varios juegos con acceso en el mismo pedido: una cuenta de cada juego
+ *  - 'uid'       Marvel Rivals: se recarga con su UID, sin acceso a la cuenta
+ *  - 'access'    el resto: entramos a su cuenta de Epic (o con la que inicia sesión en Fortnite)
  * Los Lattices van por UID: en un pedido mixto no cambian cómo se entrega lo demás.
  */
-export const isWildRift = (id) => ['wrcores', 'wrpaquetes'].includes(productGroup(id));
+export const isWildRift = (id) => GAME_OF[productGroup(id)] === 'wildrift';
+export const isPokemonGo = (id) => GAME_OF[productGroup(id)] === 'pokemongo';
 const byUid = (id) => productGroup(id) === 'mrlattices';
+
+/** Juegos con acceso a la cuenta en el pedido, para los textos (p. ej. ['Fortnite', 'Wild Rift']). */
+export function accessGames(productIds = []) {
+    const ids = productIds.map(String).filter((id) => !byUid(id));
+    return [
+        ids.some((id) => productGroup(id) && !GAME_OF[productGroup(id)]) && 'Fortnite',
+        ids.some(isWildRift) && 'Wild Rift',
+        ids.some(isPokemonGo) && 'Pokémon GO',
+    ].filter(Boolean);
+}
+
 export function deliveryKind(productIds = []) {
     const all = productIds.map(String);
     const ids = all.filter((id) => !byUid(id));
     if (all.length && !ids.length) return 'uid';
     if (ids.length && ids.every((id) => productGroup(id) === 'pases')) return 'gift';
     const wr = ids.filter(isWildRift).length;
-    if (wr && wr === ids.length) return 'wildrift';
-    if (wr) return 'multi';
+    const pgo = ids.filter(isPokemonGo).length;
+    const rest = ids.length - wr - pgo; // Fortnite (u otros productos sin este flujo)
+    if ([wr, pgo, rest].filter((n) => n > 0).length > 1) return 'multi';
+    if (wr) return 'wildrift';
+    if (pgo) return 'pokemongo';
     if (ids.includes('club-xbox')) return 'xbox';
     return 'access';
 }

@@ -61,8 +61,17 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(wrAccess.includes('Wild Rift') && !wrAccess.includes('Fortnite') && !wrAccess.includes('Epic'));
     assert.ok(autoText('delivered', { kind: 'wildrift', group: 'wrpaquetes' }).includes('paquete de Wild Rift'));
     assert.ok(autoText('confirmed', { kind: 'wildrift', group: 'wrcores', lang: 'EN' }).includes('Wild Rift account'));
-    const multi = autoText('confirmed', { kind: 'multi', group: 'mixed' });
+    const multi = autoText('confirmed', { kind: 'multi', group: 'mixed', games: ['Fortnite', 'Wild Rift'] });
     assert.ok(multi.includes('Epic Games') && multi.includes('Wild Rift'));
+    assert.ok(autoText('access', { kind: 'multi', games: ['Fortnite', 'Wild Rift'] }).includes('Fortnite ni en Wild Rift'));
+    // Pokémon GO: su cuenta (Trainer Club o Facebook), nunca Epic
+    const pgo = autoText('confirmed', { kind: 'pokemongo', group: 'pgocoins' });
+    assert.ok(pgo.includes('tus Pokémonedas') && pgo.includes('cuenta de Pokémon GO') && pgo.includes('Trainer Club') && !pgo.includes('Epic'));
+    const pgoAccess = autoText('access', { kind: 'pokemongo' });
+    assert.ok(pgoAccess.includes('Pokémon GO') && !pgoAccess.includes('Fortnite'));
+    assert.ok(autoText('delivered', { kind: 'pokemongo', group: 'pgoentradas' }).includes('entrada de Pokémon GO'));
+    const pgoMulti = autoText('confirmed', { kind: 'multi', group: 'mixed', games: ['Wild Rift', 'Pokémon GO'] });
+    assert.ok(pgoMulti.includes('Wild Rift y Pokémon GO') && !pgoMulti.includes('Epic'));
     // Marvel Rivals: por UID, nunca pide contraseña ni acceso
     const mr = autoText('confirmed', { kind: 'uid', group: 'mrlattices', uid: '123456789' });
     assert.ok(mr.includes('tus Lattices') && mr.includes('«123456789»') && !mr.includes('botón') && !mr.includes('Epic'));

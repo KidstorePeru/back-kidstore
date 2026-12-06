@@ -51,6 +51,14 @@ test('qué productos piden comprobante y con qué interruptor', () => {
     assert.equal(proofFlowKeyFor('wild-cores-50000'), 'flow:comprobante:wildrift');
     assert.equal(proofFlowKeyFor('regalo-estelacornio'), 'flow:comprobante:wildrift');
     assert.equal(proofFlowKeyFor('bendicion-celestial'), 'flow:comprobante:wildrift');
+    // Pokémon GO: un interruptor para todo; sus pases NO son pases de Fortnite
+    assert.equal(proofFlowKeyFor('pokecoins-550'), 'flow:comprobante:pokemongo');
+    assert.equal(proofFlowKeyFor('pase-go-deluxe'), 'flow:comprobante:pokemongo');
+    assert.equal(proofFlowKeyFor('pase-iniciacion'), 'flow:comprobante:pokemongo');
+    assert.equal(proofFlowKeyFor('entrada-area-silvestre-2026'), 'flow:comprobante:pokemongo');
+    // Pases de otros juegos (Honkai, Wuthering Waves): sin este flujo
+    assert.equal(proofFlowKeyFor('pase-expreso'), null);
+    assert.equal(proofFlowKeyFor('pase-mensual'), null);
     // Marvel Rivals: Lattices con su propio interruptor
     assert.equal(proofFlowKeyFor('lattices-100'), 'flow:comprobante:marvelrivals');
     assert.equal(proofFlowKeyFor('lattices-11680'), 'flow:comprobante:marvelrivals');
@@ -68,6 +76,12 @@ test('cómo se entrega: regalo (pases), Xbox o acceso a la cuenta', () => {
     assert.equal(deliveryKind(['wild-cores-1000', 'bendicion-celestial']), 'wildrift');
     assert.equal(deliveryKind(['wild-cores-1000', 'pavos-800']), 'multi');
     assert.equal(deliveryKind(['wild-cores-1000', 'pase-og']), 'multi');
+    assert.equal(deliveryKind(['pokecoins-550', 'pase-go-deluxe']), 'pokemongo');
+    assert.equal(deliveryKind(['pokecoins-550', 'pavos-800']), 'multi');
+    assert.equal(deliveryKind(['pokecoins-550', 'wild-cores-1000']), 'multi');
+    assert.equal(deliveryKind(['pokecoins-550', 'lattices-500']), 'pokemongo');
+    assert.equal(deliveryKind(['pase-og', 'pase-lego']), 'gift');
+    assert.equal(orderGroup(['pase-go-deluxe']), 'pgopases');
     // Lattices por UID: solos no piden acceso; mezclados no cambian lo demás
     assert.equal(deliveryKind(['lattices-500', 'lattices-1000']), 'uid');
     assert.equal(deliveryKind(['lattices-500', 'pavos-800']), 'access');
