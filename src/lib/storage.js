@@ -10,7 +10,13 @@ import { dirname, resolve, sep } from 'node:path';
 
 const LOCAL_ROOT = resolve(process.env.UPLOADS_DIR || 'uploads');
 
-function r2() {
+// En tu computadora, STORAGE_DRIVER=local manda aunque también estén las claves de R2: así las
+// pruebas locales nunca escriben en el bucket de producción. En Railway no cambia nada.
+const ON_RAILWAY = !!(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_ENVIRONMENT_NAME);
+const LOCAL_FIRST = process.env.STORAGE_DRIVER === 'local' && !ON_RAILWAY;
+
+function r2({ read = false } = {}) {
+    if (LOCAL_FIRST && !read) return null;
     const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET } = process.env;
     if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET) return null;
     return {
@@ -70,9 +76,15 @@ export async function getObject(key) {
         try {
             return { body: await readFile(localPath(key)) };
         } catch (err) {
-            if (err.code === 'ENOENT') return null;
-            throw err;
+            if (err.code !== 'ENOENT') throw err;
         }
+        // Pruebas locales antiguas guardadas en R2: se pueden ver (solo lectura).
+        const old = LOCAL_FIRST && r2({ read: true });
+        if (old) {
+            const res = await old.client.fetch(`${old.base}/${encodeKey(key)}`);
+            if (res.ok) return { body: Buffer.from(await res.arrayBuffer()) };
+        }
+        return null;
     }
     throw new Error('Almacenamiento de archivos no configurado.');
 }

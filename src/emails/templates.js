@@ -22,8 +22,8 @@ const MUTED = (html) =>
 const button = (href, label, kind = 'primary') => {
     const bg = kind === 'whatsapp' ? '#16a34a' : '#6846c5';
     return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin:0 auto;">
-      <tr><td align="center" style="border-radius:10px; background-color:${bg};">
-        <a href="${href}" style="display:inline-block; padding:13px 30px; font-size:15px; font-weight:700; color:#ffffff; text-decoration:none; letter-spacing:0.01em;">${label}</a>
+      <tr><td align="center" style="border-radius:10px; background-color:${bg}; mso-padding-alt:13px 30px;">
+        <a href="${href}" style="display:inline-block; padding:13px 30px; border-radius:10px; font-size:15px; font-weight:700; color:#ffffff; text-decoration:none; letter-spacing:0.01em;">${label}</a>
       </td></tr>
     </table>`;
 };
@@ -134,12 +134,12 @@ const FORM_LABELS = {
     ES: {
         epicUser: 'Usuario de Epic Games', gameAccount: 'Cuenta / correo del juego',
         gameName: 'Nombre en el juego', platform: 'Plataforma', riotId: 'Riot ID',
-        uid: 'UID', server: 'Servidor', trainerCode: 'Código de entrenador', discordTag: 'Discord',
+        uid: 'UID', server: 'Servidor', trainerCode: 'Código de entrenador', discordTag: 'Discord', link: 'Enlace',
     },
     EN: {
         epicUser: 'Epic Games username', gameAccount: 'Game account / email',
         gameName: 'In-game name', platform: 'Platform', riotId: 'Riot ID',
-        uid: 'UID', server: 'Server', trainerCode: 'Trainer code', discordTag: 'Discord',
+        uid: 'UID', server: 'Server', trainerCode: 'Trainer code', discordTag: 'Discord', link: 'Link',
     },
 };
 
@@ -154,12 +154,19 @@ const absUrl = (u) => {
     if (/^https?:\/\//i.test(s)) return s;
     return SITE + (s.startsWith('/') ? '' : '/') + s;
 };
+// Miniatura de producto: las imágenes de la web pesan hasta 3 MB; el optimizador de la web
+// (/_next/image) entrega la misma imagen a 96 px (~5 KB, PNG para clientes sin WEBP).
+const thumbUrl = (u) => {
+    const s = String(u || '').trim();
+    if (/^\/[^?#]+\.(png|jpe?g|webp)$/i.test(s)) return `${SITE}/_next/image?url=${encodeURIComponent(s)}&w=96&q=75`;
+    return absUrl(s);
+};
 
 // Fila de producto con miniatura. Cabecera y fila total deben usar colspan="2"
 // para la primera columna (imagen + nombre).
 const itemRows = (items, sym) => items.map((it, i) => {
     const border = i === 0 ? '' : 'border-top:1px solid #e6e9f1;';
-    const img = absUrl(it.image);
+    const img = thumbUrl(it.image);
     const thumb = img
         ? `<img src="${esc(img)}" width="46" height="46" alt="" style="display:block; width:46px; height:46px; border-radius:8px; border:1px solid #e6e9f1; background-color:#f6f7fb; object-fit:contain;">`
         : `<div style="width:46px; height:46px; border-radius:8px; background-color:#f6f7fb; border:1px solid #e6e9f1;">&nbsp;</div>`;
@@ -193,9 +200,9 @@ const formDataBlock = (formData, lang, title) => {
 
 const ORDER = {
     ES: {
-        subject: (id) => `Pedido #${id} confirmado — KidStore`,
+        subject: (id) => `Recibimos tu pedido #${id} — KidStore`,
         pre: (id) => `Recibimos tu pedido #${id}. Envía tu comprobante de pago por WhatsApp para procesarlo.`,
-        eyebrow: 'Pedido confirmado',
+        eyebrow: 'Pedido recibido',
         h1: (n) => (n ? `Gracias por tu compra, ${esc(n)}` : 'Gracias por tu compra'),
         lead: (id) => `Registramos tu pedido <strong style="color:#171b2a;">#${id}</strong>. Para completarlo, envíanos tu comprobante de pago por WhatsApp y lo procesamos lo antes posible.`,
         colProduct: 'Producto', colSubtotal: 'Subtotal', total: 'Total',
@@ -205,11 +212,13 @@ const ORDER = {
         cta: 'Enviar comprobante por WhatsApp',
         waText: (id) => `Hola! Acabo de hacer el pedido #${id} en KidStore. Adjunto mi comprobante de pago.`,
         after: 'Te avisaremos por este medio cuando tu pedido esté en proceso y cuando se complete la entrega.',
+        trackLink: 'Ver mi pedido',
+        usdNote: 'Precios de los productos en soles; el total está convertido a dólares e incluye la comisión del método de pago.',
     },
     EN: {
-        subject: (id) => `Order #${id} confirmed — KidStore`,
+        subject: (id) => `We received your order #${id} — KidStore`,
         pre: (id) => `We've received your order #${id}. Send your payment proof on WhatsApp to process it.`,
-        eyebrow: 'Order confirmed',
+        eyebrow: 'Order received',
         h1: (n) => (n ? `Thanks for your order, ${esc(n)}` : 'Thanks for your order'),
         lead: (id) => `Your order <strong style="color:#171b2a;">#${id}</strong> is registered. To complete it, send us your payment proof on WhatsApp and we'll process it as soon as possible.`,
         colProduct: 'Item', colSubtotal: 'Subtotal', total: 'Total',
@@ -219,6 +228,8 @@ const ORDER = {
         cta: 'Send payment proof on WhatsApp',
         waText: (id) => `Hi! I just placed order #${id} on KidStore. Here is my payment proof.`,
         after: "We'll let you know here when your order is being processed and when the delivery is complete.",
+        trackLink: 'View my order',
+        usdNote: 'Item prices are in soles; the total is converted to USD and includes the payment method fee.',
     },
 };
 
@@ -230,7 +241,7 @@ const ORDER_REVIEW = {
         eyebrow: 'Comprobante recibido',
         lead: (id) => `Recibimos tu pedido <strong style="color:#171b2a;">#${id}</strong> y la captura de tu pago. Estamos verificándolo; en cuanto lo confirmemos te avisamos en el chat de tu pedido para hacer la entrega.`,
         cta: 'Ver mi pedido y chat',
-        after: '<strong style="color:#171b2a;">Guarda este correo:</strong> el botón de arriba es tu acceso al pedido y al chat, sin necesidad de cuenta. Si lo pierdes, pide el enlace de nuevo en kidstoreperu.com/mi-pedido con este mismo correo.',
+        after: '<strong style="color:#171b2a;">Guarda este correo:</strong> el botón de arriba es tu acceso al pedido y al chat, sin necesidad de cuenta. Si lo pierdes, pide el enlace de nuevo en <a href="https://www.kidstoreperu.com/mi-pedido" style="color:#6846c5;">kidstoreperu.com/mi-pedido</a> con este mismo correo.',
     },
     EN: {
         subject: (id) => `We received your order #${id} — KidStore`,
@@ -238,7 +249,7 @@ const ORDER_REVIEW = {
         eyebrow: 'Payment proof received',
         lead: (id) => `We received your order <strong style="color:#171b2a;">#${id}</strong> and your payment screenshot. We're verifying it; as soon as it's confirmed we'll let you know in your order chat to deliver it.`,
         cta: 'View my order and chat',
-        after: '<strong style="color:#171b2a;">Keep this email:</strong> the button above is your access to the order and chat, no account needed. If you lose it, request the link again at kidstoreperu.com/mi-pedido with this same email.',
+        after: '<strong style="color:#171b2a;">Keep this email:</strong> the button above is your access to the order and chat, no account needed. If you lose it, request the link again at <a href="https://www.kidstoreperu.com/mi-pedido" style="color:#6846c5;">kidstoreperu.com/mi-pedido</a> with this same email.',
     },
 };
 
@@ -264,13 +275,15 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">${L.colProduct}</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">${L.colSubtotal}</td>
           </tr>
-          ${itemRows(items, sym)}
+          ${itemRows(items, 'S/')}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">${L.total}</td>
             <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
           </tr>
         </table>
       </td></tr>
+
+      ${currency === 'USD' ? `<tr><td style="padding:10px 36px 0;">${MUTED(L.usdNote)}</td></tr>` : ''}
 
       <tr><td style="padding:16px 36px 0; font-size:13px; color:#868ca0;">
         ${L.payLabel}: <strong style="color:#6846c5; text-transform:capitalize;">${esc(paymentMethod || '—')}</strong>
@@ -291,6 +304,10 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
       <tr><td style="padding:28px 36px 8px;">
         ${review && trackUrl ? button(esc(trackUrl), L.cta) : button(waHref, L.cta, 'whatsapp')}
       </td></tr>
+      ${!review && trackUrl ? `
+      <tr><td align="center" style="padding:6px 36px 0; font-size:14px;">
+        <a href="${esc(trackUrl)}" style="color:#6846c5; font-weight:700; text-decoration:none;">${L.trackLink} →</a>
+      </td></tr>` : ''}
 
       <tr><td style="padding:16px 36px 40px;">
         ${MUTED(L.after)}
@@ -307,7 +324,7 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
    3. Aviso de pedido — ADMIN  (siempre en español)
    ───────────────────────────────────────────────────────────── */
 
-export function orderAdminEmail({ orderId, name, email, phone, items = [], total, currency = 'PEN', paymentMethod, formData = {}, review = false }) {
+export function orderAdminEmail({ orderId, dbId = null, name, email, phone, items = [], total, currency = 'PEN', paymentMethod, formData = {}, review = false }) {
     const sym = currencySymbol(currency);
     const notes = formData?.notes;
     const cleanPhone = String(phone || '').replace(/[^0-9]/g, '');
@@ -350,7 +367,7 @@ export function orderAdminEmail({ orderId, name, email, phone, items = [], total
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Producto</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Subtotal</td>
           </tr>
-          ${itemRows(items, sym)}
+          ${itemRows(items, 'S/')}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">Total (${esc(currency)})</td>
             <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
@@ -382,13 +399,19 @@ export function orderAdminEmail({ orderId, name, email, phone, items = [], total
         </table>
       </td></tr>` : ''}
 
-      <tr><td style="padding:26px 36px 40px;">
-        ${button(`https://wa.me/${cleanPhone || BRAND.waNumber}`, 'Abrir WhatsApp', 'whatsapp')}
+      ${currency === 'USD' ? `<tr><td style="padding:10px 36px 0;">${MUTED('Precios de los productos en soles; el total es lo que pagó en dólares (con comisión).')}</td></tr>` : ''}
+
+      <tr><td style="padding:26px 36px ${cleanPhone ? '8px' : '40px'};">
+        ${button(dbId && review ? `${SITE}/admin?chat=${encodeURIComponent(dbId)}` : `${SITE}/admin?tab=pedidos`, review ? 'Abrir el chat en el panel' : 'Abrir el panel')}
       </td></tr>
+      ${cleanPhone ? `
+      <tr><td style="padding:4px 36px 40px;">
+        ${button(`https://wa.me/${cleanPhone}`, 'Escribir al cliente por WhatsApp', 'whatsapp')}
+      </td></tr>` : ''}
     </table>`;
 
     return {
-        subject: `Nuevo pedido #${orderId} · ${name || email} · ${sym} ${Number(total).toFixed(2)}`,
+        subject: `${review ? '💳 Pago por verificar · ' : ''}Nuevo pedido #${orderId} · ${name || email} · ${sym} ${Number(total).toFixed(2)}`,
         html: renderEmail({ preheader: `${name || email} — ${items.length} producto(s) — ${sym} ${Number(total).toFixed(2)}`, content, lang: 'ES' }),
     };
 }
@@ -461,6 +484,7 @@ const STATUS_T = {
         shot: '📸 En el chat de tu pedido te dejamos la captura de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
+        safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -522,6 +546,7 @@ const STATUS_T = {
         shot: '📸 We left the delivery screenshot in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
+        safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
 };
 
@@ -545,12 +570,13 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${status === 'delivered' && shot ? LEAD(T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
+        ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}
       </td></tr>
-      ${status === 'rejected' && note ? `
+      ${(status === 'rejected' || status === 'cancelled') && note ? `
       <tr><td style="padding:14px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fef2f2; border-left:3px solid #dc2626; border-radius:0 8px 8px 0;">
           <tr><td style="padding:12px 18px;">
-            <p style="margin:0 0 4px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#b91c1c;">${S.noteLabel}</p>
+            <p style="margin:0 0 4px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#b91c1c;">${S.noteLabel || (lang === 'EN' ? 'Reason' : 'Motivo')}</p>
             <p style="margin:0; font-size:14px; color:#171b2a; line-height:1.6;">${esc(note)}</p>
           </td></tr>
         </table>
@@ -565,12 +591,13 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         </table>
       </td></tr>` : ''}
       ${trackUrl ? `
-      <tr><td style="padding:26px 36px 0;">
+      <tr><td style="padding:26px 36px ${proof ? '40px' : '0'};">
         ${button(esc(trackUrl), proof ? T.trackCtaChat : T.trackCta)}
       </td></tr>` : ''}
+      ${proof && trackUrl ? '' : `
       <tr><td style="padding:${trackUrl ? '12px' : '26px'} 36px 40px;">
         ${button(waHref, T.cta, 'whatsapp')}
-      </td></tr>
+      </td></tr>`}
     </table>`;
 
     return {
@@ -694,4 +721,113 @@ export function trackLinksEmail({ orders, lang = 'ES' }) {
       <tr><td style="padding:10px 36px 40px;">${MUTED(T.note)}</td></tr>
     </table>`;
     return { subject: T.subject, html: renderEmail({ preheader: T.pre, content, lang }) };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Restablecer contraseña de un correo SIN cuenta
+   (misma respuesta en la web; el aviso solo llega al dueño del correo)
+   ───────────────────────────────────────────────────────────── */
+
+const NOACC_T = {
+    ES: {
+        subject: 'No hay una cuenta de KidStore con este correo',
+        pre: 'Pediste restablecer la contraseña, pero este correo no tiene cuenta.',
+        eyebrow: 'Seguridad de la cuenta',
+        h1: 'Este correo no tiene cuenta',
+        lead: (e) => `Alguien pidió restablecer la contraseña de <strong style="color:#171b2a;">${esc(e)}</strong> en KidStore, pero no hay ninguna cuenta con este correo.`,
+        tip: 'Si compraste sin cuenta, tus pedidos están en «Mi pedido». También puedes crear tu cuenta con este correo y verás ahí tus compras.',
+        orders: 'Ver mis pedidos', create: 'Crear mi cuenta',
+        note: 'Si no fuiste tú, ignora este correo.',
+    },
+    EN: {
+        subject: "There's no KidStore account with this email",
+        pre: "You asked to reset your password, but this email has no account.",
+        eyebrow: 'Account security',
+        h1: 'This email has no account',
+        lead: (e) => `Someone asked to reset the password for <strong style="color:#171b2a;">${esc(e)}</strong> on KidStore, but there's no account with this email.`,
+        tip: "If you bought without an account, your orders are in \"My order\". You can also create your account with this email and see your purchases there.",
+        orders: 'See my orders', create: 'Create my account',
+        note: "If this wasn't you, just ignore this email.",
+    },
+};
+
+export function noAccountEmail({ email, lang = 'ES' }) {
+    const T = NOACC_T[lang] || NOACC_T.ES;
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(T.lead(email))}
+        ${LEAD(T.tip)}
+      </td></tr>
+      <tr><td style="padding:22px 36px 0;">${button(`${SITE}/mi-pedido`, T.orders)}</td></tr>
+      <tr><td align="center" style="padding:12px 36px 0; font-size:14px;">
+        <a href="${SITE}/register" style="color:#6846c5; font-weight:700; text-decoration:none;">${T.create} →</a>
+      </td></tr>
+      <tr><td style="padding:22px 36px 40px;">${MUTED(T.note)}</td></tr>
+    </table>`;
+    return { subject: T.subject, html: renderEmail({ preheader: T.pre, content, lang }) };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Aviso: la contraseña de la cuenta cambió
+   ───────────────────────────────────────────────────────────── */
+
+const PWD_T = {
+    ES: {
+        subject: 'Tu contraseña de KidStore cambió',
+        pre: 'La contraseña de tu cuenta se cambió hace un momento.',
+        eyebrow: 'Seguridad de la cuenta',
+        h1: 'Tu contraseña cambió',
+        greeting: (n) => (n ? `Hola, ${esc(n)}:` : 'Hola:'),
+        lead: 'La contraseña de tu cuenta de KidStore se cambió hace un momento. Por seguridad, se cerró la sesión en los demás dispositivos.',
+        notMe: '¿No fuiste tú? Restablece tu contraseña ahora con tu correo y escríbenos a contacto@kidstoreperu.com.',
+        cta: 'Restablecer contraseña',
+    },
+    EN: {
+        subject: 'Your KidStore password changed',
+        pre: 'Your account password was changed a moment ago.',
+        eyebrow: 'Account security',
+        h1: 'Your password changed',
+        greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
+        lead: 'The password for your KidStore account was changed a moment ago. For your security, other devices were signed out.',
+        notMe: "Wasn't you? Reset your password now with your email and write to us at contacto@kidstoreperu.com.",
+        cta: 'Reset password',
+    },
+};
+
+export function passwordChangedEmail({ name = '', lang = 'ES' }) {
+    const T = PWD_T[lang] || PWD_T.ES;
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(T.greeting(name))}
+        ${LEAD(T.lead)}
+        ${LEAD(T.notMe)}
+      </td></tr>
+      <tr><td style="padding:22px 36px 40px;">${button(`${SITE}/forgot-password`, T.cta)}</td></tr>
+    </table>`;
+    return { subject: T.subject, html: renderEmail({ preheader: T.pre, content, lang }) };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Aviso al equipo cuando el push no llegó a nadie (siempre en español)
+   ───────────────────────────────────────────────────────────── */
+
+export function adminAlertEmail({ title, body = '', url }) {
+    const href = `${SITE}${String(url || '/admin').startsWith('/') ? '' : '/'}${url || 'admin'}`;
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:34px 36px 0;">
+        ${EYEBROW('Aviso del panel')}
+        ${H1(esc(title))}
+        ${body ? LEAD(esc(body).replace(/\n/g, '<br>')) : ''}
+      </td></tr>
+      <tr><td style="padding:22px 36px 0;">${button(esc(href), 'Abrir en el panel')}</td></tr>
+      <tr><td style="padding:16px 36px 40px;">${MUTED('Te llega por correo porque ningún dispositivo del equipo tiene activados los avisos push. Actívalos en el panel (pestaña Inicio) para recibirlos al instante.')}</td></tr>
+    </table>`;
+    return { subject: `${title} — KidStore`, html: renderEmail({ preheader: body || title, content, lang: 'ES' }) };
 }

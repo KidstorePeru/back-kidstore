@@ -7,10 +7,9 @@ import crypto from 'node:crypto';
 export const requireAdmin = (req, res, next) => {
     const expected = process.env.ADMIN_SESSION_TOKEN || '';
     const given = String(req.headers['x-admin-key'] || '');
-    const ok =
-        expected.length > 0 &&
-        given.length === expected.length &&
-        crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+    // Resúmenes SHA-256 (mismo largo): no revela el largo de la clave ni falla con otros caracteres.
+    const digest = (s) => crypto.createHash('sha256').update(s).digest();
+    const ok = expected.length > 0 && crypto.timingSafeEqual(digest(given), digest(expected));
     if (!ok) return res.status(401).json({ success: false, error: 'No autorizado.' });
     next();
 };

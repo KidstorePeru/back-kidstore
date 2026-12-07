@@ -6,6 +6,8 @@ dotenv.config();
 // Remitente configurable. El dominio debe estar verificado en Resend o TODOS
 // los correos fallan. Ej: MAIL_FROM="KidStore <no-reply@kidstoreperu.com>"
 const FROM = process.env.MAIL_FROM || 'KidStore <no-reply@kidstoreperu.com>';
+// Si el cliente pulsa «Responder», la respuesta llega al correo de soporte (no a no-reply).
+const REPLY_TO = process.env.MAIL_REPLY_TO || 'contacto@kidstoreperu.com';
 
 // Cliente perezoso: si falta RESEND_API_KEY no queremos que el módulo reviente
 // al importarse (tumbaría el guardado de pedidos, que ahora envía correos).
@@ -40,7 +42,7 @@ export const sendEmail = async (to, subject, html, replyTo) => {
             to: Array.isArray(to) ? to : [to],
             subject,
             html,
-            ...(replyTo ? { replyTo } : {}),
+            replyTo: replyTo || REPLY_TO,
         });
 
         if (error) throw error;

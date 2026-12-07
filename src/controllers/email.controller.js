@@ -11,7 +11,7 @@ const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'no-reply@kidstoreperu.com').spl
  * Devuelve { client: bool, admin: bool }. Nunca lanza.
  */
 export const sendOrderEmails = async ({
-    email, customerName, orderId, total, items = [],
+    email, customerName, orderId, dbId = null, total, items = [],
     paymentMethod, formData = {}, currency = 'PEN', lang = 'ES', review = false, trackUrl = null,
 }) => {
     const clientLang = String(lang).toUpperCase() === 'EN' ? 'EN' : 'ES';
@@ -22,17 +22,18 @@ export const sendOrderEmails = async ({
         currency, paymentMethod, formData, lang: clientLang, review, trackUrl,
     });
     const admin = orderAdminEmail({
-        orderId, name: customerName, email, phone, items, total,
+        orderId, dbId, name: customerName, email, phone, items, total,
         currency, paymentMethod, formData, review,
     });
 
     const [clientRes, adminRes] = await Promise.allSettled([
-        sendEmail(email, client.subject, client.html, email),
+        // Al cliente: «Responder» va a soporte. Al equipo: «Responder» le escribe al cliente.
+        sendEmail(email, client.subject, client.html),
         sendEmail(ADMIN_EMAIL, admin.subject, admin.html, email),
     ]);
 
     if (clientRes.status === 'rejected') {
-        console.error(`❌ Email al cliente (${email}) falló:`, clientRes.reason?.message || clientRes.reason);
+        console.error(`❌ Email al cliente del pedido #${orderId} falló:`, clientRes.reason?.message || clientRes.reason);
     }
     if (adminRes.status === 'rejected') {
         console.error(`❌ Email al ADMIN (${ADMIN_EMAIL.join(', ')}) falló — pedido #${orderId}:`, adminRes.reason?.message || adminRes.reason);

@@ -1,6 +1,6 @@
 // Envoltura común de todos los correos de KidStore.
 // HTML seguro para clientes de correo: tablas, estilos en línea, sin flex/grid,
-// ancho fijo 600px, tema claro. La cabecera usa el imagotipo alojado en la web.
+// hasta 600px de ancho (en el celular ocupa la pantalla), tema claro. La cabecera usa el imagotipo alojado en la web.
 
 const BRAND = {
     wordmark:     'https://www.kidstoreperu.com/brand/kidstore-imagotipo-correo.png',
@@ -13,12 +13,12 @@ const BRAND = {
 const FOOTER_T = {
     ES: {
         help:   'Centro de ayuda',
-        reason: 'Recibiste este correo por actividad reciente en tu cuenta de KidStore.',
+        reason: 'Recibiste este correo por una compra o actividad reciente en KidStore.',
         rights: 'Todos los derechos reservados.',
     },
     EN: {
         help:   'Help center',
-        reason: 'You received this email because of recent activity on your KidStore account.',
+        reason: 'You received this email because of a recent purchase or activity on KidStore.',
         rights: 'All rights reserved.',
     },
 };
@@ -41,22 +41,29 @@ export function renderEmail({ preheader = '', content = '', lang = 'ES' }) {
 <meta name="color-scheme" content="light">
 <meta name="supported-color-schemes" content="light">
 <title>KidStore</title>
+<style>
+  @media only screen and (max-width:620px) {
+    .ks-card { width:100% !important; }
+    .ks-px { padding-left:20px !important; padding-right:20px !important; }
+    .ks-outer { padding:16px 6px !important; }
+  }
+</style>
 </head>
 <body style="margin:0; padding:0; background-color:#e6e9f1; -webkit-text-size-adjust:100%;">
 <div style="display:none; max-height:0; overflow:hidden; opacity:0; mso-hide:all;">${esc(preheader)}&#8203;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;&#847;</div>
 <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#e6e9f1;">
   <tr>
-    <td align="center" style="padding:32px 12px;">
-      <table role="presentation" width="600" border="0" cellpadding="0" cellspacing="0" style="width:600px; max-width:600px; background-color:#ffffff; border:1px solid #d9dde8; border-radius:16px; overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <td class="ks-outer" align="center" style="padding:32px 12px;">
+      <table class="ks-card" role="presentation" width="600" border="0" cellpadding="0" cellspacing="0" style="width:100%; max-width:600px; background-color:#ffffff; border:1px solid #d9dde8; border-radius:16px; overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
         <tr><td style="height:4px; background-color:#7c68d6; font-size:0; line-height:0;">&nbsp;</td></tr>
         <tr>
-          <td style="padding:26px 36px; border-bottom:1px solid #e6e9f1;">
+          <td class="ks-px" style="padding:26px 36px; border-bottom:1px solid #e6e9f1;">
             <img src="${BRAND.wordmark}" width="160" alt="KidStore" style="display:block; border:0; outline:none; text-decoration:none; height:auto;">
           </td>
         </tr>
-        <tr><td style="padding:0;">${content}</td></tr>
+        <tr><td style="padding:0;">${String(content).replace(/<td style="padding:([0-9]+px) 36px/g, '<td class="ks-px" style="padding:$1 36px')}</td></tr>
         <tr>
-          <td style="padding:24px 36px; background-color:#f6f7fb; border-top:1px solid #e6e9f1;">
+          <td class="ks-px" style="padding:24px 36px; background-color:#f6f7fb; border-top:1px solid #e6e9f1;">
             <p style="margin:0 0 8px; font-size:12px; line-height:1.7; color:#868ca0;">
               <a href="mailto:${BRAND.supportEmail}" style="color:#6846c5; text-decoration:none;">${BRAND.supportEmail}</a>
               &nbsp;&nbsp;·&nbsp;&nbsp;

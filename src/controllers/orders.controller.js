@@ -56,10 +56,36 @@ const MAX_INT = 2_147_483_647; // INTEGER
 // imágenes se muestran en el panel y en los correos (serían píxeles de rastreo).
 const safeImage = (v) => {
     const s = String(v || '').trim();
-    if (/^\/(?!\/)[^\s"'<>]*$/.test(s)) return s.slice(0, 500);
+    // Sin "\" (los navegadores leen "/\otro.sitio" como otra web) ni "//" al inicio.
+    if (/^\/(?![/\\])[^\s"'<>\\]*$/.test(s)) return s.slice(0, 500);
     if (/^https:\/\/([a-z0-9-]+\.)?fortnite-api\.com\/[^\s"'<>]*$/i.test(s)) return s.slice(0, 500);
     return '';
 };
+
+/** Datos del formulario del pedido: solo estas claves y texto corto (el pedido llega por la API
+ *  pública y estos datos salen en correos y en el panel). Nunca contraseñas. */
+const FORM_LIMITS = {
+    name: 120, email: 255, phone: 30, epicUser: 120, gameAccount: 120, gameName: 120,
+    uid: 120, server: 60, link: 300, platform: 60, notes: 500,
+};
+function cleanFormData(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, max] of Object.entries(FORM_LIMITS)) {
+        const v = typeof raw[k] === 'string' ? raw[k].trim().slice(0, max) : '';
+        if (v) out[k] = v;
+    }
+    return out;
+}
+
+/** ¿El total cuadra con los productos? En soles es la suma exacta; en dólares (PayPal / Binance)
+ *  es la suma convertida (≈0.27) más comisiones, así que se acepta una franja amplia. */
+function totalMatches(total, items, currency) {
+    const sum = items.reduce((a, i) => a + i.price * i.quantity, 0);
+    if (!(sum > 0) || !(total > 0)) return false;
+    if (currency === 'PEN') return Math.abs(total - sum) <= 0.05;
+    return total >= sum * 0.2 && total <= sum * 0.45 + 0.5;
+}
 
 /* ── Guardar pedido ── */
 export const saveOrderController = async (req, res) => {
@@ -98,6 +124,12 @@ export const saveOrderController = async (req, res) => {
     }));
     const currency = CURRENCIES.includes(order.currency) ? order.currency : 'PEN';
     const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
+    const formData = cleanFormData(order.formData);
+    if (!totalMatches(total, items, currency)) {
+        return res.status(400).json({ success: false, code: 'TOTAL_MISMATCH', error: lang === 'EN'
+            ? 'The order total does not match the products. Refresh the page and try again.'
+            : 'El total del pedido no coincide con los productos. Actualiza la página e inténtalo de nuevo.' });
+    }
 
     // Comprobante de pago: obligatorio si el interruptor del panel está encendido y el pedido
     // lleva productos que lo exigen (pavos, paquetes o pases de Fortnite, cada grupo con su interruptor). Con comprobante el pedido entra como
@@ -110,7 +142,9 @@ export const saveOrderController = async (req, res) => {
         let needs = false;
         try {
             const keys = [...new Set(items.map((i) => proofFlowKeyFor(i.id)).filter(Boolean))];
-            needs = await proofFlowOn(keys);
+            // Un producto que no es de ningún grupo conocido también exige la captura (así nadie
+            // se salta el comprobante inventando un código de producto).
+            needs = items.some((i) => !proofFlowKeyFor(i.id)) || await proofFlowOn(keys);
         } catch (err) {
             console.error('❌ No se pudo leer el interruptor de comprobantes:', err.message);
             return res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
@@ -148,7 +182,7 @@ export const saveOrderController = async (req, res) => {
              ON CONFLICT (user_email, order_id) DO NOTHING
              RETURNING id`,
             [orderId, String(email).trim(), total, currency, String(order.paymentMethod).slice(0, 50), status,
-             JSON.stringify(order.formData || {}), lang, storedKey, proof ? proof.type : null, accessToken, keyHash],
+             JSON.stringify(formData), lang, storedKey, proof ? proof.type : null, accessToken, keyHash],
         );
 
         // Sin fila devuelta = ya existía (reintento del checkout). No es un error
@@ -186,11 +220,12 @@ export const saveOrderController = async (req, res) => {
 
         // Notificar (cliente + admin) fuera de la transacción y sin bloquear la
         // respuesta. Si Resend falla se registra pero el pedido ya está guardado.
-        const fd = order.formData || {};
+        const fd = formData;
         sendOrderEmails({
             email,
             customerName:  fd.name || String(email).split('@')[0],
             orderId,
+            dbId:          dbOrderId,
             total,
             currency,
             paymentMethod: order.paymentMethod,

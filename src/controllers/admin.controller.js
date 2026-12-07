@@ -141,6 +141,14 @@ export const adminUpdateStatusController = async (req, res) => {
     if (prev.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
     }
+    // Estados que no corresponden al tipo de pedido: los de la web (con captura) se gestionan en el
+    // chat y nunca vuelven a "Esperando pago"; los de WhatsApp no tienen captura que verificar.
+    if (prev.rows[0].proof_key && status === 'pending') {
+      return res.status(400).json({ success: false, error: 'Este pedido tiene captura de pago: usa «Pago por verificar», no «Esperando pago».' });
+    }
+    if (!prev.rows[0].proof_key && (status === 'payment_review' || status === 'rejected')) {
+      return res.status(400).json({ success: false, error: 'Este pedido no tiene captura de pago que verificar.' });
+    }
 
     // Captura de la entrega (opcional, solo al marcar entregado un pedido con chat): se guarda
     // antes de cambiar el estado para no dejar el pedido "entregado" sin su captura si falla.
@@ -168,14 +176,14 @@ export const adminUpdateStatusController = async (req, res) => {
               chat_state   = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END
         WHERE id = $2
     RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at`,
-      [status, id, status === 'rejected' ? note : null],
+      [status, id, status === 'rejected' || (status === 'cancelled' && note) ? note : null],
     );
     const order = result.rows[0];
 
     // Chat del pedido: aviso del cambio de estado y, al terminar, se borra el acceso a la cuenta.
     if (order.proof_key && prev.rows[0].status !== status) {
       try {
-        await addMessage(order.id, { sender: 'system', kind: 'status', body: status, meta: status === 'rejected' ? { note } : null });
+        await addMessage(order.id, { sender: 'system', kind: 'status', body: status, meta: (status === 'rejected' || status === 'cancelled') && note ? { note } : null });
         if (FINAL_STATUSES.includes(status)) {
           const purged = await purgeAccess(order.id);
           if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
@@ -236,7 +244,7 @@ async function notifyStatusChange(order, { shot = false } = {}) {
   });
   if (!mail) return; // "pending": no se avisa
   await sendEmail(order.user_email, mail.subject, mail.html);
-  console.log(`📧 Aviso de estado "${order.status}" del pedido #${order.order_id} enviado a ${order.user_email}`);
+  console.log(`📧 Aviso de estado "${order.status}" del pedido #${order.order_id} enviado al cliente`);
 }
 
 /* ══════════════════════════════════════════

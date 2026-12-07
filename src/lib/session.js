@@ -31,8 +31,9 @@ export function createUserToken(user) {
 function readToken(token) {
     const [payload, mac] = String(token || '').split('.');
     if (!payload || !mac) return null;
-    const expected = sign(payload);
-    if (mac.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return null;
+    // Se comparan los resúmenes SHA-256 (mismo largo siempre): sin errores ni pistas por el tamaño.
+    const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
+    if (!crypto.timingSafeEqual(digest(mac), digest(sign(payload)))) return null;
     try {
         const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
         if (typeof data.exp !== 'number' || data.exp < Date.now() || !data.uid) return null;

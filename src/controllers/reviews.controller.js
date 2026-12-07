@@ -11,6 +11,7 @@ import { orderByToken, orderById } from './chat.controller.js';
 import { orderGames, isReviewGame, REVIEW_GAMES } from '../lib/reviewGames.js';
 import { reviewHoldReason } from '../lib/reviewCheck.js';
 import { pushToAdmins, adminTexts } from '../lib/push.js';
+import { alertAdmins } from '../lib/adminAlert.js';
 
 export const MAX_REVIEW_COMMENT = 500;
 const notFound = (res) => res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
@@ -64,7 +65,7 @@ export const customerProblemController = async (req, res) => {
         if (r.rowCount) {
             await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'problem' });
             notifyOrder(order.id);
-            pushToAdmins(adminTexts.problem({ dbId: order.id, orderId: order.order_id, name: order.name }));
+            alertAdmins(adminTexts.problem({ dbId: order.id, orderId: order.order_id, name: order.name }));
         }
         res.json({ success: true });
     } catch (err) {
@@ -134,7 +135,8 @@ export const customerReviewController = async (req, res) => {
         const product = items.rows.map((i) => i.name).join(', ').slice(0, 200) || null;
         const games = orderGames(items.rows);
         // Se publica sola si el cliente aceptó; se retiene solo si podría tener insultos o datos personales.
-        const flag = consent ? reviewHoldReason(comment) : null;
+        // El nombre que se publica y los productos (llegan del pedido) también se revisan.
+        const flag = consent ? (reviewHoldReason(comment) || reviewHoldReason(`${publicName(order.name) || ''}\n${product || ''}`)) : null;
         const status = !consent ? 'private' : flag ? 'pending' : 'approved';
 
         await pool.query(

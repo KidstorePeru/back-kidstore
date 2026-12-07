@@ -11,7 +11,8 @@ import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/acc
 import { sendEmail } from '../services/email.service.js';
 import { chatMessageEmail } from '../emails/templates.js';
 import { trackUrl } from './orders.controller.js';
-import { pushToAdmins, pushToOrder, adminTexts, customerTexts } from '../lib/push.js';
+import { pushToOrder, adminTexts, customerTexts } from '../lib/push.js';
+import { alertAdmins } from '../lib/adminAlert.js';
 
 const WAIT_MS = 25_000;
 // El acceso a la cuenta solo se pide mientras el pedido está en curso.
@@ -109,11 +110,19 @@ async function readChat(req, res, load, viewer) {
 
         res.set('Cache-Control', 'no-store');
         const closed = chatClosure(order);
+        // Avisó de un problema tras la entrega y aún no confirma que lo recibió. Si el chat lo
+        // reabrió el equipo (sin aviso del cliente después), no es un "problema".
+        let problem = false;
+        if (order.status === 'delivered' && order.chat_state === 'open' && !order.received_at) {
+            const last = await pool.query(
+                `SELECT body FROM order_messages WHERE order_id = $1 AND kind = 'status' AND body IN ('problem', 'chat_open')
+                  ORDER BY id DESC LIMIT 1`, [order.id]);
+            problem = last.rows[0]?.body !== 'chat_open';
+        }
         const chat = {
             closed, // null = abierto
             state: order.chat_state || 'auto',
-            // Avisó de un problema tras la entrega y aún no confirma que lo recibió.
-            problem: order.status === 'delivered' && order.chat_state === 'open' && !order.received_at,
+            problem,
         };
         // Cómo se entrega (access / xbox / gift / <juego> / multi / uid), sin acceso cómo (mode) y qué compró (grupo o mixed).
         const products = await orderProductIds(order.id);
@@ -160,6 +169,8 @@ export const adminMessagesController = async (req, res) => {
 
 /* ── Envío (texto o imagen) ────────────────────────────────────────────────── */
 
+const MAX_CUSTOMER_IMAGES = 25;
+
 /** Envía el mensaje y responde al navegador. Devuelve null si no se envió (ya respondió el error). */
 async function sendMessage(req, res, order, sender) {
     const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
@@ -169,6 +180,15 @@ async function sendMessage(req, res, order, sender) {
     if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
         res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
         return null;
+    }
+    // Tope de imágenes del cliente por pedido (nadie llena el almacenamiento desde un chat).
+    if (image && sender === 'customer') {
+        const r = await pool.query(
+            `SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1 AND sender = 'customer' AND kind = 'image'`, [order.id]);
+        if (r.rows[0].n >= MAX_CUSTOMER_IMAGES) {
+            res.status(429).json({ success: false, error: 'Llegaste al límite de imágenes de este pedido. Si necesitas enviar más, escríbenos el detalle en el chat.' });
+            return null;
+        }
     }
 
     let id;
@@ -211,7 +231,7 @@ export const customerSendController = async (req, res) => {
             return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Si necesitas ayuda, escríbenos por WhatsApp.' });
         }
         const sent = await sendMessage(req, res, order, 'customer');
-        if (sent) pushToAdmins(adminTexts.message({ dbId: order.id, orderId: order.order_id, name: order.name, text: sent.text, image: sent.image }));
+        if (sent) alertAdmins(adminTexts.message({ dbId: order.id, orderId: order.order_id, name: order.name, text: sent.text, image: sent.image }));
     } catch (err) {
         console.error('❌ Chat (cliente) envío:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar el mensaje.' });
@@ -253,7 +273,7 @@ async function notifyCustomer(order, sent) {
         trackUrl: trackUrl(order.access_token),
     });
     await sendEmail(order.user_email, mail.subject, mail.html);
-    console.log(`📧 Aviso de mensaje del pedido #${order.order_id} enviado a ${order.user_email}`);
+    console.log(`📧 Aviso de mensaje del pedido #${order.order_id} enviado al cliente`);
 }
 
 /* ── Acceso a la cuenta (botón seguro) ─────────────────────────────────────── */
@@ -284,7 +304,7 @@ export const customerAccessController = async (req, res) => {
         await addAutoMessage(order.id, 'access').catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.status(201).json({ success: true, id });
-        pushToAdmins(adminTexts.access({ dbId: order.id, orderId: order.order_id, name: order.name }));
+        alertAdmins(adminTexts.access({ dbId: order.id, orderId: order.order_id, name: order.name }));
     } catch (err) {
         console.error('❌ Chat: acceso no guardado:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar. Inténtalo de nuevo.' });
