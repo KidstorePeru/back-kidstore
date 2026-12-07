@@ -162,9 +162,22 @@ const thumbUrl = (u) => {
     return absUrl(s);
 };
 
+// Datos de cuenta de un producto (order_items.details): solo se muestran cuando el pedido lleva
+// productos para cuentas distintas (form_data solo guarda los datos del primero).
+const DETAIL_LABELS = {
+    uid: 'UID / ID', gameName: 'Usuario', server: 'Servidor', link: 'Enlace', platform: 'Inicia sesión con', user: 'Cuenta / enlace',
+};
+export const itemDetailsLine = (details) => Object.entries(details || {})
+    .filter(([, v]) => typeof v === 'string' && v.trim())
+    .map(([k, v]) => `${DETAIL_LABELS[k] || k}: ${v}`)
+    .join(' · ');
+export const differentAccounts = (items = []) =>
+    new Set(items.map((i) => JSON.stringify(i.details ?? {}))).size > 1
+    && items.filter((i) => i.details && Object.keys(i.details).length).length > 1;
+
 // Fila de producto con miniatura. Cabecera y fila total deben usar colspan="2"
-// para la primera columna (imagen + nombre).
-const itemRows = (items, sym) => items.map((it, i) => {
+// para la primera columna (imagen + nombre). withDetails: añade los datos de cuenta de cada producto.
+const itemRows = (items, sym, withDetails = false) => items.map((it, i) => {
     const border = i === 0 ? '' : 'border-top:1px solid #e6e9f1;';
     const img = thumbUrl(it.image);
     const thumb = img
@@ -173,7 +186,7 @@ const itemRows = (items, sym) => items.map((it, i) => {
     return `
     <tr>
       <td width="64" valign="middle" style="padding:12px 0 12px 18px; ${border}">${thumb}</td>
-      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity)}</span></td>
+      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${withDetails && itemDetailsLine(it.details) ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(itemDetailsLine(it.details))}</span>` : ''}</td>
       <td valign="middle" align="right" style="padding:12px 18px 12px 0; font-size:14px; font-weight:700; color:#171b2a; white-space:nowrap; ${border}">${sym} ${(Number(it.price) * Number(it.quantity)).toFixed(2)}</td>
     </tr>`;
 }).join('');
@@ -381,7 +394,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Producto</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Subtotal</td>
           </tr>
-          ${itemRows(items, 'S/')}
+          ${itemRows(items, 'S/', differentAccounts(items))}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">Total (${esc(currency)})</td>
             <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>

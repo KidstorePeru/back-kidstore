@@ -171,3 +171,18 @@ test('textos automáticos del resto de juegos', async () => {
     assert.equal(autoText('access', { kind: 'uid', mode: 'group' }), null);
     assert.ok(autoText('delivered', { kind: 'wuwa', group: 'wwlunita' }).includes('Tu Lunita ya está en tu cuenta'));
 });
+
+test('correo al admin: datos de cada producto cuando van a cuentas distintas', async () => {
+    const { orderAdminEmail, itemDetailsLine, differentAccounts } = await import('../src/emails/templates.js');
+    const a = { name: '1.000 Pavos', price: 20, quantity: 1, image: '', details: { platform: 'Xbox' } };
+    const b = { name: 'Pase de batalla', price: 25, quantity: 1, image: '', details: { gameName: 'OtroJugador' } };
+    assert.equal(itemDetailsLine(b.details), 'Usuario: OtroJugador');
+    assert.equal(differentAccounts([a, b]), true);
+    assert.equal(differentAccounts([a, { ...a }]), false);       // misma cuenta
+    assert.equal(differentAccounts([a, { ...b, details: null }]), false); // solo uno tiene datos
+    const base = { orderId: 77, name: 'Ana', email: 'ana@prueba.test', total: 45, paymentMethod: 'yape', formData: { platform: 'Xbox' } };
+    const two = orderAdminEmail({ ...base, items: [a, b] }).html;
+    assert.ok(two.includes('Inicia sesión con: Xbox') && two.includes('Usuario: OtroJugador'));
+    const one = orderAdminEmail({ ...base, items: [a] }).html;
+    assert.ok(!one.includes('Inicia sesión con: Xbox')); // un solo producto: ya sale en "Datos del pedido"
+});
