@@ -253,7 +253,7 @@ const ORDER_REVIEW = {
     },
 };
 
-export function orderClientEmail({ orderId, name, email, items = [], total, currency = 'PEN', paymentMethod, formData = {}, lang = 'ES', review = false, trackUrl = null }) {
+export function orderClientEmail({ orderId, name, email, items = [], total, currency = 'PEN', paymentMethod, formData = {}, lang = 'ES', review = false, trackUrl = null, offHours = null }) {
     const L = review ? { ...(ORDER[lang] || ORDER.ES), ...(ORDER_REVIEW[lang] || ORDER_REVIEW.ES),
         h1: (ORDER[lang] || ORDER.ES).h1 } : (ORDER[lang] || ORDER.ES);
     const sym = currencySymbol(currency);
@@ -268,6 +268,20 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
         ${H1(L.h1(displayName))}
         ${LEAD(L.lead(orderId))}
       </td></tr>
+
+      ${offHours ? `
+      <tr><td style="padding:18px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#eef0ff; border-left:3px solid #6366f1; border-radius:0 8px 8px 0;">
+          <tr><td style="padding:12px 18px;">
+            <p style="margin:0 0 4px; font-size:13px; font-weight:700; color:#3730a3;">🌙 ${lang === 'EN' ? 'You ordered outside our business hours' : 'Hiciste tu pedido fuera de horario'}</p>
+            <p style="margin:0; font-size:13px; color:#5e6578; line-height:1.6;">${lang === 'EN'
+                ? `It's in line and we'll handle it ${esc(offHours.when)}, as soon as we open.`
+                : `Ya está en la lista y lo atendemos ${esc(offHours.when)}, apenas abramos.`}</p>
+            <p style="margin:4px 0 0; font-size:12px; color:#868ca0; line-height:1.5;">${lang === 'EN' ? 'Hours' : 'Horario'}: ${esc(offHours.hours)}</p>
+            <p style="margin:6px 0 0; font-size:12px; color:#868ca0; font-style:italic; line-height:1.5;">${esc(offHours.joke)}</p>
+          </td></tr>
+        </table>
+      </td></tr>` : ''}
 
       <tr><td style="padding:24px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border:1px solid #e6e9f1; border-radius:12px; overflow:hidden;">

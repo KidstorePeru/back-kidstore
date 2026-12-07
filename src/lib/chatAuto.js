@@ -11,12 +11,10 @@ import pool from '../db.js';
 import { addMessage } from './chat.js';
 import { GAMES, accessGames, deliveryKind, directMode, needsAccess, orderGroup } from './paymentProof.js';
 
-// Horario de atención (hora de Perú, UTC-5, sin horario de verano): 9:00 a. m. – 12:00 a. m.
-export const OPEN_HOUR = 9;
-export function isOpenNow(date = new Date()) {
-    const limaHour = (date.getUTCHours() + 24 - 5) % 24;
-    return limaHour >= OPEN_HOUR;
-}
+import { isOpenNow, offHoursInfo } from './hours.js';
+
+// Horario de atención en lib/hours.js (Lun–Vie 9:00–23:00, Sáb–Dom 14:00–23:00, hora de Perú).
+export { isOpenNow };
 
 const epic = (g) => (g === 'Fortnite' ? 'Fortnite (Epic Games)' : g);
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0]?.slice(0, 30) || '';
@@ -137,10 +135,10 @@ const pick = (map, kind, games = []) => {
 
 const T = {
     ES: {
-        received: ({ name, orderId, open }) =>
+        received: ({ name, orderId, off }) =>
             `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
             'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.' +
-            (open ? '' : '\n\n🌙 Ahora estamos fuera de horario (atendemos de 9:00 a. m. a 12:00 a. m., hora de Perú). Lo revisamos apenas abramos.'),
+            (off ? `\n\n🌙 Ahora estamos fuera de horario. Tu pedido ya está en la lista y lo revisamos ${off.when}, apenas abramos.\nHorario: ${off.hours}\n\n${off.joke}` : ''),
         confirmed: ({ kind, mode, group, what, epicId, uid, link, games }) => kind === 'uid'
             ? (mode === 'group'
               ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
@@ -179,10 +177,10 @@ const T = {
             'Si crees que es un error, envíanos aquí otra captura del pago donde se vean el monto, la fecha y el n.º de operación, y lo revisamos. 🙏',
     },
     EN: {
-        received: ({ name, orderId, open }) =>
+        received: ({ name, orderId, off }) =>
             `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
             "We're checking it and will let you know right here. You don't need to do anything else for now." +
-            (open ? '' : "\n\n🌙 We're currently closed (we're open 9:00 AM – 12:00 AM, Peru time). We'll check it as soon as we open."),
+            (off ? `\n\n🌙 We're closed right now. Your order is in line and we'll check it ${off.when}, as soon as we open.\nHours: ${off.hours}\n\n${off.joke}` : ''),
         confirmed: ({ kind, mode, group, what, epicId, uid, link, games }) => kind === 'uid'
             ? (mode === 'group'
               ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
@@ -225,10 +223,10 @@ const T = {
 /**
  * Texto de un mensaje automático (exportado para las pruebas).
  * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'group'|'key'|'server'|null,
- *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], open?: boolean, shot?: boolean }} o
+ *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean }} o
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], open = true, shot = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -237,7 +235,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     return tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), open, shot });
+        link: String(link || '').trim().slice(0, 120), off, shot });
 }
 
 const DETAIL_LABELS = {
@@ -295,7 +293,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false } =
         epicId: many ? '' : o.epic_id,
         uid: many ? '' : o.uid,
         link: many ? '' : o.link,
-        open: isOpenNow(),
+        off: key === 'received' ? offHoursInfo(lang) : null,
         shot,
     });
     if (!text) return null;

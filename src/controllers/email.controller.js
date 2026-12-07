@@ -1,6 +1,7 @@
 // src/controllers/email.controller.js
 import { sendEmail } from '../services/email.service.js';
 import { orderClientEmail, orderAdminEmail } from '../emails/templates.js';
+import { offHoursInfo } from '../lib/hours.js';
 
 // Uno o varios correos del equipo, separados por comas (ADMIN_EMAIL=ana@…,beto@…).
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'no-reply@kidstoreperu.com').split(',').map((e) => e.trim()).filter(Boolean);
@@ -20,6 +21,8 @@ export const sendOrderEmails = async ({
     const client = orderClientEmail({
         orderId, name: customerName, email, items, total,
         currency, paymentMethod, formData, lang: clientLang, review, trackUrl,
+        // Pedido fuera de horario: el correo dice desde cuándo se atiende (con una frase graciosa).
+        offHours: offHoursInfo(clientLang),
     });
     const admin = orderAdminEmail({
         orderId, dbId, name: customerName, email, phone, items, total,
