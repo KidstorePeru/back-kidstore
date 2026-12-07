@@ -35,11 +35,13 @@ function itemDetails(raw) {
 const FRONT_URL = (process.env.FRONT_URL || 'https://www.kidstoreperu.com').replace(/\/$/, '');
 export const trackUrl = (token) => `${FRONT_URL}/mi-pedido?c=${encodeURIComponent(token)}`;
 
-/** ¿Alguno de esos interruptores del panel está encendido? */
+/** ¿Alguno de esos interruptores del panel está encendido? Uno que no existe cuenta como ENCENDIDO
+ *  (todos los pedidos se completan en la web); solo los apagados a propósito (false) van por WhatsApp. */
 async function proofFlowOn(keys) {
     if (!keys.length) return false;
-    const r = await pool.query("SELECT 1 FROM site_config WHERE key = ANY($1::text[]) AND value = 'true'::jsonb LIMIT 1", [keys]);
-    return r.rowCount > 0;
+    const r = await pool.query("SELECT key FROM site_config WHERE key = ANY($1::text[]) AND value = 'false'::jsonb", [keys]);
+    const off = new Set(r.rows.map((x) => x.key));
+    return keys.some((k) => !off.has(k));
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

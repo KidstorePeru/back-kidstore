@@ -432,7 +432,7 @@ const STATUS_T = {
             pre: (id) => `Confirmamos tu pago del pedido #${id}. Si aún no lo hiciste, agrega a uno de nuestros bots en Fortnite.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pase se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del KIDSTORE0001 al KIDSTORE0020). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, te llega hoy). Todo te lo contamos en el chat de tu pedido.`,
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pedido se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del KIDSTORE0001 al KIDSTORE0020). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, te llega hoy). Todo te lo contamos en el chat de tu pedido.`,
         },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
@@ -493,7 +493,7 @@ const STATUS_T = {
             pre: (id) => `We confirmed your payment for order #${id}. If you haven't yet, add one of our bots in Fortnite.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your pass is delivered as an in-game gift: if you haven't yet, add one of our bots as a friend (KIDSTORE0001 to KIDSTORE0020). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, you'll get it today). We'll keep you posted in your order chat.`,
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your order is delivered as an in-game gift in Fortnite: if you haven't yet, add one of our bots as a friend (KIDSTORE0001 to KIDSTORE0020). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, you'll get it today). We'll keep you posted in your order chat.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,

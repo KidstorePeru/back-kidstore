@@ -38,8 +38,9 @@ export const newAccessToken = () => crypto.randomBytes(18).toString('base64url')
 
 // ── Qué pedidos exigen comprobante ─────────────────────────────────────────────
 // Productos con flujo de comprobante + chat. Cada uno tiene un interruptor en el panel (site_config = true):
-// Fortnite, uno por grupo (pavos, paquetes y pases; pases incluye el Club); el resto de juegos, uno por juego
-// (`flow:comprobante:<juego>`). Un interruptor que no existe en la base de datos cuenta como apagado.
+// Fortnite, uno por grupo (pavos, paquetes, pases + Club y regalos de la tienda); el resto de juegos, uno por
+// juego (`flow:comprobante:<juego>`). Desde el 2026-12-07 TODOS los pedidos se completan en la web: un
+// interruptor que no existe en la base de datos cuenta como ENCENDIDO (solo se apaga a propósito en el panel).
 // Mismo criterio en el front: src/lib/paymentProof.ts (añadir ahí también cada grupo o producto nuevo).
 
 /** Paquetes de Wild Rift (sus slugs no siguen un patrón: añadir aquí y en el front los nuevos). */
@@ -81,6 +82,8 @@ const GROUPS = [
     { id: 'paquetes', test: /^(pack-[a-z0-9-]+|[a-z0-9-]+-pack)$/ },
     { id: 'club', test: /^club-(turquia|xbox)$/ },
     { id: 'pases', list: FN_PASES },
+    // Regalos de la tienda diaria de Fortnite: el carrito guarda el código de oferta de Epic ("v2:/<hex>").
+    { id: 'fntienda', test: /^v2:\/[0-9a-f]+$/i },
     { id: 'wrcores', game: 'wildrift', test: /^wild-cores-\d+$/ },
     { id: 'wrpaquetes', game: 'wildrift', list: WR_BUNDLES },
     { id: 'mrlattices', game: 'marvelrivals', test: /^lattices-\d+$/, mode: 'uid' },
@@ -115,6 +118,7 @@ export const PROOF_FLOW_KEYS = {
     pavos: PROOF_FLOW_KEY,
     paquetes: 'flow:comprobante:paquetes',
     pases: 'flow:comprobante:pases',
+    tienda: 'flow:comprobante:tienda', // regalos de la tienda diaria de Fortnite
     ...Object.fromEntries(Object.keys(GAMES).map((g) => [g, `flow:comprobante:${g}`])),
 };
 
@@ -143,7 +147,9 @@ export function proofFlowKeyFor(productId) {
     const g = groupOf(productId);
     if (!g) return null;
     if (g.game) return PROOF_FLOW_KEYS[g.game];
-    return g.id === 'club' ? PROOF_FLOW_KEYS.pases : PROOF_FLOW_KEYS[g.id];
+    if (g.id === 'club') return PROOF_FLOW_KEYS.pases;
+    if (g.id === 'fntienda') return PROOF_FLOW_KEYS.tienda;
+    return PROOF_FLOW_KEYS[g.id];
 }
 
 export const itemNeedsProof = (productId) => proofFlowKeyFor(productId) !== null;
@@ -155,9 +161,12 @@ export function accessGames(productIds = []) {
     return [games.has('fortnite') && 'Fortnite', ...Object.keys(GAMES).filter((g) => games.has(g)).map((g) => GAMES[g])].filter(Boolean);
 }
 
+/** Grupos que se entregan como regalo dentro de Fortnite (amistad de 48 h con un bot, sin contraseña). */
+const GIFT_GROUPS = ['pases', 'fntienda'];
+
 /**
  * Cómo se entrega el pedido:
- *  - 'gift'      pases de Fortnite: regalo dentro del juego (amistad de 48 h en Epic), sin acceso
+ *  - 'gift'      pases y regalos de la tienda de Fortnite: regalo dentro del juego (amistad de 48 h en Epic), sin acceso
  *  - 'xbox'      Club vía Xbox: entramos a su cuenta de Xbox
  *  - 'access'    resto de Fortnite: entramos a su cuenta de Epic (o con la que inicia sesión)
  *  - '<juego>'   un solo juego con acceso (clave de GAMES: 'wildrift', 'pokemongo', 'genshin'…)
@@ -169,7 +178,7 @@ export function deliveryKind(productIds = []) {
     const all = productIds.map(String);
     const ids = all.filter((id) => !modeOf(id));
     if (all.length && !ids.length) return 'uid';
-    if (ids.length && ids.every((id) => productGroup(id) === 'pases')) return 'gift';
+    if (ids.length && ids.every((id) => GIFT_GROUPS.includes(productGroup(id)))) return 'gift';
     const games = new Set(ids.map((id) => gameOf(id) || 'fortnite'));
     if (games.size > 1) return 'multi';
     const [g] = games;

@@ -23,7 +23,7 @@ const firstName = (name) => String(name || '').trim().split(/\s+/)[0]?.slice(0, 
 
 // Cómo se llama lo que compró, según el grupo del pedido (ver lib/paymentProof.js → orderGroup).
 const WHAT = {
-    ES: { pavos: 'tus V-Bucks', paquetes: 'tu paquete', club: 'tu Club de Fortnite', pases: 'tu pase',
+    ES: { pavos: 'tus V-Bucks', paquetes: 'tu paquete', club: 'tu Club de Fortnite', pases: 'tu pase', fntienda: 'tu regalo de la tienda',
           wrcores: 'tus Wild Cores', wrpaquetes: 'tu paquete de Wild Rift', mrlattices: 'tus Lattices',
           pgocoins: 'tus Pokémonedas', pgopases: 'tu pase de Pokémon GO', pgoentradas: 'tu entrada de Pokémon GO',
           gicristales: 'tus Cristales de Génesis', giwelkin: 'tu Bendición de la Luna Welkin',
@@ -34,7 +34,7 @@ const WHAT = {
           rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux',
           dcnitro: 'tu Discord Nitro', dcprueba: 'tu prueba de Discord Nitro', dcmejoras: 'las mejoras (Server Boosts)',
           mixed: 'tu pedido' },
-    EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass',
+    EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass', fntienda: 'your shop gift',
           wrcores: 'your Wild Cores', wrpaquetes: 'your Wild Rift bundle', mrlattices: 'your Lattices',
           pgocoins: 'your PokéCoins', pgopases: 'your Pokémon GO pass', pgoentradas: 'your Pokémon GO ticket',
           gicristales: 'your Genesis Crystals', giwelkin: 'your Blessing of the Welkin Moon',
@@ -48,7 +48,7 @@ const WHAT = {
 };
 const DONE = {
     ES: { pavos: 'Tus V-Bucks ya están en tu cuenta', paquetes: 'Tu paquete ya está en tu cuenta', club: 'Tu Club de Fortnite ya está activo en tu cuenta',
-          pases: 'Tu pase ya está en tu cuenta', wrcores: 'Tus Wild Cores ya están en tu cuenta',
+          pases: 'Tu pase ya está en tu cuenta', fntienda: 'Tu regalo de la tienda ya está en tu cuenta', wrcores: 'Tus Wild Cores ya están en tu cuenta',
           wrpaquetes: 'Tu paquete de Wild Rift ya está en tu cuenta', mrlattices: 'Tus Lattices ya están en tu cuenta',
           pgocoins: 'Tus Pokémonedas ya están en tu cuenta', pgopases: 'Tu pase de Pokémon GO ya está en tu cuenta',
           pgoentradas: 'Tu entrada de Pokémon GO ya está activa en tu cuenta',
@@ -64,7 +64,7 @@ const DONE = {
           dcmejoras: 'Las mejoras ya están aplicadas en tu servidor',
           mixed: 'Tu pedido ya fue entregado' },
     EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
-          pases: 'Your pass is in your account', wrcores: 'Your Wild Cores are in your account',
+          pases: 'Your pass is in your account', fntienda: 'Your shop gift is in your account', wrcores: 'Your Wild Cores are in your account',
           wrpaquetes: 'Your Wild Rift bundle is in your account', mrlattices: 'Your Lattices are in your account',
           pgocoins: 'Your PokéCoins are in your account', pgopases: 'Your Pokémon GO pass is in your account',
           pgoentradas: 'Your Pokémon GO ticket is active on your account',
@@ -154,7 +154,7 @@ const T = {
               : `✅ ¡Pago confirmado! Ya estamos cargando ${what}${uid ? ` a tu ${group === 'hoktokens' ? 'ID de jugador' : 'UID'} «${uid}»` : ` a tu ${group === 'hoktokens' ? 'ID de jugador' : 'UID'}`}.\n\n` +
                 'No necesitamos tu contraseña ni ningún acceso: no tienes que hacer nada más. Te avisamos aquí apenas estén en tu cuenta.')
             : kind === 'gift'
-            ? `Tu pase se entrega como regalo dentro de Fortnite 🎁\n\n` +
+            ? `${group === 'pases' ? 'Tu pase se entrega' : group === 'fntienda' ? 'Lo que elegiste de la tienda se entrega' : 'Tu pedido se entrega'} como regalo dentro de Fortnite 🎁\n\n` +
               '👉 Si aún no lo hiciste, agrega como amigo a uno de nuestros bots desde Fortnite o la app de Epic Games ' +
               '(del KIDSTORE0001 al KIDSTORE0020; están en la pestaña «Agregar Bots» de Fortnite en nuestra web).\n\n' +
               `Epic Games exige 48 h de amistad antes de poder enviar regalos. Si nos agregaste hace más de 48 h, te lo enviamos hoy mismo${epicId ? ` a tu Epic ID «${epicId}»` : ''}. ` +
@@ -196,7 +196,7 @@ const T = {
               : `✅ Payment confirmed! We're loading ${what}${uid ? ` to your ${group === 'hoktokens' ? 'Player ID' : 'UID'} "${uid}"` : ` to your ${group === 'hoktokens' ? 'Player ID' : 'UID'}`}.\n\n` +
                 "We don't need your password or any access: you don't have to do anything else. We'll let you know here as soon as they're in your account.")
             : kind === 'gift'
-            ? 'Your pass is delivered as an in-game gift in Fortnite 🎁\n\n' +
+            ? `${group === 'pases' ? 'Your pass is' : group === 'fntienda' ? 'What you picked from the shop is' : 'Your order is'} delivered as an in-game gift in Fortnite 🎁\n\n` +
               "👉 If you haven't yet, add one of our bots as a friend from Fortnite or the Epic Games app " +
               '(KIDSTORE0001 to KIDSTORE0020; they\'re in the "Add Bots" tab of Fortnite on our website).\n\n' +
               `Epic Games requires 48 h of friendship before gifts can be sent. If you added us more than 48 h ago, we'll send it today${epicId ? ` to your Epic ID "${epicId}"` : ''}. ` +
@@ -268,7 +268,7 @@ export function perItemLines(items = [], lang = 'ES') {
  */
 export async function addAutoMessage(orderId, key, db = pool, { shot = false } = {}) {
     const r = await db.query(
-        `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, o.form_data->>'gameName' AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
+        `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, COALESCE(o.form_data->>'gameName', o.form_data->>'epicUser') AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
                 COALESCE(json_agg(json_build_object('name', oi.name, 'details', oi.details) ORDER BY oi.id)
                          FILTER (WHERE oi.details IS NOT NULL), '[]') AS details
