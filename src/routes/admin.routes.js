@@ -7,6 +7,7 @@ import {
   adminUpdateStatusController,
   getRegisteredUsersController,
   getOrderProofController,
+  adminOrderEventsController,
 } from '../controllers/admin.controller.js';
 import {
   adminMessagesController, adminSendController, adminImageController, adminAccessController,
@@ -16,6 +17,8 @@ import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
 const router = Router();
 
 router.get('/admin/orders',          requireAdmin, getAllOrdersController);
+// Novedades al instante para el panel (long polling): cualquier cambio en cualquier pedido.
+router.get('/admin/orders/events',   requireAdmin, adminOrderEventsController);
 router.patch('/admin/orders/status', requireAdmin, adminUpdateStatusController);
 router.get('/admin/users',           requireAdmin, getRegisteredUsersController);
 router.get('/admin/orders/:id/proof', requireAdmin, getOrderProofController);

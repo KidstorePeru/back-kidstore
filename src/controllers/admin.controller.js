@@ -7,7 +7,7 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof, deliveryKind } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
-import { notifyOrder } from '../lib/chatBus.js';
+import { notifyOrder, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { pushToOrder, customerTexts } from '../lib/push.js';
 
@@ -36,7 +36,7 @@ export const getAllOrdersController = async (req, res) => {
             WHERE m.order_id = o.id AND m.sender = 'customer' AND m.id > o.admin_seen_msg)::int AS chat_unread,
           (SELECT MAX(m.created_at) FROM order_messages m WHERE m.order_id = o.id) AS chat_last_at,
           (SELECT rv.status FROM order_reviews rv WHERE rv.order_id = o.id) AS review_status,
-          o.received_at, o.delivered_at, o.chat_state,
+          o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at,
           COALESCE(
             json_agg(
               json_build_object(
@@ -76,6 +76,8 @@ export const getAllOrdersController = async (req, res) => {
       receivedAt:    row.received_at || null,
       chatState:     row.chat_state || null,
       deliveredAt:   row.delivered_at || null,
+      refundAmount:  row.refund_amount != null ? parseFloat(row.refund_amount) : null,
+      refundedAt:    row.refunded_at || null,
       items:         row.items,
     }));
 
@@ -116,93 +118,155 @@ export const getRegisteredUsersController = async (req, res) => {
 
 /* ══════════════════════════════════════════
    ACTUALIZAR ESTADO
-   El cliente lo ve en su historial y recibe un correo con el nuevo estado
+   El cliente lo ve en su pedido (y en su chat al instante) y recibe un correo con el nuevo estado.
+   Al marcar Entregado se pueden adjuntar capturas de la entrega; al Reembolsar, las capturas del
+   reembolso son obligatorias (el cliente las ve en el chat).
 ══════════════════════════════════════════ */
+export const MAX_STATUS_IMAGES = 6;
+// payment_review = pago por verificar (pedido con comprobante); rejected = pago no válido;
+// refunded = le devolvimos el dinero.
+const VALID_STATUSES = ['pending', 'payment_review', 'processing', 'delivered', 'cancelled', 'rejected', 'refunded'];
+const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
+
+/** Imágenes que acompañan el cambio de estado: { error } o { list } ya validadas. */
+function readStatusImages(body) {
+    const raw = Array.isArray(body?.images) ? body.images : body?.image ? [body.image] : [];
+    if (raw.length > MAX_STATUS_IMAGES) return { error: `Puedes adjuntar hasta ${MAX_STATUS_IMAGES} imágenes.` };
+    const list = [];
+    for (let i = 0; i < raw.length; i++) {
+        const parsed = parseProof(raw[i]);
+        if (parsed.error) {
+            const which = raw.length > 1 ? ` (imagen ${i + 1})` : '';
+            return { error: /grande/.test(parsed.error)
+                ? `La imagen es demasiado grande${which}: máximo 3 MB.`
+                : `Solo se pueden adjuntar imágenes JPG, PNG o WEBP${which}.` };
+        }
+        list.push(parsed);
+    }
+    return { list };
+}
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
 export const adminUpdateStatusController = async (req, res) => {
   const { id, status } = req.body || {};
-  // payment_review = pago por verificar (pedido con comprobante); rejected = pago no válido.
-  const validStatuses = ['pending', 'payment_review', 'processing', 'delivered', 'cancelled', 'rejected'];
-  // Motivo (se muestra al cliente) — obligatorio al rechazar.
+  // Motivo (se muestra al cliente) — obligatorio al rechazar; opcional al cancelar o reembolsar.
   const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
 
   // Siempre por la PK interna: el número de pedido (order_id) puede repetirse entre clientes.
   if (!id || !status) {
     return res.status(400).json({ success: false, error: 'id y status son requeridos.' });
   }
-  if (!validStatuses.includes(status)) {
-    return res.status(400).json({ success: false, error: `Estado inválido. Valores: ${validStatuses.join(', ')}` });
+  if (!VALID_STATUSES.includes(status)) {
+    return res.status(400).json({ success: false, error: `Estado inválido. Valores: ${VALID_STATUSES.join(', ')}` });
   }
   if (status === 'rejected' && !note) {
     return res.status(400).json({ success: false, error: 'Escribe el motivo del rechazo (el cliente lo verá).' });
   }
+  const images = readStatusImages(req.body);
+  if (images.error) return res.status(400).json({ success: false, error: images.error });
 
   try {
-    const prev = await pool.query('SELECT status, proof_key FROM orders WHERE id = $1', [id]);
+    const prev = await pool.query('SELECT status, proof_key, total, currency FROM orders WHERE id = $1', [id]);
     if (prev.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
     }
+    const before = prev.rows[0];
     // Estados que no corresponden al tipo de pedido: los de la web (con captura) se gestionan en el
     // chat y nunca vuelven a "Esperando pago"; los de WhatsApp no tienen captura que verificar.
-    if (prev.rows[0].proof_key && status === 'pending') {
+    if (before.proof_key && status === 'pending') {
       return res.status(400).json({ success: false, error: 'Este pedido tiene captura de pago: usa «Pago por verificar», no «Esperando pago».' });
     }
-    if (!prev.rows[0].proof_key && (status === 'payment_review' || status === 'rejected')) {
+    if (!before.proof_key && (status === 'payment_review' || status === 'rejected')) {
       return res.status(400).json({ success: false, error: 'Este pedido no tiene captura de pago que verificar.' });
     }
 
-    // Captura de la entrega (opcional, solo al marcar entregado un pedido con chat): se guarda
-    // antes de cambiar el estado para no dejar el pedido "entregado" sin su captura si falla.
-    let shotKey = null;
-    let shotType = null;
-    if (req.body?.image && status === 'delivered' && prev.rows[0].proof_key && prev.rows[0].status !== 'delivered') {
-      const parsed = parseProof(req.body.image);
-      if (parsed.error) {
-        const error = /grande/.test(parsed.error) ? 'La captura es demasiado grande (máximo 3 MB).' : 'La captura debe ser una imagen JPG, PNG o WEBP.';
-        return res.status(400).json({ success: false, error });
+    // Reembolso: con chat (ahí va la captura), al menos una captura y un monto válido.
+    let refundAmount = null;
+    if (status === 'refunded') {
+      if (!before.proof_key) {
+        return res.status(400).json({ success: false, error: 'Este pedido no tiene chat: avisa del reembolso al cliente por WhatsApp.' });
       }
-      shotKey = chatImageKey(parsed.ext);
-      shotType = parsed.type;
-      try {
-        await putObject(shotKey, parsed.buffer, parsed.type);
-      } catch (err) {
-        console.error('❌ Captura de entrega no guardada:', err.message);
-        return res.status(503).json({ success: false, error: 'No se pudo subir la captura. Inténtalo de nuevo.' });
+      if (before.status === 'refunded') {
+        return res.status(409).json({ success: false, error: 'Este pedido ya figura como reembolsado.' });
+      }
+      if (images.list.length === 0) {
+        return res.status(400).json({ success: false, error: 'Sube la captura del reembolso (el cliente la verá en el chat).' });
+      }
+      const total = Number(before.total);
+      const amount = req.body?.amount == null || req.body.amount === '' ? total : Number(req.body.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return res.status(400).json({ success: false, error: 'Escribe cuánto le devolviste.' });
+      }
+      if (amount > total + 0.005) {
+        return res.status(400).json({ success: false, error: `El reembolso no puede ser mayor que el total del pedido (${Number(total).toFixed(2)}).` });
+      }
+      refundAmount = round2(amount);
+    }
+
+    // Capturas: solo al entregar (la primera vez) o al reembolsar, y solo en pedidos con chat.
+    const withImages = images.list.length > 0 && before.proof_key
+      && ((status === 'delivered' && before.status !== 'delivered') || status === 'refunded');
+    // Se guardan ANTES de cambiar el estado: si falla la subida, el pedido no queda a medias.
+    let stored = [];
+    if (withImages) {
+      const uploads = await Promise.allSettled(images.list.map(async (img) => {
+        const key = chatImageKey(img.ext);
+        await putObject(key, img.buffer, img.type);
+        return { key, type: img.type };
+      }));
+      stored = uploads.filter((u) => u.status === 'fulfilled').map((u) => u.value);
+      const failed = uploads.find((u) => u.status === 'rejected');
+      if (failed) {
+        console.error('❌ Capturas del cambio de estado no guardadas:', failed.reason?.message || failed.reason);
+        stored.forEach((s) => deleteObject(s.key).catch(() => {}));
+        return res.status(503).json({ success: false, error: 'No se pudieron subir las imágenes. Inténtalo de nuevo.' });
       }
     }
+
     const result = await pool.query(
       `UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
               -- (aquí "status" es el estado anterior) hora de la entrega, para cerrar el chat a las 48 h
-              delivered_at = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NOW() ELSE delivered_at END,
-              chat_state   = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END
+              delivered_at  = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NOW() ELSE delivered_at END,
+              refunded_at   = CASE WHEN $1::varchar = 'refunded' AND status <> 'refunded' THEN NOW() ELSE refunded_at END,
+              refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
+              chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END
         WHERE id = $2
-    RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at`,
-      [status, id, status === 'rejected' || (status === 'cancelled' && note) ? note : null],
+    RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at,
+              total, currency, refund_amount`,
+      [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount],
     );
     const order = result.rows[0];
+    const changed = before.status !== status;
+    const shots = stored.length;
 
     // Chat del pedido: aviso del cambio de estado y, al terminar, se borra el acceso a la cuenta.
-    if (order.proof_key && prev.rows[0].status !== status) {
+    if (order.proof_key && changed) {
       try {
-        await addMessage(order.id, { sender: 'system', kind: 'status', body: status, meta: (status === 'rejected' || status === 'cancelled') && note ? { note } : null });
+        const meta = status === 'refunded'
+          ? { ...(note ? { note } : {}), amount: refundAmount, currency: order.currency }
+          : STATUSES_WITH_NOTE.includes(status) && note ? { note } : null;
+        await addMessage(order.id, { sender: 'system', kind: 'status', body: status, meta });
         if (FINAL_STATUSES.includes(status)) {
           const purged = await purgeAccess(order.id);
           if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
         }
-        // Captura de la entrega: va entre el aviso "Pedido entregado" y el mensaje automático.
-        if (shotKey) {
-          await addMessage(order.id, { sender: 'admin', kind: 'image', imageKey: shotKey, imageType: shotType, meta: { delivery: true } });
+        // Capturas: van entre el aviso del estado y el mensaje automático.
+        for (const s of stored) {
+          await addMessage(order.id, { sender: 'admin', kind: 'image', imageKey: s.key, imageType: s.type,
+            meta: status === 'refunded' ? { refund: true } : { delivery: true } });
         }
         // Mensaje automático de KidStore con el siguiente paso (ver lib/chatAuto.js).
-        const auto = { processing: 'confirmed', delivered: 'delivered', rejected: 'rejected' }[status];
-        if (auto) await addAutoMessage(order.id, auto, undefined, { shot: !!shotKey });
+        const auto = { processing: 'confirmed', delivered: 'delivered', rejected: 'rejected', refunded: 'refunded' }[status];
+        if (auto) await addAutoMessage(order.id, auto, undefined, { shot: shots, amount: refundAmount, currency: order.currency });
       } catch (err) {
         console.error('❌ Chat: aviso de estado no guardado:', err.message);
       }
-    } else if (shotKey) {
-      deleteObject(shotKey).catch(() => {}); // no se usó
+    } else if (shots) {
+      stored.forEach((s) => deleteObject(s.key).catch(() => {})); // no se usaron
     }
-    // Despierta al chat abierto (cliente y panel) para que vea el cambio al instante,
-    // sin esperar a que venza su consulta (hasta 25 s).
+    // Despierta al chat abierto (cliente y panel) y a los paneles abiertos para que vean el
+    // cambio al instante, sin esperar a su siguiente consulta.
     notifyOrder(order.id);
 
     res.status(200).json({
@@ -211,16 +275,18 @@ export const adminUpdateStatusController = async (req, res) => {
       order: { id: order.id, order_id: order.order_id, status: order.status, user_email: order.user_email, updated_at: order.updated_at },
     });
 
-    // Aviso al cliente por correo (en proceso / entregado / cancelado), sin bloquear la respuesta
-    // y solo si el estado cambió de verdad.
-    if (prev.rows[0].status !== status) {
-      notifyStatusChange(order, { shot: !!shotKey }).catch((err) =>
+    // Aviso al cliente por correo y push, sin bloquear la respuesta y solo si el estado cambió de verdad.
+    if (changed) {
+      notifyStatusChange(order, { shots }).catch((err) =>
         console.error(`❌ Aviso de estado del pedido #${order.order_id} no enviado:`, err?.message || err),
       );
       // Y aviso push al celular/PC del cliente, si lo activó en la página de su pedido.
       const push = order.access_token && customerTexts.status({
-        status, orderId: order.order_id, token: order.access_token, note: order.status_note, lang: order.lang === 'EN' ? 'EN' : 'ES' });
+        status, orderId: order.order_id, token: order.access_token, note: order.status_note, lang: order.lang === 'EN' ? 'EN' : 'ES',
+        amount: refundAmount != null ? moneyText(refundAmount, order.currency) : '' });
       if (push) pushToOrder(order.id, push);
+      pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
+        ['order_status', JSON.stringify({ orderId: order.order_id, from: before.status, to: status, ...(refundAmount != null ? { amount: refundAmount } : {}) })]).catch(() => {});
     }
   } catch (err) {
     console.error('❌ Error actualizando estado:', err.message);
@@ -228,7 +294,10 @@ export const adminUpdateStatusController = async (req, res) => {
   }
 };
 
-async function notifyStatusChange(order, { shot = false } = {}) {
+/** "S/ 45.00" o "$12.50". */
+export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 'S/'} ${Number(n).toFixed(2)}`;
+
+async function notifyStatusChange(order, { shots = 0 } = {}) {
   const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
   const mail = orderStatusEmail({
     orderId: order.order_id,
@@ -239,13 +308,35 @@ async function notifyStatusChange(order, { shot = false } = {}) {
     note: order.status_note || '',
     trackUrl: order.access_token ? trackUrl(order.access_token) : null,
     proof: !!order.proof_key,
-    shot,
+    shot: shots,
     kind: deliveryKind(items.rows.map((i) => i.product_id)),
+    amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
   });
   if (!mail) return; // "pending": no se avisa
   await sendEmail(order.user_email, mail.subject, mail.html);
   console.log(`📧 Aviso de estado "${order.status}" del pedido #${order.order_id} enviado al cliente`);
 }
+
+/* ══════════════════════════════════════════
+   NOVEDADES PARA EL PANEL ("long polling")
+   GET /admin/orders/events?since=<marca>&wait=1 — responde en cuanto cambia cualquier pedido
+   (nuevo pedido, estado, mensaje, reseña…) o a los 25 s. El panel entonces recarga la lista: así
+   todos los administradores ven lo mismo al instante, sin tener que actualizar la página.
+══════════════════════════════════════════ */
+export const adminOrderEventsController = async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const since = Number(req.query.since);
+  const reply = () => res.json({ success: true, changed: !Number.isFinite(since) || lastOrderChange() > since, at: lastOrderChange() });
+  if (req.query.wait !== '1' || !Number.isFinite(since) || lastOrderChange() > since) return reply();
+  const sub = subscribeAnyOrder();
+  try {
+    if (lastOrderChange() <= since) await sub.wait(25_000, res);
+    if (res.writableEnded || res.destroyed) return;
+    reply();
+  } finally {
+    sub.cancel();
+  }
+};
 
 /* ══════════════════════════════════════════
    COMPROBANTE DE PAGO (imagen) — solo el panel

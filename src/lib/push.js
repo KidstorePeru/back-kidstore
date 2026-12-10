@@ -191,13 +191,15 @@ export const adminTexts = {
 
 /** Avisos para el cliente (en el idioma de su pedido). */
 export const customerTexts = {
-    status: ({ status, orderId, token, note, lang }) => {
+    status: ({ status, orderId, token, note, lang, amount = '' }) => {
         const EN = lang === 'EN';
         const t = {
             processing: EN ? ['✅ Payment confirmed!', 'Tap to see the next step of your order.'] : ['✅ ¡Pago confirmado!', 'Toca para ver el siguiente paso de tu pedido.'],
             delivered: EN ? ['🎉 Order delivered!', 'Check your account and confirm you got it.'] : ['🎉 ¡Pedido entregado!', 'Revisa tu cuenta y confírmanos que lo recibiste.'],
             rejected: EN ? ['⚠️ Please check your payment', note || 'There is a problem with your payment proof.'] : ['⚠️ Revisa tu pago', note || 'Hay un problema con tu comprobante.'],
             cancelled: EN ? ['Order cancelled', 'Tap to see the details.'] : ['Pedido cancelado', 'Toca para ver el detalle.'],
+            refunded: EN ? ['💸 Refund sent', `We refunded you ${amount || 'your money'}. Tap to see the screenshot.`]
+                : ['💸 Reembolso enviado', `Te devolvimos ${amount || 'tu dinero'}. Toca para ver la captura.`],
         }[status];
         if (!t) return null;
         return { title: `${t[0]} · #${orderId}`, body: clip(t[1], 160), url: trackPath(token), tag: `order-${orderId}` };

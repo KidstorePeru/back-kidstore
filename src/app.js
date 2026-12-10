@@ -2,8 +2,9 @@
 import express from 'express';
 import cors    from 'cors';
 import dotenv  from 'dotenv';
-import { initDB } from './db.js';
+import pool, { initDB } from './db.js';
 import { sweepExpiredAccess } from './lib/chat.js';
+import { startOrderEvents } from './lib/chatBus.js';
 
 import verificationRoutes from './routes/verification.routes.js';
 import ordersRoutes       from './routes/orders.routes.js';
@@ -43,7 +44,8 @@ app.use(cors({ origin: (origin, cb) => cb(null, allowedOrigin(origin)) }));
 app.use('/orders', express.json({ limit: '4.5mb' }));
 // /admin/*: la clave se comprueba ANTES de leer cuerpos grandes (nadie sin clave hace trabajar al servidor).
 app.use('/admin', requireAdmin);
-app.use('/admin/orders', express.json({ limit: '4.5mb' })); // imágenes del chat desde el panel
+// Imágenes del chat y capturas de la entrega o del reembolso (hasta 6 a la vez) desde el panel.
+app.use('/admin/orders', express.json({ limit: '25mb' }));
 app.use(express.json({ limit: '200kb' }));
 
 app.get('/health', (req, res) => res.status(200).json({ status: 'up' }));
@@ -75,6 +77,8 @@ initDB()
         app.listen(PORT, () => {
             console.log(`🚀 Servidor corriendo en el puerto ${PORT}`);
         });
+        // Avisos al instante entre instancias del servidor (chat y panel).
+        startOrderEvents(pool);
         // Accesos a cuentas guardados en el chat: se borran solos a las 24 h.
         const sweep = () => sweepExpiredAccess()
             .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) de chat borrados por antigüedad`); })

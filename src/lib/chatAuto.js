@@ -6,6 +6,7 @@
 //   access    — el cliente envió el acceso
 //   delivered — pedido entregado (el acceso ya se borró)
 //   rejected  — pago no confirmado: cómo corregirlo
+//   refunded  — le devolvimos el dinero (con la captura del reembolso arriba)
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
@@ -166,15 +167,19 @@ const T = {
             `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`,
         delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
             ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Te enviamos ${what} como regalo. Acéptalo cuando te aparezca la notificación en Fortnite.` +
-              (shot ? ' Arriba te dejamos la captura del envío 📸' : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+              (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} del envío 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
             : kind === 'uid'
             ? `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.` +
-              (shot ? ' Arriba te dejamos la captura de la entrega 📸' : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+              (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} de la entrega 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
             : `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.` +
-              (shot ? ' Arriba te dejamos la captura de la entrega 📸' : '') + '\n\n' +
+              (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} de la entrega 📸` : '') + '\n\n' +
               'Por seguridad borramos el acceso que nos enviaste; si quieres, puedes cambiar tu contraseña. ¡Gracias por comprar en KidStore! 💜',
         rejected: () =>
             'Si crees que es un error, envíanos aquí otra captura del pago donde se vean el monto, la fecha y el n.º de operación, y lo revisamos. 🙏',
+        refunded: ({ name, amount, shot }) =>
+            `💸 ${name ? `${name}, te` : 'Te'} devolvimos ${amount || 'tu dinero'}.` +
+            (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} del reembolso 📸` : '') + '\n\n' +
+            'Según tu banco o app, puede tardar unos minutos en verse en tu cuenta. Si tienes alguna duda, escríbenos aquí mismo.',
     },
     EN: {
         received: ({ name, orderId, off }) =>
@@ -208,15 +213,19 @@ const T = {
             `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`,
         delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
             ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${what} as a gift. Accept it when the notification shows up in Fortnite.` +
-              (shot ? ' We left you a screenshot above 📸' : '') + '\n\nThanks for shopping at KidStore! 💜'
+              (shot ? ` We left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
             : kind === 'uid'
             ? `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.` +
-              (shot ? ' We left you the delivery screenshot above 📸' : '') + '\n\nThanks for shopping at KidStore! 💜'
+              (shot ? ` We left you the delivery ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
             : `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.` +
-              (shot ? ' We left you the delivery screenshot above 📸' : '') + '\n\n' +
+              (shot ? ` We left you the delivery ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\n' +
               "For your security we deleted the access you sent us; you can change your password if you like. Thanks for shopping at KidStore! 💜",
         rejected: () =>
             "If you think this is a mistake, send us another screenshot of the payment here showing the amount, date and transaction number, and we'll check it. 🙏",
+        refunded: ({ name, amount, shot }) =>
+            `💸 ${name ? `${name}, we` : 'We'} refunded you ${amount || 'your money'}.` +
+            (shot ? ` We left you the refund ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\n' +
+            'Depending on your bank or app, it may take a few minutes to show up in your account. If you have any questions, message us right here.',
     },
 };
 
@@ -226,7 +235,7 @@ const T = {
  *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean }} o
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '' } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -235,7 +244,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     return tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), off, shot });
+        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount });
 }
 
 const DETAIL_LABELS = {
@@ -264,7 +273,7 @@ export function perItemLines(items = [], lang = 'ES') {
  * @param {number} orderId id interno del pedido
  * @param {keyof typeof T.ES} key
  */
-export async function addAutoMessage(orderId, key, db = pool, { shot = false } = {}) {
+export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN' } = {}) {
     const r = await db.query(
         `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, COALESCE(o.form_data->>'gameName', o.form_data->>'epicUser') AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
@@ -295,6 +304,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false } =
         link: many ? '' : o.link,
         off: key === 'received' ? offHoursInfo(lang) : null,
         shot,
+        amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${Number(amount).toFixed(2)}` : '',
     });
     if (!text) return null;
     if (many && key === 'confirmed') {

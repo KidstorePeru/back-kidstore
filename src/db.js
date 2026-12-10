@@ -135,6 +135,9 @@ export const initDB = async () => {
             --   chat_state   = NULL (automático) | 'open' (problema / reabierto) | 'closed' (cerrado por el admin)
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivered_at      TIMESTAMPTZ;
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_state        VARCHAR(10);
+            -- Reembolso (dic 2026): cuánto se devolvió y cuándo (la captura va en el chat).
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_amount     NUMERIC(10,2);
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS refunded_at       TIMESTAMPTZ;
 
             -- Reseñas (dic 2026): una por pedido entregado. Solo se publican si el cliente lo
             -- aceptó (consent) y el administrador la aprobó (status = 'approved').

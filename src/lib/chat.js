@@ -10,7 +10,8 @@ import { ACCESS_TTL_HOURS } from './accessVault.js';
 
 export const MAX_TEXT = 1000;
 export const MAX_MESSAGES_PER_ORDER = 400;
-export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled'];
+// refunded = le devolvimos el dinero (con la captura del reembolso en el chat).
+export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled', 'refunded'];
 
 // Tras la entrega el chat se cierra solo: cuando el cliente confirma que lo recibió o, si no
 // responde, a las 48 h. Si avisa de un problema (o lo reabres desde el panel) sigue abierto
@@ -23,6 +24,13 @@ export const CHAT_GRACE_HOURS = 48;
  */
 export function chatClosure(order, now = Date.now()) {
     if (order.status === 'cancelled') return 'cancelled';
+    // Reembolsado: el chat sigue abierto 48 h por si el cliente tiene dudas (o hasta que lo cierres).
+    if (order.status === 'refunded') {
+        if (order.chat_state === 'open') return null;
+        if (order.chat_state === 'closed') return 'admin';
+        const since = new Date(order.refunded_at || order.updated_at).getTime();
+        return now - since >= CHAT_GRACE_HOURS * 3600_000 ? 'timeout' : null;
+    }
     if (order.status !== 'delivered') return null;
     if (order.chat_state === 'open') return null;
     if (order.chat_state === 'closed') return 'admin';
@@ -80,6 +88,9 @@ export async function listMessages(orderId, after = 0) {
         proof: m.meta?.proof === true || undefined,
         auto: m.meta?.auto || undefined, // mensaje automático (ver chatAuto.js)
         delivery: m.meta?.delivery === true || undefined, // captura de la entrega (al marcar entregado)
+        refund: m.meta?.refund === true || undefined,     // captura del reembolso
+        amount: m.kind === 'status' && m.meta?.amount != null ? Number(m.meta.amount) : undefined, // monto reembolsado
+        currency: m.kind === 'status' && m.meta?.currency ? m.meta.currency : undefined,
         rating: m.meta?.rating || undefined, // aviso "dejó una reseña"
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,

@@ -506,9 +506,18 @@ const STATUS_T = {
             lead: (id) => `Revisamos el comprobante de tu pedido <strong style="color:#171b2a;">#${id}</strong> y no pudimos confirmar el pago. Si crees que es un error, envíanos otra captura desde el chat de tu pedido y lo revisamos.`,
             noteLabel: 'Motivo',
         },
+        refunded: {
+            subject: (id) => `Reembolso del pedido #${id} — KidStore`,
+            pre: (id) => `Te devolvimos el dinero del pedido #${id}.`,
+            eyebrow: 'Reembolso enviado',
+            h1: 'Te hicimos el reembolso',
+            lead: (id, amount) => `Te devolvimos ${amount ? `<strong style="color:#171b2a;">${esc(amount)}</strong>` : 'el dinero'} de tu pedido <strong style="color:#171b2a;">#${id}</strong>. En el chat de tu pedido te dejamos la captura del reembolso. Según tu banco o app, puede tardar unos minutos en verse en tu cuenta.`,
+            noteLabel: 'Motivo',
+        },
         trackCta: 'Ver mi pedido',
         trackCtaChat: 'Abrir mi pedido y chat',
         shot: '📸 En el chat de tu pedido te dejamos la captura de la entrega.',
+        shots: '📸 En el chat de tu pedido te dejamos las capturas de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
@@ -568,16 +577,25 @@ const STATUS_T = {
             lead: (id) => `We reviewed the payment proof for your order <strong style="color:#171b2a;">#${id}</strong> and couldn't confirm the payment. If you think this is a mistake, send us another screenshot from your order chat and we'll look into it.`,
             noteLabel: 'Reason',
         },
+        refunded: {
+            subject: (id) => `Refund for order #${id} — KidStore`,
+            pre: (id) => `We refunded your order #${id}.`,
+            eyebrow: 'Refund sent',
+            h1: 'We refunded you',
+            lead: (id, amount) => `We refunded ${amount ? `<strong style="color:#171b2a;">${esc(amount)}</strong>` : 'your money'} for your order <strong style="color:#171b2a;">#${id}</strong>. We left the refund screenshot in your order chat. Depending on your bank or app, it may take a few minutes to show up in your account.`,
+            noteLabel: 'Reason',
+        },
         trackCta: 'View my order',
         trackCtaChat: 'Open my order and chat',
         shot: '📸 We left the delivery screenshot in your order chat.',
+        shots: '📸 We left the delivery screenshots in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access' }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '' }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? T.processing_uid : T.processing_proof)) || T[status];
@@ -593,13 +611,13 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${EYEBROW(S.eyebrow)}
         ${H1(S.h1)}
         ${LEAD(T.greeting(name))}
-        ${LEAD(S.lead(orderId))}
-        ${status === 'delivered' && shot ? LEAD(T.shot) : ''}
+        ${LEAD(S.lead(orderId, amount))}
+        ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}
       </td></tr>
-      ${(status === 'rejected' || status === 'cancelled') && note ? `
+      ${(status === 'rejected' || status === 'cancelled' || status === 'refunded') && note ? `
       <tr><td style="padding:14px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fef2f2; border-left:3px solid #dc2626; border-radius:0 8px 8px 0;">
           <tr><td style="padding:12px 18px;">

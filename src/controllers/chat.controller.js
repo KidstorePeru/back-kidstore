@@ -21,7 +21,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
                     form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at,
-                    received_at, delivered_at, chat_state`;
+                    received_at, delivered_at, chat_state, refunded_at, refund_amount, currency`;
 
 export async function orderByToken(token) {
     if (!TOKEN_RE.test(String(token || ''))) return null;
@@ -43,9 +43,11 @@ const afterParam = (v) => {
     return Number.isSafeInteger(n) && n > 0 ? n : 0;
 };
 
+// Motivo visible para el cliente (rechazo, cancelación o reembolso) y, si se reembolsó, cuánto.
 const orderState = (o) => ({
     status: o.status,
-    statusNote: o.status === 'rejected' ? o.status_note || null : null,
+    statusNote: ['rejected', 'cancelled', 'refunded'].includes(o.status) ? o.status_note || null : null,
+    refund: o.status === 'refunded' && o.refund_amount != null ? { amount: Number(o.refund_amount), currency: o.currency, at: o.refunded_at } : null,
     updatedAt: o.updated_at,
 });
 
@@ -58,7 +60,8 @@ async function deliveryState(order) {
     if (order.status !== 'delivered') return { received: false, review: null, deliveryShot: null };
     const [rev, shot] = await Promise.all([
         pool.query('SELECT rating, comment, consent, status, (image_key IS NOT NULL) AS has_image FROM order_reviews WHERE order_id = $1', [order.id]),
-        pool.query(`SELECT id FROM order_messages WHERE order_id = $1 AND kind = 'image' AND meta->>'delivery' = 'true' ORDER BY id DESC LIMIT 1`, [order.id]),
+        // Con varias capturas, la principal (la que puede ir en la reseña) es la primera.
+        pool.query(`SELECT id FROM order_messages WHERE order_id = $1 AND kind = 'image' AND meta->>'delivery' = 'true' ORDER BY id ASC LIMIT 1`, [order.id]),
     ]);
     const r = rev.rows[0];
     return {

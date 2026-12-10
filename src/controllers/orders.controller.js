@@ -6,6 +6,7 @@ import { trackLinksEmail } from '../emails/templates.js';
 import { putObject, deleteObject } from '../lib/storage.js';
 import { addMessage } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
+import { notifyOrder } from '../lib/chatBus.js';
 import { pushToAdmins, adminTexts } from '../lib/push.js';
 import crypto from 'crypto';
 import {
@@ -217,6 +218,8 @@ export const saveOrderController = async (req, res) => {
 
         await client.query('COMMIT');
         res.status(201).json({ success: true, id: dbOrderId, status, token: accessToken, message: 'Orden guardada correctamente.' });
+        // Los paneles abiertos lo ven al instante (sin esperar a su siguiente consulta).
+        notifyOrder(dbOrderId);
 
         // Notificar (cliente + admin) fuera de la transacción y sin bloquear la
         // respuesta. Si Resend falla se registra pero el pedido ya está guardado.
@@ -310,7 +313,7 @@ export const trackOrderController = async (req, res) => {
     try {
         const result = await pool.query(
             `SELECT o.order_id, o.total, o.currency, o.payment_method, o.status, o.status_note,
-                    o.created_at, o.updated_at, (o.proof_key IS NOT NULL) AS has_proof,
+                    o.created_at, o.updated_at, (o.proof_key IS NOT NULL) AS has_proof, o.refund_amount, o.refunded_at,
                     o.form_data->>'name' AS name, o.form_data->>'platform' AS platform,
                     COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'price', oi.price,
                              'quantity', oi.quantity, 'image', oi.image) ORDER BY oi.id)
@@ -331,7 +334,9 @@ export const trackOrderController = async (req, res) => {
                 currency:      row.currency,
                 paymentMethod: row.payment_method,
                 status:        row.status,
-                statusNote:    row.status === 'rejected' ? row.status_note || null : null,
+                statusNote:    ['rejected', 'cancelled', 'refunded'].includes(row.status) ? row.status_note || null : null,
+                refund:        row.status === 'refunded' && row.refund_amount != null
+                    ? { amount: parseFloat(row.refund_amount), currency: row.currency, at: row.refunded_at } : null,
                 hasProof:      row.has_proof,
                 name:          row.name || '',
                 platform:      row.platform || null,
@@ -350,8 +355,8 @@ export const trackOrderController = async (req, res) => {
    Se envían SOLO al correo del pedido; la respuesta es siempre la misma, exista o no, para
    no revelar qué correos compraron. */
 const LINK_STATUS = {
-    ES: { pending: 'Esperando pago', payment_review: 'Verificando el pago', processing: 'Pago confirmado', delivered: 'Entregado', rejected: 'Pago no confirmado', cancelled: 'Cancelado' },
-    EN: { pending: 'Awaiting payment', payment_review: 'Verifying payment', processing: 'Payment confirmed', delivered: 'Delivered', rejected: 'Payment not confirmed', cancelled: 'Cancelled' },
+    ES: { pending: 'Esperando pago', payment_review: 'Verificando el pago', processing: 'Pago confirmado', delivered: 'Entregado', rejected: 'Pago no confirmado', cancelled: 'Cancelado', refunded: 'Reembolsado' },
+    EN: { pending: 'Awaiting payment', payment_review: 'Verifying payment', processing: 'Payment confirmed', delivered: 'Delivered', rejected: 'Payment not confirmed', cancelled: 'Cancelled', refunded: 'Refunded' },
 };
 
 export const resendTrackLinksController = async (req, res) => {

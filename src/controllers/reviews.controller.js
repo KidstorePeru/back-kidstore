@@ -81,8 +81,8 @@ export const adminChatStateController = async (req, res) => {
     try {
         const order = await orderById(req.params.id);
         if (!order) return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
-        if (order.status !== 'delivered') {
-            return res.status(409).json({ success: false, error: 'Solo se puede abrir o cerrar el chat de un pedido entregado.' });
+        if (order.status !== 'delivered' && order.status !== 'refunded') {
+            return res.status(409).json({ success: false, error: 'Solo se puede abrir o cerrar el chat de un pedido entregado o reembolsado.' });
         }
         const wasClosed = !!chatClosure(order);
         await pool.query('UPDATE orders SET chat_state = $2 WHERE id = $1', [order.id, state]);
@@ -127,7 +127,7 @@ export const customerReviewController = async (req, res) => {
             const shot = await pool.query(
                 `SELECT image_key, image_type FROM order_messages
                   WHERE order_id = $1 AND kind = 'image' AND meta->>'delivery' = 'true'
-                  ORDER BY id DESC LIMIT 1`, [order.id]);
+                  ORDER BY id ASC LIMIT 1`, [order.id]); // la primera captura de la entrega (la principal)
             imageKey = shot.rows[0]?.image_key || null;
             imageType = shot.rows[0]?.image_type || null;
         }
