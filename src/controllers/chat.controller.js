@@ -5,7 +5,8 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
-import { deliveryKind, directMode, needsAccess, orderGroup } from '../lib/paymentProof.js';
+import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, needsAccess, orderGroup } from '../lib/paymentProof.js';
+import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
@@ -130,7 +131,11 @@ async function readChat(req, res, load, viewer) {
         // Cómo se entrega (access / xbox / gift / <juego> / multi / uid), sin acceso cómo (mode) y qué compró (grupo o mixed).
         const products = await orderProductIds(order.id);
         const kind = deliveryKind(products);
-        const base = { success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), group: orderGroup(products), ...(await deliveryState(order)) };
+        const base = {
+            success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), group: orderGroup(products),
+            club: await clubState(order.id, products), // Club de Fortnite Global: código o su cuenta (null si no lo lleva)
+            ...(await deliveryState(order)),
+        };
         if (viewer === 'customer') {
             return res.json({
                 ...base,
@@ -245,7 +250,9 @@ export const adminSendController = async (req, res) => {
     try {
         const order = await orderById(req.params.id);
         if (!order) return notFound(res);
-        const sent = await sendMessage(req, res, order, 'admin');
+        const sent = req.body?.clubCode !== undefined
+            ? await sendClubCode(req, res, order)
+            : await sendMessage(req, res, order, 'admin');
         if (sent) notifyCustomer(order, sent).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
     } catch (err) {
         console.error('❌ Chat (panel) envío:', err.message);
@@ -253,11 +260,38 @@ export const adminSendController = async (req, res) => {
     }
 };
 
+/**
+ * Club de Fortnite Global: el código para que lo active él mismo en kidstoreperu.net. El panel lo pega
+ * (solo el código, el enlace o el mensaje completo) y aquí se arma el mensaje con el formato de siempre.
+ * El aviso al celular no muestra el código (solo que ya está en el chat).
+ */
+async function sendClubCode(req, res, order) {
+    const code = parseClubCode(typeof req.body.clubCode === 'string' ? req.body.clubCode : '');
+    if (!code) {
+        res.status(400).json({ success: false, error: 'Ese código no es válido. Debe verse así: KS-XXXX-XXXX-XXXX.' });
+        return null;
+    }
+    if (!(await orderProductIds(order.id)).map(String).includes(CLUB_CODE_PRODUCT)) {
+        res.status(409).json({ success: false, error: 'Este pedido no lleva el Club de Fortnite Global.' });
+        return null;
+    }
+    if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
+        res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes.' });
+        return null;
+    }
+    const lang = order.lang === 'EN' ? 'EN' : 'ES';
+    const text = clubCodeText(code, lang);
+    const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { clubCode: code } });
+    notifyOrder(order.id);
+    res.status(201).json({ success: true, id, code });
+    return { id, text, image: false, pushText: lang === 'EN' ? '🎟️ Your Fortnite Crew code is ready. Tap to see it.' : '🎟️ Tu código del Club de Fortnite está listo. Toca para verlo.' };
+}
+
 // Aviso push a su celular/PC si lo activó (el navegador no lo muestra si tiene la página a la vista).
 // Si no tiene la página abierta y no le llegó ningún aviso: correo (como mucho uno cada 30 min).
 async function notifyCustomer(order, sent) {
     const lang = order.lang === 'EN' ? 'EN' : 'ES';
-    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.text, image: sent.image, lang }));
+    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.pushText || sent.text, image: sent.image, lang }));
     const away = !order.customer_seen_at || Date.now() - new Date(order.customer_seen_at).getTime() > 90_000;
     if (!away || pushed > 0) return;
     const claim = await pool.query(
@@ -278,6 +312,37 @@ async function notifyCustomer(order, sent) {
     await sendEmail(order.user_email, mail.subject, mail.html);
     console.log(`📧 Aviso de mensaje del pedido #${order.order_id} enviado al cliente`);
 }
+
+/* ── Club de Fortnite Global: ¿con un código o con su cuenta? ──────────────── */
+
+// Tras verificar el pago, el cliente elige cómo activarlo (puede cambiar de opinión mientras esté en curso).
+export const customerClubChoiceController = async (req, res) => {
+    try {
+        const choice = req.body?.choice;
+        if (!Object.hasOwn(CLUB_CHOICES, choice)) return res.status(400).json({ success: false, error: 'Opción no válida.' });
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        if (order.status !== 'processing') {
+            return res.status(409).json({ success: false, error: order.status === 'payment_review'
+                ? 'Primero verificamos tu pago: te avisamos aquí.' : 'Tu pedido ya no está en curso.' });
+        }
+        const products = await orderProductIds(order.id);
+        if (!clubCodeOption(products)) return res.status(409).json({ success: false, error: 'Tu pedido se activa con el acceso a tu cuenta.' });
+        const now = await clubState(order.id, products);
+        if (now?.choice === choice) return res.json({ success: true, choice }); // ya lo había elegido
+        if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
+            return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
+        }
+        await addMessage(order.id, { sender: 'customer', kind: 'status', body: CLUB_CHOICES[choice] });
+        await addAutoMessage(order.id, CLUB_CHOICES[choice]).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
+        notifyOrder(order.id);
+        res.json({ success: true, choice });
+        alertAdmins(adminTexts.clubChoice({ dbId: order.id, orderId: order.order_id, name: order.name, choice }));
+    } catch (err) {
+        console.error('❌ Club: elección no guardada:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
+    }
+};
 
 /* ── Acceso a la cuenta (botón seguro) ─────────────────────────────────────── */
 

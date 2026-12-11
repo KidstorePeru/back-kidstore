@@ -4,6 +4,8 @@
 //   image  — imagen (R2 / disco); el comprobante inicial también se muestra así
 //   status — cambio de estado (lo escribe el sistema): body = estado, meta.note = motivo
 //   access — acceso a la cuenta cifrado (ver accessVault.js); se borra al terminar el pedido
+// Club de Fortnite Global: status 'club_code' / 'club_access' = lo que eligió el cliente; el código
+// va como texto con meta.clubCode (ver club.js).
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { ACCESS_TTL_HOURS } from './accessVault.js';
@@ -92,6 +94,7 @@ export async function listMessages(orderId, after = 0) {
         amount: m.kind === 'status' && m.meta?.amount != null ? Number(m.meta.amount) : undefined, // monto reembolsado
         currency: m.kind === 'status' && m.meta?.currency ? m.meta.currency : undefined,
         rating: m.meta?.rating || undefined, // aviso "dejó una reseña"
+        clubCode: m.meta?.clubCode || undefined, // código del Club de Fortnite (ver lib/club.js)
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,
         at: m.created_at,

@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { saveOrderController, getMyOrdersController, trackOrderController, resendTrackLinksController } from '../controllers/orders.controller.js';
 import {
     customerMessagesController, customerSendController, customerAccessController, customerImageController,
+    customerClubChoiceController,
 } from '../controllers/chat.controller.js';
 import { requireUser } from '../lib/session.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
@@ -44,6 +45,8 @@ const chatWrite = rateLimit({ windowMs: 10 * 60 * 1000, max: 60, message: 'Está
 router.get('/orders/track/:token/messages', chatRead, customerMessagesController);
 router.post('/orders/track/:token/messages', chatWrite, customerSendController);
 router.get('/orders/track/:token/messages/:mid/image', chatRead, customerImageController);
+// Club de Fortnite Global: elige activarlo con un código o con su cuenta.
+router.post('/orders/track/:token/club', chatWrite, customerClubChoiceController);
 router.post(
     '/orders/track/:token/access',
     rateLimit({ windowMs: 10 * 60 * 1000, max: 10, message: 'Demasiados intentos. Espera unos minutos.' }),

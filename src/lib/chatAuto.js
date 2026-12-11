@@ -4,13 +4,15 @@
 //   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h;
 //               entregas sin acceso —UID, grupo de Roblox, código o servidor de Discord—: no pide nada)
 //   access    — el cliente envió el acceso
+//   club_code / club_access — Club de Fortnite Global: eligió activarlo con un código o con su cuenta
 //   delivered — pedido entregado (el acceso ya se borró)
 //   rejected  — pago no confirmado: cómo corregirlo
 //   refunded  — le devolvimos el dinero (con la captura del reembolso arriba)
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
-import { GAMES, accessGames, deliveryKind, directMode, needsAccess, orderGroup } from './paymentProof.js';
+import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, needsAccess, orderGroup } from './paymentProof.js';
+import { clubState } from './club.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
 
@@ -140,7 +142,12 @@ const T = {
             `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
             'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.' +
             (off ? `\n\n🌙 Ahora estamos fuera de horario. Tu pedido ya está en la lista y lo revisamos ${off.when}, apenas abramos.\nHorario: ${off.hours}\n\n${off.joke}` : ''),
-        confirmed: ({ kind, mode, group, what, epicId, uid, link, games }) => kind === 'uid'
+        confirmed: ({ kind, mode, group, what, epicId, uid, link, games, club }) => club
+            ? '✅ ¡Pago confirmado! Ahora elige cómo quieres activar tu Club de Fortnite:\n\n' +
+              '🎟️ Activarlo tú mismo: te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
+              '🔐 Que lo activemos nosotros: nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
+              '👉 Toca la opción que prefieras, arriba de este chat.'
+            : kind === 'uid'
             ? (mode === 'group'
               ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
@@ -161,11 +168,22 @@ const T = {
             : `Para cargar ${what} necesitamos entrar a ${pick(ACCOUNT.ES, kind, games.map(epic))}.\n\n` +
               '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
               '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
+        club_code: ({ off }) =>
+            '🎟️ ¡Perfecto! Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
+            (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${off.when}, apenas abramos.` : ': te llega en unos minutos.') +
+            '\n\nLo canjeas en kidstoreperu.net/club. Si cambias de opinión, puedes elegir la otra opción arriba del chat.',
+        club_access: () =>
+            `🔐 ¡Perfecto! Para activar tu Club de Fortnite necesitamos entrar a ${ACCOUNT.ES.access}.\n\n` +
+            '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
+            '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
         access: ({ kind, games }) =>
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
             `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
             `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`,
-        delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
+        delivered: ({ name, kind, group, what, shot, clubCode }) => clubCode
+            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! Tu código del Club de Fortnite está arriba en este chat: canjéalo en kidstoreperu.net/club. Vale hasta que se active; no lo compartas.` +
+              (shot ? ` También te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+            : kind === 'gift'
             ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Te enviamos ${what} como regalo. Acéptalo cuando te aparezca la notificación en Fortnite.` +
               (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} del envío 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
             : kind === 'uid'
@@ -186,7 +204,12 @@ const T = {
             `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
             "We're checking it and will let you know right here. You don't need to do anything else for now." +
             (off ? `\n\n🌙 We're closed right now. Your order is in line and we'll check it ${off.when}, as soon as we open.\nHours: ${off.hours}\n\n${off.joke}` : ''),
-        confirmed: ({ kind, mode, group, what, epicId, uid, link, games }) => kind === 'uid'
+        confirmed: ({ kind, mode, group, what, epicId, uid, link, games, club }) => club
+            ? '✅ Payment confirmed! Now choose how you want to activate your Fortnite Crew:\n\n' +
+              "🎟️ Activate it yourself: we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
+              '🔐 Let us activate it: send us your Epic Games account access with the secure button.\n\n' +
+              '👉 Tap the option you prefer, above this chat.'
+            : kind === 'uid'
             ? (mode === 'group'
               ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
@@ -207,11 +230,22 @@ const T = {
             : `To load ${what} we need to log in to ${pick(ACCOUNT.EN, kind, games.map(epic))}.\n\n` +
               '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
               '⚠️ Never type your password in a chat message.',
+        club_code: ({ off }) =>
+            "🎟️ Great! We'll leave your code to activate the Fortnite Crew right here" +
+            (off ? `.\n\n🌙 We're closed right now: we'll send it ${off.when}, as soon as we open.` : ': it arrives in a few minutes.') +
+            '\n\nYou redeem it at kidstoreperu.net/club. If you change your mind, you can pick the other option above the chat.',
+        club_access: () =>
+            `🔐 Great! To activate your Fortnite Crew we need to log in to ${ACCOUNT.EN.access}.\n\n` +
+            '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
+            '⚠️ Never type your password in a chat message.',
         access: ({ kind, games }) =>
             "🔒 We received your access securely. We're on it!\n\n" +
             `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
             `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`,
-        delivered: ({ name, kind, group, what, shot }) => kind === 'gift'
+        delivered: ({ name, kind, group, what, shot, clubCode }) => clubCode
+            ? `🎉 All set${name ? `, ${name}` : ''}! Your Fortnite Crew code is above in this chat: redeem it at kidstoreperu.net/club. It's valid until it's activated; don't share it.` +
+              (shot ? ` We also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
+            : kind === 'gift'
             ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${what} as a gift. Accept it when the notification shows up in Fortnite.` +
               (shot ? ` We left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
             : kind === 'uid'
@@ -235,7 +269,7 @@ const T = {
  *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean }} o
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '' } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -244,7 +278,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     return tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount });
+        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode });
 }
 
 const DETAIL_LABELS = {
@@ -291,6 +325,10 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     // dato (sería el del primero), sino la lista de cada producto con el suyo.
     const lines = perItemLines(o.details, lang);
     const many = lines.length > 1;
+    // Club de Fortnite Global: al confirmar el pago elige cómo activarlo; si eligió el código, el aviso de
+    // entregado le recuerda canjearlo (no habla de su cuenta).
+    const club = clubCodeOption(o.products);
+    const cs = club && key === 'delivered' ? await clubState(orderId, o.products, db) : null;
     let text = autoText(key, {
         lang: o.lang === 'EN' ? 'EN' : 'ES',
         name: o.name,
@@ -302,9 +340,11 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         epicId: many ? '' : o.epic_id,
         uid: many ? '' : o.uid,
         link: many ? '' : o.link,
-        off: key === 'received' ? offHoursInfo(lang) : null,
+        off: key === 'received' || key === 'club_code' ? offHoursInfo(lang) : null,
         shot,
         amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${Number(amount).toFixed(2)}` : '',
+        club,
+        clubCode: !!cs?.codeSent && cs.choice !== 'access',
     });
     if (!text) return null;
     if (many && key === 'confirmed') {

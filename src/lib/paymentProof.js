@@ -196,6 +196,20 @@ export function directMode(productIds = []) {
 /** ¿Hay que pedirle el acceso a su cuenta? (no en regalos ni en entregas sin acceso) */
 export const needsAccess = (kind) => kind !== 'gift' && kind !== 'uid';
 
+/** Club de Fortnite Global: se puede activar con un código (ver lib/club.js). */
+export const CLUB_CODE_PRODUCT = 'club-turquia';
+
+/**
+ * ¿El cliente puede elegir cómo activar el Club (con un código o con su cuenta)? Solo si el Club Global
+ * es lo único del pedido que necesita entrar a su cuenta (lo que va por UID, código o grupo no cuenta).
+ * Con pavos, pases u otro producto de su cuenta se sigue pidiendo el acceso (el equipo igual puede
+ * enviarle un código desde el panel).
+ */
+export function clubCodeOption(productIds = []) {
+    const ids = productIds.map(String).filter((id) => !modeOf(id));
+    return ids.length > 0 && ids.every((id) => id === CLUB_CODE_PRODUCT);
+}
+
 /** Grupo del pedido completo: el de sus productos si todos son del mismo, o 'mixed'. */
 export function orderGroup(productIds = []) {
     const groups = [...new Set(productIds.map(productGroup))];

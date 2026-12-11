@@ -469,6 +469,14 @@ const STATUS_T = {
             h1: '¡Tu pago está confirmado!',
             lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Para hacer la entrega, abre el chat de tu pedido y envíanos el acceso a tu cuenta con el botón seguro. Ten tu correo a mano: puede llegarte un código de verificación.`,
         },
+        // Club de Fortnite Global: elige en el chat si lo activa él mismo con un código o si lo activamos nosotros.
+        processing_club: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Elige en el chat cómo activar tu Club de Fortnite.`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Abre el chat de tu pedido y elige cómo activar tu Club de Fortnite: <strong style="color:#171b2a;">tú mismo con un código</strong> que te enviamos para canjearlo en kidstoreperu.net (sin darnos tu cuenta), o <strong style="color:#171b2a;">nosotros</strong>, si nos envías el acceso a tu cuenta con el botón seguro.`,
+        },
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_uid: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
@@ -541,6 +549,13 @@ const STATUS_T = {
             h1: 'Your payment is confirmed!',
             lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. To deliver it, open your order chat and send us your account access with the secure button. Keep your email handy: you may receive a verification code.`,
         },
+        processing_club: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id) => `We confirmed your payment for order #${id}. Choose in the chat how to activate your Fortnite Crew.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Open your order chat and choose how to activate your Fortnite Crew: <strong style="color:#171b2a;">yourself with a code</strong> we send you to redeem at kidstoreperu.net (without giving us your account), or <strong style="color:#171b2a;">by us</strong>, if you send us your account access with the secure button.`,
+        },
         processing_uid: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
             pre: (id) => `We confirmed your payment for order #${id}. We're preparing your delivery.`,
@@ -595,10 +610,11 @@ const STATUS_T = {
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '' }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
-    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? T.processing_uid : T.processing_proof)) || T[status];
+    // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
+    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? T.processing_uid : club ? T.processing_club : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items

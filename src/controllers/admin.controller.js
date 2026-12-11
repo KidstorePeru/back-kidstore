@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof, deliveryKind } from '../lib/paymentProof.js';
+import { parseProof, deliveryKind, clubCodeOption } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
 import { notifyOrder, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
@@ -36,6 +36,11 @@ export const getAllOrdersController = async (req, res) => {
             WHERE m.order_id = o.id AND m.sender = 'customer' AND m.id > o.admin_seen_msg)::int AS chat_unread,
           (SELECT MAX(m.created_at) FROM order_messages m WHERE m.order_id = o.id) AS chat_last_at,
           (SELECT rv.status FROM order_reviews rv WHERE rv.order_id = o.id) AS review_status,
+          -- Club de Fortnite Global: qué eligió el cliente (código o su cuenta) y si ya le enviamos el código.
+          (SELECT m.body FROM order_messages m
+            WHERE m.order_id = o.id AND m.kind = 'status' AND m.body IN ('club_code', 'club_access')
+            ORDER BY m.id DESC LIMIT 1) AS club_choice,
+          EXISTS (SELECT 1 FROM order_messages m WHERE m.order_id = o.id AND m.meta->>'clubCode' IS NOT NULL) AS club_code_sent,
           o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at,
           COALESCE(
             json_agg(
@@ -78,6 +83,8 @@ export const getAllOrdersController = async (req, res) => {
       deliveredAt:   row.delivered_at || null,
       refundAmount:  row.refund_amount != null ? parseFloat(row.refund_amount) : null,
       refundedAt:    row.refunded_at || null,
+      clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
+      clubCodeSent:  row.club_code_sent,
       items:         row.items,
     }));
 
@@ -310,6 +317,7 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
     proof: !!order.proof_key,
     shot: shots,
     kind: deliveryKind(items.rows.map((i) => i.product_id)),
+    club: clubCodeOption(items.rows.map((i) => i.product_id)),
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
   });
   if (!mail) return; // "pending": no se avisa

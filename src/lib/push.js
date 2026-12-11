@@ -175,6 +175,17 @@ export const adminTexts = {
         url: adminChatUrl(dbId),
         tag: `chat-${dbId}`,
     }),
+    clubChoice: ({ dbId, orderId, name, choice }) => (choice === 'code' ? {
+        title: `🎟️ Quiere su código del Club · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} lo activará él mismo: envíale el código desde el chat.`,
+        url: adminChatUrl(dbId),
+        tag: `chat-${dbId}`,
+    } : {
+        title: `🔐 Club: lo activas tú · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} prefiere que lo activemos: te enviará el acceso a su cuenta.`,
+        url: adminChatUrl(dbId),
+        tag: `chat-${dbId}`,
+    }),
     problem: ({ dbId, orderId, name }) => ({
         title: `⚠️ Problema con el pedido #${orderId}`,
         body: `${clip(name || 'El cliente', 40)} dice que tiene un problema con la entrega. Respóndele en el chat.`,
