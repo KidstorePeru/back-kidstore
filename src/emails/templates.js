@@ -483,7 +483,7 @@ const STATUS_T = {
             pre: (id) => `Confirmamos tu pago del pedido #${id}. En breve te dejamos el link de activación en el chat.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. En breve te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido Nitro</strong>. Para activarlo, Discord te pedirá un medio de pago y hará un cobro temporal de 1 US$ que luego se reembolsa.`,
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. En breve te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido una suscripción activa de Nitro</strong>. Para activarlo necesitas un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato. El link <strong style="color:#171b2a;">vale 24 horas</strong> y solo se puede activar una vez por dirección IP o método de pago.`,
         },
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_uid: {
@@ -536,7 +536,7 @@ const STATUS_T = {
         shots: '📸 En el chat de tu pedido te dejamos las capturas de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
-        keyLink: '🔗 Tu link de activación está en el chat de tu pedido: ábrelo con tu cuenta de Discord.',
+        keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
     },
     EN: {
@@ -570,7 +570,7 @@ const STATUS_T = {
             pre: (id) => `We confirmed your payment for order #${id}. We'll leave your activation link in the chat shortly.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We'll shortly leave in your order chat the <strong style="color:#171b2a;">link to activate your 3-month Discord Nitro trial</strong>; we don't need your account or your password.<br><br>Remember: your Discord account must be <strong style="color:#171b2a;">at least 1 month old</strong> and must <strong style="color:#171b2a;">never have had Nitro</strong>. To activate it, Discord will ask for a payment method and place a temporary US$1 charge that is refunded afterwards.`,
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We'll shortly leave in your order chat the <strong style="color:#171b2a;">link to activate your 3-month Discord Nitro trial</strong>; we don't need your account or your password.<br><br>Remember: your Discord account must be <strong style="color:#171b2a;">at least 1 month old</strong> and must <strong style="color:#171b2a;">never have had an active Nitro subscription</strong>. You need an active payment method to activate it: Discord charges US$0.99 and refunds it right away. The link is <strong style="color:#171b2a;">valid for 24 hours</strong> and can only be activated once per IP address or payment method.`,
         },
         processing_uid: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
@@ -622,7 +622,7 @@ const STATUS_T = {
         shots: '📸 We left the delivery screenshots in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
-        keyLink: '🔗 Your activation link is in your order chat: open it with your Discord account.',
+        keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
 };

@@ -161,10 +161,11 @@ test('correo de pago confirmado de un pase: agregar un bot y regalo, sin contras
 test('correos de la prueba de Discord Nitro: link de activación y requisitos', async () => {
     const { orderStatusEmail } = await import('../src/emails/templates.js');
     const es = orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'key' });
-    for (const t of ['link para activar tu prueba de Discord Nitro', 'al menos 1 mes de creada', 'nunca haber tenido Nitro', 'cobro temporal de 1 US$']) assert.ok(es.html.includes(t), t);
+    for (const t of ['link para activar tu prueba de Discord Nitro', 'al menos 1 mes de creada', 'suscripción activa de Nitro', '0.99 US$', 'vale 24 horas', 'una vez por dirección IP']) assert.ok(es.html.includes(t), t);
     assert.ok(!es.html.includes('botón seguro'));
-    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'key', lang: 'EN' }).html.includes('temporary US$1 charge'));
-    assert.ok(orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'uid', mode: 'key' }).html.includes('Tu link de activación está en el chat'));
+    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'key', lang: 'EN' }).html.includes('US$0.99'));
+    const done = orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'uid', mode: 'key' }).html;
+    assert.ok(done.includes('Tu link de activación está en el chat') && done.includes('Vale 24 horas'));
     // Otros pedidos sin acceso (UID) siguen igual
     assert.ok(!orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'uid' }).html.includes('Discord'));
     assert.ok(!orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'uid' }).html.includes('link de activación'));
@@ -180,10 +181,15 @@ test('textos automáticos del resto de juegos', async () => {
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'group', group: 'rbxgrupo', epicId: 'Pepe' }).includes('14 días'));
     // Prueba de Discord Nitro: link de activación + requisitos (cuenta de 1 mes, sin Nitro antes, cobro temporal de 1 US$)
     const key = autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba' });
-    for (const t of ['link para activar', '1 mes de creada', 'nunca haber tenido Nitro', 'cobro temporal de 1 US$']) assert.ok(key.includes(t), t);
+    for (const t of ['link para activar', '1 mes de creada', 'suscripción activa de Nitro', '0.99 US$', 'vale 24 horas', 'una vez por dirección IP']) assert.ok(key.includes(t), t);
     assert.ok(!key.includes('código'));
-    assert.ok(autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba', lang: 'EN' }).includes('temporary US$1 charge'));
-    assert.ok(autoText('delivered', { kind: 'uid', mode: 'key', group: 'dcprueba' }).includes('Tu link para activar la prueba de Discord Nitro'));
+    assert.ok(autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba', lang: 'EN' }).includes('US$0.99'));
+    // Al entregar también van los pasos para activarlo
+    const done = autoText('delivered', { kind: 'uid', mode: 'key', group: 'dcprueba', name: 'Ana' });
+    for (const t of ['¡Listo, Ana!', 'Arriba en este chat tienes el link', 'Cómo activarlo', '1️⃣', '0.99 US$', 'vale 24 horas']) assert.ok(done.includes(t), t);
+    assert.equal(done.split('24 horas').length - 1, 1); // sin repetir
+    assert.ok(autoText('delivered', { kind: 'uid', mode: 'key', group: 'dcprueba', lang: 'EN' }).includes('How to activate it'));
+    assert.ok(!autoText('delivered', { kind: 'uid', mode: 'uid', group: 'hoktokens' }).includes('Cómo activarlo'));
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'server', group: 'dcmejoras', link: 'https://discord.gg/abc' }).includes('discord.gg/abc'));
     assert.equal(autoText('access', { kind: 'uid', mode: 'group' }), null);
     assert.ok(autoText('delivered', { kind: 'wuwa', group: 'wwlunita' }).includes('Tu Lunita ya está en tu cuenta'));

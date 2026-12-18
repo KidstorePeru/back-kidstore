@@ -61,7 +61,7 @@ const DONE = {
           hoktokens: 'Tus Tokens ya están en tu cuenta', tftcoins: 'Tus TFT Coins ya están en tu cuenta',
           rlcreditos: 'Tus Créditos ya están en tu cuenta', rbxrobux: 'Tus Robux ya están en tu cuenta',
           rbxplus: 'Tu Roblox Plus ya está activo en tu cuenta', rbxgrupo: 'Te enviamos tus Robux desde el grupo',
-          dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Tu link para activar la prueba de Discord Nitro de 3 meses está arriba en este chat: toca «Activar mi Nitro» y sigue los pasos (Discord te pedirá un medio de pago y hará un cobro temporal de 1 US$ que luego se reembolsa)',
+          dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Arriba en este chat tienes el link para activar tu Discord Nitro de 3 meses',
           dcmejoras: 'Las mejoras ya están aplicadas en tu servidor',
           mixed: 'Tu pedido ya fue entregado' },
     EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
@@ -77,9 +77,34 @@ const DONE = {
           hoktokens: 'Your Tokens are in your account', tftcoins: 'Your TFT Coins are in your account',
           rlcreditos: 'Your Credits are in your account', rbxrobux: 'Your Robux are in your account',
           rbxplus: 'Your Roblox Plus is active on your account', rbxgrupo: 'We sent your Robux from the group',
-          dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Your link to activate the 3-month Discord Nitro trial is above in this chat: tap "Activate my Nitro" and follow the steps (Discord will ask for a payment method and place a temporary US$1 charge that is refunded afterwards)',
+          dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Your link to activate your 3-month Discord Nitro is above in this chat',
           dcmejoras: 'The boosts are applied to your server',
           mixed: 'Your order was delivered' },
+};
+
+// Prueba de Discord Nitro de 3 meses (datos del proveedor, dic 2026): pasos y condiciones que van en
+// «Pago confirmado» y en «Entregado». Mismos pasos en el front: src/lib/activationLink.ts (NITRO_STEPS).
+const NITRO = {
+    ES: {
+        steps: '📋 Cómo activarlo:\n' +
+            '1️⃣ Toca «Activar mi Nitro» (o abre el link) e inicia sesión con tu cuenta de Discord.\n' +
+            '2️⃣ Agrega un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato.\n' +
+            '3️⃣ ¡Listo! Disfruta 3 meses de Discord Nitro.',
+        rules: '⚠️ Importante:\n' +
+            '• El link vale 24 horas: actívalo apenas lo recibas.\n' +
+            '• Tu cuenta debe tener al menos 1 mes de creada y nunca haber tenido una suscripción activa de Nitro.\n' +
+            '• Solo se puede activar una vez por dirección IP o método de pago.',
+    },
+    EN: {
+        steps: '📋 How to activate it:\n' +
+            '1️⃣ Tap "Activate my Nitro" (or open the link) and sign in with your Discord account.\n' +
+            '2️⃣ Add an active payment method: Discord charges US$0.99 and refunds it right away.\n' +
+            '3️⃣ Done! Enjoy 3 months of Discord Nitro.',
+        rules: '⚠️ Important:\n' +
+            '• The link is valid for 24 hours: activate it as soon as you get it.\n' +
+            '• Your account must be at least 1 month old and must never have had an active Nitro subscription.\n' +
+            '• It can only be activated once per IP address or payment method.',
+    },
 };
 
 // A qué cuenta entramos, quién envía el código de verificación y en qué juego no debe entrar,
@@ -153,11 +178,7 @@ const T = {
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
               : mode === 'key'
               ? `✅ ¡Pago confirmado! En breve te dejamos aquí mismo el link para activar ${what} de 3 meses.\n\n` +
-                '📋 Cómo activarlo:\n' +
-                '1️⃣ Toca «Activar mi Nitro» en el mensaje con tu link (o ábrelo) e inicia sesión con tu cuenta de Discord.\n' +
-                '2️⃣ Acepta el regalo y agrega tu medio de pago: Discord hará un cobro temporal de 1 US$ que luego se reembolsa.\n' +
-                '3️⃣ ¡Listo! Disfrutas 3 meses de Nitro.\n\n' +
-                '⚠️ Tu cuenta de Discord debe tener al menos 1 mes de creada y nunca haber tenido Nitro. No necesitamos tu cuenta ni tu contraseña.'
+                `${NITRO.ES.steps}\n\n${NITRO.ES.rules}\n\nNo necesitamos tu cuenta ni tu contraseña.`
               : mode === 'server'
               ? `✅ ¡Pago confirmado! Ya estamos aplicando ${what}${link ? ` a tu servidor (${link})` : ' a tu servidor'}.\n\n` +
                 'Mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos. No necesitamos tu contraseña.'
@@ -184,9 +205,13 @@ const T = {
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
             `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
             `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`,
-        delivered: ({ name, kind, group, what, shot, clubCode }) => clubCode
+        delivered: ({ name, kind, mode, group, what, shot, clubCode }) => clubCode
             ? `🎉 ¡Listo${name ? `, ${name}` : ''}! Tu código del Club de Fortnite está arriba en este chat: canjéalo en kidstoreperu.net/club. Vale hasta que se active; no lo compartas.` +
               (shot ? ` También te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+            : kind === 'uid' && mode === 'key'
+            // Prueba de Discord Nitro: el link está arriba; aquí van los pasos para activarlo.
+            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}` +
+              (shot ? `\n\nArriba también te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
             : kind === 'gift'
             ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Te enviamos ${what} como regalo. Acéptalo cuando te aparezca la notificación en Fortnite.` +
               (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} del envío 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
@@ -219,11 +244,7 @@ const T = {
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
               : mode === 'key'
               ? `✅ Payment confirmed! We'll leave the link to activate ${what} (3 months) right here shortly.\n\n` +
-                '📋 How to activate it:\n' +
-                '1️⃣ Tap "Activate my Nitro" in the message with your link (or open it) and sign in with your Discord account.\n' +
-                '2️⃣ Accept the gift and add your payment method: Discord will place a temporary US$1 charge that is refunded afterwards.\n' +
-                '3️⃣ Done! Enjoy 3 months of Nitro.\n\n' +
-                "⚠️ Your Discord account must be at least 1 month old and must never have had Nitro. We don't need your account or your password."
+                `${NITRO.EN.steps}\n\n${NITRO.EN.rules}\n\nWe don't need your account or your password.`
               : mode === 'server'
               ? `✅ Payment confirmed! We're applying ${what}${link ? ` to your server (${link})` : ' to your server'}.\n\n` +
                 "Keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you. We don't need your password."
@@ -250,9 +271,12 @@ const T = {
             "🔒 We received your access securely. We're on it!\n\n" +
             `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
             `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`,
-        delivered: ({ name, kind, group, what, shot, clubCode }) => clubCode
+        delivered: ({ name, kind, mode, group, what, shot, clubCode }) => clubCode
             ? `🎉 All set${name ? `, ${name}` : ''}! Your Fortnite Crew code is above in this chat: redeem it at kidstoreperu.net/club. It's valid until it's activated; don't share it.` +
               (shot ? ` We also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
+            : kind === 'uid' && mode === 'key'
+            ? `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}` +
+              (shot ? `\n\nWe also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
             : kind === 'gift'
             ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${what} as a gift. Accept it when the notification shows up in Fortnite.` +
               (shot ? ` We left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'

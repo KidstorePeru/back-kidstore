@@ -26,6 +26,6 @@ test('texto del link y qué pedidos lo usan', () => {
 test('el «Pago confirmado» de la prueba de Nitro trae los pasos para activarlo', async () => {
     const { autoText } = await import('../src/lib/chatAuto.js');
     const es = autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba' });
-    for (const t of ['Cómo activarlo', '1️⃣', '2️⃣', '3️⃣', 'inicia sesión con tu cuenta de Discord', 'medio de pago', '3 meses de Nitro']) assert.ok(es.includes(t), t);
+    for (const t of ['Cómo activarlo', '1️⃣', '2️⃣', '3️⃣', 'inicia sesión con tu cuenta de Discord', 'método de pago activo', '3 meses de Discord Nitro']) assert.ok(es.includes(t), t);
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba', lang: 'EN' }).includes('How to activate it'));
 });
