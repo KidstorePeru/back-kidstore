@@ -477,6 +477,14 @@ const STATUS_T = {
             h1: '¡Tu pago está confirmado!',
             lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Abre el chat de tu pedido y elige cómo activar tu Club de Fortnite: <strong style="color:#171b2a;">tú mismo con un código</strong> que te enviamos para canjearlo en kidstoreperu.net (sin darnos tu cuenta), o <strong style="color:#171b2a;">nosotros</strong>, si nos envías el acceso a tu cuenta con el botón seguro.`,
         },
+        // Prueba de Discord Nitro (3 meses): le enviamos un link de activación por el chat.
+        processing_key: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. En breve te dejamos el link de activación en el chat.`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. En breve te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido Nitro</strong>. Para activarlo, Discord te pedirá un medio de pago y hará un cobro temporal de 1 US$ que luego se reembolsa.`,
+        },
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_uid: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
@@ -528,6 +536,7 @@ const STATUS_T = {
         shots: '📸 En el chat de tu pedido te dejamos las capturas de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
+        keyLink: '🔗 Tu link de activación está en el chat de tu pedido: ábrelo con tu cuenta de Discord.',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
     },
     EN: {
@@ -555,6 +564,13 @@ const STATUS_T = {
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
             lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Open your order chat and choose how to activate your Fortnite Crew: <strong style="color:#171b2a;">yourself with a code</strong> we send you to redeem at kidstoreperu.net (without giving us your account), or <strong style="color:#171b2a;">by us</strong>, if you send us your account access with the secure button.`,
+        },
+        processing_key: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id) => `We confirmed your payment for order #${id}. We'll leave your activation link in the chat shortly.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We'll shortly leave in your order chat the <strong style="color:#171b2a;">link to activate your 3-month Discord Nitro trial</strong>; we don't need your account or your password.<br><br>Remember: your Discord account must be <strong style="color:#171b2a;">at least 1 month old</strong> and must <strong style="color:#171b2a;">never have had Nitro</strong>. To activate it, Discord will ask for a payment method and place a temporary US$1 charge that is refunded afterwards.`,
         },
         processing_uid: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
@@ -606,15 +622,18 @@ const STATUS_T = {
         shots: '📸 We left the delivery screenshots in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
+        keyLink: '🔗 Your activation link is in your order chat: open it with your Discord account.',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, mode = null }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
-    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? T.processing_uid : club ? T.processing_club : T.processing_proof)) || T[status];
+    // mode 'key': prueba de Discord Nitro, se entrega con un link de activación.
+    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (mode === 'key' ? T.processing_key : T.processing_uid)
+        : club ? T.processing_club : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items
@@ -630,6 +649,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${LEAD(S.lead(orderId, amount))}
         ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
+        ${status === 'delivered' && proof && kind === 'uid' && mode === 'key' ? LEAD(T.keyLink) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}
       </td></tr>

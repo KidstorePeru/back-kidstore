@@ -61,7 +61,7 @@ const DONE = {
           hoktokens: 'Tus Tokens ya están en tu cuenta', tftcoins: 'Tus TFT Coins ya están en tu cuenta',
           rlcreditos: 'Tus Créditos ya están en tu cuenta', rbxrobux: 'Tus Robux ya están en tu cuenta',
           rbxplus: 'Tu Roblox Plus ya está activo en tu cuenta', rbxgrupo: 'Te enviamos tus Robux desde el grupo',
-          dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Te dejamos aquí el código de tu prueba de Discord Nitro (actívalo hoy: vale 24 horas)',
+          dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Tu link para activar la prueba de Discord Nitro de 3 meses está arriba en este chat: toca «Activar mi Nitro» y sigue los pasos (Discord te pedirá un medio de pago y hará un cobro temporal de 1 US$ que luego se reembolsa)',
           dcmejoras: 'Las mejoras ya están aplicadas en tu servidor',
           mixed: 'Tu pedido ya fue entregado' },
     EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
@@ -77,7 +77,7 @@ const DONE = {
           hoktokens: 'Your Tokens are in your account', tftcoins: 'Your TFT Coins are in your account',
           rlcreditos: 'Your Credits are in your account', rbxrobux: 'Your Robux are in your account',
           rbxplus: 'Your Roblox Plus is active on your account', rbxgrupo: 'We sent your Robux from the group',
-          dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Here is the code for your Discord Nitro trial (activate it today: it lasts 24 hours)',
+          dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Your link to activate the 3-month Discord Nitro trial is above in this chat: tap "Activate my Nitro" and follow the steps (Discord will ask for a payment method and place a temporary US$1 charge that is refunded afterwards)',
           dcmejoras: 'The boosts are applied to your server',
           mixed: 'Your order was delivered' },
 };
@@ -152,8 +152,12 @@ const T = {
               ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
               : mode === 'key'
-              ? `✅ ¡Pago confirmado! En breve te dejamos aquí mismo el código de ${what}.\n\n` +
-                'Actívalo apenas lo recibas: vale 24 horas. No necesitamos tu contraseña.'
+              ? `✅ ¡Pago confirmado! En breve te dejamos aquí mismo el link para activar ${what} de 3 meses.\n\n` +
+                '📋 Cómo activarlo:\n' +
+                '1️⃣ Toca «Activar mi Nitro» en el mensaje con tu link (o ábrelo) e inicia sesión con tu cuenta de Discord.\n' +
+                '2️⃣ Acepta el regalo y agrega tu medio de pago: Discord hará un cobro temporal de 1 US$ que luego se reembolsa.\n' +
+                '3️⃣ ¡Listo! Disfrutas 3 meses de Nitro.\n\n' +
+                '⚠️ Tu cuenta de Discord debe tener al menos 1 mes de creada y nunca haber tenido Nitro. No necesitamos tu cuenta ni tu contraseña.'
               : mode === 'server'
               ? `✅ ¡Pago confirmado! Ya estamos aplicando ${what}${link ? ` a tu servidor (${link})` : ' a tu servidor'}.\n\n` +
                 'Mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos. No necesitamos tu contraseña.'
@@ -214,8 +218,12 @@ const T = {
               ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
               : mode === 'key'
-              ? `✅ Payment confirmed! We'll leave the code for ${what} right here shortly.\n\n` +
-                "Activate it as soon as you get it: it lasts 24 hours. We don't need your password."
+              ? `✅ Payment confirmed! We'll leave the link to activate ${what} (3 months) right here shortly.\n\n` +
+                '📋 How to activate it:\n' +
+                '1️⃣ Tap "Activate my Nitro" in the message with your link (or open it) and sign in with your Discord account.\n' +
+                '2️⃣ Accept the gift and add your payment method: Discord will place a temporary US$1 charge that is refunded afterwards.\n' +
+                '3️⃣ Done! Enjoy 3 months of Nitro.\n\n' +
+                "⚠️ Your Discord account must be at least 1 month old and must never have had Nitro. We don't need your account or your password."
               : mode === 'server'
               ? `✅ Payment confirmed! We're applying ${what}${link ? ` to your server (${link})` : ' to your server'}.\n\n` +
                 "Keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you. We don't need your password."

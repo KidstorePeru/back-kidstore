@@ -73,7 +73,7 @@ export const GAMES = {
  * Grupos de productos. `game`: juego (sin juego = Fortnite). `mode`: cómo se entrega sin acceso a la cuenta
  *   'uid'    se recarga con su UID / ID de jugador
  *   'group'  Robux desde nuestro grupo de Roblox a su usuario
- *   'key'    le enviamos un código por el chat
+ *   'key'    le enviamos un código o link de activación por el chat (prueba de Discord Nitro: link)
  *   'server' se aplica a su servidor de Discord (enlace de invitación)
  * Sin `mode`: entramos a su cuenta (con el acceso que envía por el botón seguro del chat).
  */

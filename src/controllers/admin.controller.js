@@ -4,9 +4,10 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof, deliveryKind, clubCodeOption } from '../lib/paymentProof.js';
+import { parseProof, deliveryKind, clubCodeOption, directMode } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
+import { activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { notifyOrder, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { pushToOrder, customerTexts } from '../lib/push.js';
@@ -172,6 +173,14 @@ export const adminUpdateStatusController = async (req, res) => {
   }
   const images = readStatusImages(req.body);
   if (images.error) return res.status(400).json({ success: false, error: images.error });
+  // Prueba de Discord Nitro: el link de activación se puede pegar al marcar «Entregado».
+  const rawLink = typeof req.body?.link === 'string' ? req.body.link.trim() : '';
+  const link = rawLink ? parseActivationLink(rawLink) : null;
+  if (rawLink && (status !== 'delivered' || !link)) {
+    return res.status(400).json({ success: false, error: status !== 'delivered'
+      ? 'El link de activación solo se envía al marcar Entregado.'
+      : 'Ese link no es válido: pega el enlace completo (empieza con https://).' });
+  }
 
   try {
     const prev = await pool.query('SELECT status, proof_key, total, currency FROM orders WHERE id = $1', [id]);
@@ -209,6 +218,19 @@ export const adminUpdateStatusController = async (req, res) => {
         return res.status(400).json({ success: false, error: `El reembolso no puede ser mayor que el total del pedido (${Number(total).toFixed(2)}).` });
       }
       refundAmount = round2(amount);
+    }
+
+    if (link) {
+      if (!before.proof_key) {
+        return res.status(400).json({ success: false, error: 'Este pedido no tiene chat: envíale el link por WhatsApp.' });
+      }
+      if (before.status === 'delivered') {
+        return res.status(409).json({ success: false, error: 'Este pedido ya está entregado: pega el link en el chat.' });
+      }
+      const ids = await pool.query('SELECT product_id FROM order_items WHERE order_id = $1', [id]);
+      if (!usesActivationLink(ids.rows.map((r) => r.product_id))) {
+        return res.status(400).json({ success: false, error: 'Este pedido no se entrega con un link de activación.' });
+      }
     }
 
     // Capturas: solo al entregar (la primera vez) o al reembolsar, y solo en pedidos con chat.
@@ -257,6 +279,11 @@ export const adminUpdateStatusController = async (req, res) => {
         if (FINAL_STATUSES.includes(status)) {
           const purged = await purgeAccess(order.id);
           if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
+        }
+        // El link de activación (prueba de Nitro) va justo después del aviso «Entregado».
+        if (link && status === 'delivered') {
+          await addMessage(order.id, { sender: 'admin', kind: 'text', body: activationLinkText(link, order.lang === 'EN' ? 'EN' : 'ES'),
+            meta: { activationLink: link } });
         }
         // Capturas: van entre el aviso del estado y el mensaje automático.
         for (const s of stored) {
@@ -318,6 +345,7 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
     shot: shots,
     kind: deliveryKind(items.rows.map((i) => i.product_id)),
     club: clubCodeOption(items.rows.map((i) => i.product_id)),
+    mode: directMode(items.rows.map((i) => i.product_id)),
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
   });
   if (!mail) return; // "pending": no se avisa

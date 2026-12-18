@@ -7,6 +7,7 @@ import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
 import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
+import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
@@ -252,6 +253,8 @@ export const adminSendController = async (req, res) => {
         if (!order) return notFound(res);
         const sent = req.body?.clubCode !== undefined
             ? await sendClubCode(req, res, order)
+            : req.body?.activationLink !== undefined
+            ? await sendActivationLink(req, res, order)
             : await sendMessage(req, res, order, 'admin');
         if (sent) notifyCustomer(order, sent).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
     } catch (err) {
@@ -285,6 +288,29 @@ async function sendClubCode(req, res, order) {
     notifyOrder(order.id);
     res.status(201).json({ success: true, id, code });
     return { id, text, image: false, pushText: lang === 'EN' ? '🎟️ Your Fortnite Crew code is ready. Tap to see it.' : '🎟️ Tu código del Club de Fortnite está listo. Toca para verlo.' };
+}
+
+/** Prueba de Discord Nitro: el link de activación (también se puede mandar al marcar «Entregado»). */
+async function sendActivationLink(req, res, order) {
+    const url = parseActivationLink(typeof req.body.activationLink === 'string' ? req.body.activationLink : '');
+    if (!url) {
+        res.status(400).json({ success: false, error: 'Ese link no es válido: pega el enlace completo (empieza con https://).' });
+        return null;
+    }
+    if (!usesActivationLink(await orderProductIds(order.id))) {
+        res.status(409).json({ success: false, error: 'Este pedido no se entrega con un link de activación.' });
+        return null;
+    }
+    if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
+        res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes.' });
+        return null;
+    }
+    const lang = order.lang === 'EN' ? 'EN' : 'ES';
+    const text = activationLinkText(url, lang);
+    const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { activationLink: url } });
+    notifyOrder(order.id);
+    res.status(201).json({ success: true, id, link: url });
+    return { id, text, image: false, pushText: activationLinkPush(lang) };
 }
 
 // Aviso push a su celular/PC si lo activó (el navegador no lo muestra si tiene la página a la vista).

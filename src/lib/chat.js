@@ -95,6 +95,7 @@ export async function listMessages(orderId, after = 0) {
         currency: m.kind === 'status' && m.meta?.currency ? m.meta.currency : undefined,
         rating: m.meta?.rating || undefined, // aviso "dejó una reseña"
         clubCode: m.meta?.clubCode || undefined, // código del Club de Fortnite (ver lib/club.js)
+        activationLink: m.meta?.activationLink || undefined, // link de la prueba de Discord Nitro (ver lib/activationLink.js)
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,
         at: m.created_at,
