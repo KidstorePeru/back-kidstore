@@ -18,8 +18,9 @@ const PACKS = {
     hok: [[80, 0.82], [240, 2.42], [400, 4.11], [560, 5.60], [800, 8.54], [830, 8.22], [1200, 12.78], [1245, 12.08],
         [2400, 25.37], [2508, 24.67], [4000, 42.28], [4180, 41.11], [8000, 84.55], [8360, 83.60]]
         .map(([n, p]) => pack('hok', `${n.toLocaleString('en-US')} Tokens`, p)).concat(pack('hok', 'Weekly Card', 0.84)),
-    roblox_username: [[80, 0.60], [100, 0.75], [500, 3.75], [1000, 7.49], [2000, 14.97], [5000, 37.41]]
-        .map(([n, p]) => pack('roblox_username', `${n} Robux`, p)),
+    // Las 59 cantidades reales, a unos $0.0075 por Robux.
+    roblox_username: [...Array.from({ length: 10 }, (_, i) => (i + 1) * 10), ...Array.from({ length: 49 }, (_, i) => (i + 2) * 100)]
+        .map((n) => pack('roblox_username', `${n} Robux`, Math.round(n * 0.7485) / 100)),
     // Ya no se vende con este proveedor: queda para probar un juego que pide servidor (tests/juegoConServidor.mjs).
     wuthering: [[60, 0.79], [330, 4.02], [1090, 12.14], [2240, 24.28], [3880, 40.12], [8080, 79.17]]
         .map(([n, p]) => pack('wuthering', `${n.toLocaleString('en-US')} Lunites`, p)).concat(pack('wuthering', 'Lunite Subscription', 4.02)),

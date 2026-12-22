@@ -20,6 +20,10 @@ test('solo entran los productos que se entregan con el ID', () => {
     assert.equal(autoProduct('tokens-800').total, 830);
     assert.equal(autoProduct('lunita-300-uid').total, 330);
     assert.equal(autoProduct('usuario-1000-robux').game, 'roblox');
+    // Todas las cantidades del proveedor, ni una más.
+    const robux = AUTO_GAMES.roblox.products.map((p) => p.total);
+    assert.deepEqual([robux.length, robux[0], robux[9], robux[10], robux.at(-1)], [59, 10, 100, 200, 5000]);
+    for (const no of ['usuario-15-robux', 'usuario-110-robux', 'usuario-1050-robux', 'usuario-5100-robux', 'usuario-0-robux']) assert.equal(autoProduct(no), null, no);
     assert.equal(autoProduct('gamepass-1000').game, 'robloxpass');
     for (const no of ['lunita-300', 'lunita-300-cuenta', 'pase-mensual', 'pavos-1000', 'club-fortnite', '', null, undefined, '__proto__']) assert.equal(autoProduct(no), null);
 });

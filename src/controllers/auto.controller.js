@@ -44,9 +44,10 @@ export const getAutoController = async (req, res) => {
         const mode = supplierMode();
         const fresh = req.query.fresh === '1';
         const cfg = await loadConfig();
+        const shown = Object.entries(AUTO_GAMES).filter(([id, g]) => !g.aside || cfg.games[id].on);
         // Los precios se leen de fondo (el proveedor puede tardar): el panel vuelve a preguntar mientras cargan.
         if (mode !== 'off') {
-            const reads = Object.values(AUTO_GAMES).map((g) => getPacks(g.api, { maxAgeMs: fresh ? 30_000 : 30 * 60_000 }));
+            const reads = shown.map(([, g]) => getPacks(g.api, { maxAgeMs: fresh ? 30_000 : 30 * 60_000 }));
             await Promise.race([Promise.all(reads), new Promise((r) => setTimeout(r, 1500))]);
         }
         const [balance, spent, recent] = await Promise.all([
@@ -61,7 +62,7 @@ export const getAutoController = async (req, res) => {
                    FROM supplier_orders s JOIN orders o ON o.id = s.order_id JOIN order_items i ON i.id = s.item_id
                   ORDER BY s.id DESC LIMIT 40`),
         ]);
-        const games = Object.entries(AUTO_GAMES).map(([id, g]) => {
+        const games = shown.map(([id, g]) => {
             const { packs, at, loading, error } = catalogState(g.api);
             const chosen = cfg.games[id].packs;
             return {

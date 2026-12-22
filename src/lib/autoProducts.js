@@ -33,9 +33,14 @@ export function cleanGamepass(raw) {
     return own ? `${own[1]} ${own[2]}` : null;
 }
 
+/** Todas las cantidades de Robux que el proveedor envía con solo el usuario: de 10 en 10 hasta 100 y de 100 en 100 hasta
+ *  5.000. Las mismas que vende la tienda (front: src/data/roblox.ts). */
+const ROBUX = [...Array.from({ length: 10 }, (_, i) => (i + 1) * 10), ...Array.from({ length: 49 }, (_, i) => (i + 2) * 100)];
+
 /** `api` = juego en EyadStore. `total` = lo que recibe el cliente, con el bono de siempre (no el de primera compra).
  *  Los que no van por UID: `field` = dónde guarda la tienda ese dato, `clean` = cómo se limpia, `idRule` = cómo debe ser,
- *  `missing` = qué decir si no existe, `failHint` = qué hacer si la compra falla. */
+ *  `missing` = qué decir si no existe, `failHint` = qué hacer si la compra falla.
+ *  `aside` = apartado por ahora: no sale en el panel (ni se leen sus precios) mientras siga apagado. */
 export const AUTO_GAMES = {
     marvelrivals: {
         name: 'Marvel Rivals', api: 'marvel_rivals', idLabel: 'UID', unit: 'lattices?',
@@ -51,10 +56,10 @@ export const AUTO_GAMES = {
         idLabel: 'usuario de Roblox', idRule: 'debe ser el usuario, no el nombre para mostrar: letras y números, sin espacios',
         field: 'gameName', clean: cleanRobloxUser, missing: 'No existe una cuenta de Roblox con el usuario',
         failHint: 'Puede ser porque la cuenta es nueva o llegó a su límite para recibir Robux: ofrécele cargarlos entrando a su cuenta con «Pasar a Vía Cuenta».',
-        products: [80, 500, 1000, 2000, 5000].map((n) => ({ slug: `usuario-${n}-robux`, label: `${n} Robux`, total: n })),
+        products: ROBUX.map((n) => ({ slug: `usuario-${n}-robux`, label: `${n} Robux`, total: n })),
     },
     robloxpass: {
-        name: 'Roblox (por Gamepass)', api: GAMEPASS_API, unit: 'robux',
+        name: 'Roblox (por Gamepass)', api: GAMEPASS_API, unit: 'robux', aside: true,
         idLabel: 'enlace del Gamepass', idRule: 'debe ser el enlace de un Gamepass de roblox.com',
         field: 'link', clean: cleanGamepass,
         products: [500, 1000, 2000, 5000].map((n) => ({ slug: `gamepass-${n}`, label: `${n} Robux`, total: n })),
