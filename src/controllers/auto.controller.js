@@ -3,7 +3,7 @@
 // GET  /admin/auto                 panel: estado, saldo, juegos, paquetes y últimas compras
 // PUT  /admin/auto                 panel: ajustes { paused, rate, minMargin, dailyLimitUsd, lowBalanceUsd }
 // PUT  /admin/auto/games/:game     panel: { on, packs: { 'tokens-80': '<id del paquete>' | null } }
-// POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló
+// POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló; opcional { row, uid, server } = ID corregido
 import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
 import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
@@ -165,15 +165,24 @@ const WHY = {
     off: 'El servidor no tiene la clave de EyadStore.',
     paused: 'Las entregas automáticas están en pausa.',
     status: 'El pedido debe estar en «Pagado · por entregar».',
+    fix: 'Ese ID no es válido (solo números), falta el servidor o esa recarga ya cambió. Revísalo e inténtalo otra vez.',
     nothing: 'No hay nada que volver a intentar: ese juego está apagado, o la recarga ya está en curso o completada.',
 };
 export const retryAutoController = async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
+    const { row, uid, server } = req.body || {};
+    let fix = null;
+    if (uid !== undefined) {
+        if (!Number.isSafeInteger(row) || typeof uid !== 'string' || uid.length > 60 || (server != null && (typeof server !== 'string' || server.length > 20))) {
+            return res.status(400).json({ success: false, error: WHY.fix });
+        }
+        fix = { row, uid, server: server || null };
+    }
     try {
-        const r = await queueAutoDelivery(id, { retry: true });
+        const r = await queueAutoDelivery(id, { retry: true, fix });
         if (r.why) return res.status(409).json({ success: false, error: WHY[r.why] || 'No se pudo reintentar.' });
-        audit('auto.retry', { order: id, ...r });
+        audit('auto.retry', { order: id, ...r, ...(fix ? { fix } : {}) });
         res.json({ success: true, queued: r.queued, held: r.held });
     } catch (err) {
         fail(res, err, 'reintento');

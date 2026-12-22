@@ -159,6 +159,16 @@ async function validatePlayer(game, userId, server, timeoutMs = 30_000) {
     return { valid: null, fatal: http === 401 || http === 403 || http === 404, reason: supplierError(http, data) };
 }
 
+/** ¿Qué productos se comprarían solos al confirmar el pago? Devuelve una función para usar en la lista del panel. */
+export async function autoReadyFor() {
+    if (supplierMode() === 'off') return () => false;
+    const cfg = await loadConfig();
+    return (productId) => {
+        const p = autoProduct(productId);
+        return !!p && !cfg.paused && cfg.games[p.game].on && !!cfg.games[p.game].packs[p.slug];
+    };
+}
+
 /* ── Base de datos ─────────────────────────────────────────────────────────── */
 
 async function tx(fn) {
@@ -179,7 +189,7 @@ async function tx(fn) {
 /** Última compra de cada unidad (los reintentos viejos no cuentan). */
 export const AUTO_SUMMARY_SQL = `(SELECT json_agg(json_build_object('id', a.id, 'product', a.product_id, 'unit', a.unit, 'status', a.status,
             'reason', a.reason, 'player', a.player_name, 'pack', a.package_name, 'charged', a.charged_usd, 'simulated', a.simulated,
-            'at', a.updated_at) ORDER BY a.item_id, a.unit)
+            'at', a.updated_at, 'game', a.game, 'uid', a.user_id, 'server', a.server) ORDER BY a.item_id, a.unit)
           FROM (SELECT DISTINCT ON (so.item_id, so.unit) so.* FROM supplier_orders so WHERE so.order_id = o.id ORDER BY so.item_id, so.unit, so.id DESC) a)`;
 
 async function update(id, fields, db = pool) {
@@ -194,10 +204,11 @@ const inSeconds = (s) => new Date(Date.now() + s * 1000);
 /**
  * Prepara las compras de un pedido con el pago confirmado.
  * Sola (al confirmar el pago) nunca vuelve a comprar algo que ya se entregó, se reembolsó o quedó para el equipo;
- * con `retry` (botón del panel) sí reintenta lo que no se compró o falló.
- * @returns {Promise<{ queued: number, held: number, why?: 'off'|'paused'|'status'|'delivered'|'nothing' }>}
+ * con `retry` (botón del panel) sí reintenta lo que no se compró o falló. `fix` corrige antes el ID (o el servidor) de
+ * una de esas recargas: { row, uid, server? }.
+ * @returns {Promise<{ queued: number, held: number, why?: 'off'|'paused'|'status'|'delivered'|'nothing'|'fix' }>}
  */
-export async function queueAutoDelivery(orderId, { retry = false } = {}) {
+export async function queueAutoDelivery(orderId, { retry = false, fix = null } = {}) {
     const mode = supplierMode();
     if (mode === 'off') return { queued: 0, held: 0, why: 'off' };
     const out = await tx(async (c) => {
@@ -206,6 +217,24 @@ export async function queueAutoDelivery(orderId, { retry = false } = {}) {
         if (!retry && (o.delivered_at || o.refunded_at)) return { queued: 0, held: 0, why: 'delivered' };
         const cfg = await loadConfig(c);
         if (cfg.paused) return { queued: 0, held: 0, why: 'paused' };
+        if (fix) {
+            // Solo una recarga que no salió y que es la última de su unidad (nunca una en curso o ya entregada).
+            const row = (await c.query(
+                `SELECT s.item_id, s.game FROM supplier_orders s
+                  WHERE s.id = $1 AND s.order_id = $2 AND s.status IN ('held', 'failed')
+                    AND NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id)`, [fix.row, orderId])).rows[0];
+            const uid = cleanUid(fix.uid);
+            if (!row || !uid || (fix.server && !serverId(row.game, fix.server))) return { queued: 0, held: 0, why: 'fix' };
+            const next = { uid, ...(fix.server ? { server: fix.server } : {}) };
+            const old = (await c.query('SELECT details FROM order_items WHERE id = $1', [row.item_id])).rows[0]?.details || {};
+            await c.query("UPDATE order_items SET details = COALESCE(details, '{}'::jsonb) || $2::jsonb WHERE id = $1", [row.item_id, JSON.stringify(next)]);
+            // Los datos generales del pedido repiten el ID del primer producto: si era el mismo, también se corrige.
+            const form = o.form_data || {};
+            if (form.uid && form.uid === (old.uid ?? form.uid)) {
+                o.form_data = { ...form, ...next };
+                await c.query('UPDATE orders SET form_data = $2 WHERE id = $1', [o.id, JSON.stringify(o.form_data)]);
+            }
+        }
         const items = (await c.query('SELECT id, product_id, price, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         const past = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         const last = new Map(past.map((r) => [`${r.item_id}:${r.unit}`, r.status]));

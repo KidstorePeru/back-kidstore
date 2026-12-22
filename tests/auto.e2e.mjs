@@ -253,6 +253,25 @@ test('sin saldo, límite diario y pausa: se queda para el equipo sin gastar', as
     assert.equal(Sim.simOrders().length, 2);
 });
 
+test('corregir el ID desde el panel: solo una recarga que no salió, y con un ID válido', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, details: { uid: '777700000', gameName: 'Ana' } }, { product_id: 'lunita-60-uid', name: '60 Lunita', price: 4.99, quantity: 1, details: { uid: '900000001', server: 'América' } }], { form: { uid: '777700000' } });
+    await A.queueAutoDelivery(id);
+    await run();
+    const [bad, good] = await rows(id);
+    assert.equal(bad.status, 'held'); assert.equal(good.status, 'completed');
+    for (const fix of [{ row: Number(bad.id), uid: 'hola' }, { row: Number(good.id), uid: '123456789' }, { row: 99999, uid: '123456789' }]) {
+        assert.equal((await A.queueAutoDelivery(id, { retry: true, fix })).why, 'fix');
+    }
+    assert.equal((await A.queueAutoDelivery(id, { retry: true, fix: { row: Number(bad.id), uid: '777 700 123' } })).queued, 1);
+    await run();
+    assert.equal(await status(id), 'delivered');
+    assert.equal(Sim.simOrders().length, 2);
+    assert.equal((await pool.query('SELECT form_data FROM orders WHERE id = $1', [id])).rows[0].form_data.uid, '777700123');
+    const d = (await pool.query('SELECT details FROM order_items WHERE order_id = $1 ORDER BY id', [id])).rows.map((r) => r.details);
+    assert.deepEqual(d, [{ uid: '777700123', gameName: 'Ana' }, { uid: '900000001', server: 'América' }]);
+});
+
 test('pedido mixto: avisa de lo que ya llegó y deja el resto al equipo', async () => {
     await turnOn();
     const id = await order([HOK, { product_id: 'pavos-1000', name: '1000 Pavos', price: 30, quantity: 1 }]);

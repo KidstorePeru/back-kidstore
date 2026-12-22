@@ -8,7 +8,7 @@ import { chatImageKey } from '../lib/chat.js';
 import { parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
-import { queueAutoDelivery, releaseAutoDelivery, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
+import { queueAutoDelivery, releaseAutoDelivery, autoReadyFor, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -66,6 +66,7 @@ export const getAllOrdersController = async (req, res) => {
        ORDER BY o.created_at DESC`
     );
 
+    const ready = await autoReadyFor().catch(() => () => false); // nunca deja al panel sin pedidos
     const orders = result.rows.map(row => ({
       id:            String(row.id),          // PK interna — clave estable para cambiar estado
       orderId:       row.order_id,            // número de pedido visible al cliente
@@ -92,6 +93,7 @@ export const getAllOrdersController = async (req, res) => {
       clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
       clubCodeSent:  row.club_code_sent,
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
+      autoReady:     row.items.filter((i) => ready(i.id)).length, // productos que se comprarán solos al confirmar el pago
       items:         row.items,
     }));
 
