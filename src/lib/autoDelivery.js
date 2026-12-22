@@ -251,13 +251,14 @@ export const AUTO_SUMMARY_SQL = `(SELECT json_agg(json_build_object('id', a.id, 
           FROM (SELECT DISTINCT ON (so.item_id, so.unit) so.* FROM supplier_orders so WHERE so.order_id = o.id ORDER BY so.item_id, so.unit, so.id DESC) a)`;
 
 const NOW = Symbol('NOW()'); // la hora de la base de datos (la misma con la que se guarda la entrega del pedido)
+const CLOCK = Symbol('clock_timestamp()'); // la de este instante: dentro de una transacción, NOW() es la de cuando empezó
 
 /** Cambia una compra SOLO si sigue en el estado (y con el ID) en que se tomó: lo que mientras tanto anuló o corrigió el
  *  equipo, o avanzó otra instancia, no se pisa. Devuelve si cambió. */
 async function update(row, fields, db = pool) {
     const values = [row.id, row.status === 'queued' ? ['queued'] : SENT, row.user_id, row.server];
     const set = Object.entries(fields).map(([k, v]) => {
-        if (v === NOW) return `${k} = NOW()`;
+        if (v === NOW || v === CLOCK) return `${k} = ${v.description}`;
         values.push(k === 'request' && v ? JSON.stringify(v) : v);
         return `${k} = $${values.length}`;
     });
@@ -563,30 +564,45 @@ async function alertRow(row, kind, reason = row.reason) {
 }
 
 /** ¿Otra unidad pedida a la vez, de la misma línea, ya terminó por lo mismo? Basta un aviso (el pedido las muestra todas).
- *  `closed`: solo cuenta si terminó DESPUÉS de marcar el pedido Entregado (el aviso de antes decía otra cosa). */
-const twinTold = async (id, closed = false) => (await pool.query(
+ *  `closed`: solo cuenta si terminó DESPUÉS de marcar el pedido Entregado (el aviso de antes decía otra cosa).
+ *  Se pregunta con el pedido bloqueado (ver finish): la que ya está guardada es la que avisó. */
+const twinTold = async (id, closed, db) => (await db.query(
     `SELECT 1 FROM supplier_orders a JOIN supplier_orders b ON b.id = $1 JOIN orders o ON o.id = a.order_id
       WHERE ${closed ? 'a.finished_at > o.delivered_at AND ' : ''}a.item_id = b.item_id AND a.created_at = b.created_at AND a.status = b.status AND a.reason = b.reason
-        AND (a.finished_at, a.id) < (b.finished_at, b.id) LIMIT 1`, [id])).rowCount > 0;
+        AND a.id <> b.id LIMIT 1`, [id])).rowCount > 0;
+
+/** Cierra una compra que no salió y dice si toca avisar al equipo. Las unidades de un pedido que fallan a la vez pasan de
+ *  una en una: la primera avisa y las demás ya la ven guardada. El candado es la fila del pedido, y se toma ANTES que la
+ *  compra, igual que al comprar, anular o corregir: así no se bloquean entre sí. Aquí dentro nunca se pide LOCK_SPEND.
+ *  @returns {Promise<null | 'open' | 'closed' | 'quiet'>} null: mientras tanto se anuló, no se tocó nada · open: el
+ *    pedido espera la entrega · closed: ya lo marcaron Entregado y no llegó · quiet: ya se avisó, o no hay nada que hacer */
+async function finish(row, fields) {
+    return tx(async (c) => {
+        const state = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0]?.status;
+        const closed = state === 'delivered';
+        // Ya entregado: la hora de ahora, siempre posterior a la entrega aunque se haya esperado el candado.
+        if (!(await update(row, { ...fields, finished_at: closed ? CLOCK : NOW }, c))) return null;
+        // Pedido cancelado o devuelto, o entregado a mano sin que esta compra llegara a salir: el equipo no tiene nada que hacer.
+        if (!(state === 'processing' || (closed && row.sent_at)) || await twinTold(row.id, closed, c)) return 'quiet';
+        return closed ? 'closed' : 'open';
+    });
+}
 
 /** Lo marcaron Entregado con la compra ya enviada, y al final no llegó: el cliente podría no tenerla. */
-async function warnNeverCame(row) {
-    if (!row.sent_at || await orderState(row.order_id) !== 'delivered' || await twinTold(row.id, true)) return;
-    await alertRow(row, 'failed', 'Ya lo marcaste Entregado, pero esta recarga no llegó y no se cobró: si no la hiciste a mano, el cliente no la tiene.');
-}
+const warnNeverCame = (row) => alertRow(row, 'failed', 'Ya lo marcaste Entregado, pero esta recarga no llegó y no se cobró: si no la hiciste a mano, el cliente no la tiene.');
+
 /** El pedido cambió antes de comprar: se anula. */
 async function cancelRow(row) {
-    if (await update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW })) await warnNeverCame(row);
+    if (await finish(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.' }) === 'closed') await warnNeverCame(row);
 }
 
 /** Termina sin comprar ('held') o porque el proveedor no pudo entregar y devolvió el dinero ('failed'). */
 async function stop(row, status, reason) {
-    const changed = await update(row, { status, reason: reason.slice(0, 300), finished_at: NOW, ...(status === 'failed' ? { charged_usd: 0 } : {}) });
-    if (!changed) return; // mientras tanto se anuló
+    const tell = await finish(row, { status, reason: reason.slice(0, 300), ...(status === 'failed' ? { charged_usd: 0 } : {}) });
+    if (!tell) return;
     notifyOrder(row.order_id);
-    // Si el pedido ya se canceló o se devolvió, el equipo no tiene nada que hacer.
-    if (await orderState(row.order_id) === 'processing') { if (!(await twinTold(row.id))) await alertRow(row, status, reason); }
-    else await warnNeverCame(row);
+    if (tell === 'open') await alertRow(row, status, reason);
+    if (tell === 'closed') await warnNeverCame(row);
     if (/saldo/i.test(reason)) { balanceCheckedAt = 0; await warnLowBalance(); }
 }
 

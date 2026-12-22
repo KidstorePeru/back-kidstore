@@ -3,6 +3,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import EmbeddedPostgres from 'embedded-postgres';
@@ -31,8 +32,8 @@ before(async () => {
 }, { timeout: 90_000 });
 after(async () => {
     await pool?.end(); await pg.stop();
-    // Windows tarda un momento en soltar los archivos de la base: se reintenta en vez de dar la prueba por mala.
-    for (const d of [dir, MAIL]) rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
+    // Windows tarda un momento en soltar los archivos de la base: se reintenta (rmSync no lo hace, aunque se le pida).
+    for (const d of [dir, MAIL]) await rm(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -896,6 +897,41 @@ test('varias unidades que fallan por lo mismo: un solo aviso al equipo', async (
     await sleep(100);
     assert.equal(alerts().length - before, 1);
 });
+
+/** La unidad 1 termina con una hora ANTERIOR a las demás, pero se guarda después: así las dos podían creerse la primera. */
+async function slowFirstUnit(fn) {
+    await pool.query(`CREATE FUNCTION prueba_tarda() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.unit = 1 AND NEW.status IN ('held', 'failed') AND OLD.status <> NEW.status THEN
+            NEW.finished_at := NEW.finished_at - INTERVAL '1 second';
+            PERFORM pg_sleep(0.2);
+        END IF;
+        RETURN NEW; END $$`);
+    await pool.query('CREATE TRIGGER prueba_tarda BEFORE UPDATE ON supplier_orders FOR EACH ROW EXECUTE FUNCTION prueba_tarda()');
+    try { await fn(); } finally { await pool.query('DROP FUNCTION prueba_tarda CASCADE'); }
+}
+
+test('dos unidades fallan a la vez y la primera se guarda la última: un solo aviso', () => slowFirstUnit(async () => {
+    await turnOn();
+    const id = await order([{ ...RBX, quantity: 2, details: { gameName: 'nadie0000' } }]);
+    await A.queueAutoDelivery(id);
+    await run(2); await sleep(300);
+    assert.deepEqual((await rows(id)).map((r) => r.status), ['held', 'held']);
+    assert.equal(alerts().length, 1);
+}));
+
+test('ya marcado Entregado, dos unidades fallan a la vez y la primera se guarda la última: un solo aviso', () => slowFirstUnit(async () => {
+    await turnOn();
+    Sim.simReset({ delivery: 1e9 });
+    const id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id); await run(2);
+    assert.equal(await A.releaseAutoDelivery(id, { accept: ['running'], from: 'processing', to: 'delivered' }), 'ok');
+    await S.applyOrderStatus({ id, from: 'processing', status: 'delivered' });
+    await pool.query("UPDATE orders SET delivered_at = delivered_at - INTERVAL '1 minute' WHERE id = $1", [id]);
+    for (const o of Sim.simOrders()) o.status = 'failed';
+    await run(1); await sleep(300);
+    assert.deepEqual((await rows(id)).map((r) => r.status), ['failed', 'failed']);
+    assert.equal(alerts().filter((a) => /recarga automática falló/.test(a)).length, 1);
+}));
 
 /* ── Roblox ── */
 
