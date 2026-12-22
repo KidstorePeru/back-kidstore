@@ -1,9 +1,17 @@
 // Entregas automáticas: qué producto corresponde a qué paquete del proveedor y cuánto se puede pagar.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTO_GAMES, autoProduct, cleanUid, serverId, suggestPackage, samePackage, maxCostUsd } from '../src/lib/autoProducts.js';
+import { AUTO_GAMES, autoProduct, cleanGamepass, cleanRobloxUser, cleanUid, serverId, suggestPackage, samePackage, maxCostUsd } from '../src/lib/autoProducts.js';
 import { supplierMode } from '../src/lib/eyad.js';
 import { simCall, simReset } from '../src/lib/eyadSim.js';
+import { GAMEPASS_API, gamepassPackages } from '../src/lib/eyadGamepass.js';
+
+test('los juegos que el dueño no quiere tocar siguen a mano', () => {
+    assert.deepEqual(Object.keys(AUTO_GAMES), ['marvelrivals', 'hok', 'roblox', 'robloxpass']);
+    for (const no of ['lunita-300-uid', 'pase-mensual-uid', 'cristales-300', 'esquirla-980', 'fotogramas-60', 'wild-cores-425', 'pokecoins-550', 'tft-coins-575',
+        'pavos-1000', 'cuenta-1000-robux', 'grupo-1000-robux', 'roblox-plus', 'usuario-10000-robux']) assert.equal(autoProduct(no), null, no);
+});
+await import('./juegoConServidor.mjs'); // desde aquí hay también un juego de prueba que pide servidor
 
 const P = (name, price_usd = 1, extra = {}) => ({ id: `tpg_${name}`, name, price_usd, available: true, fulfillment: 'automatic', ...extra });
 
@@ -11,13 +19,16 @@ test('solo entran los productos que se entregan con el ID', () => {
     assert.equal(autoProduct('lattices-1000').game, 'marvelrivals');
     assert.equal(autoProduct('tokens-800').total, 830);
     assert.equal(autoProduct('lunita-300-uid').total, 330);
+    assert.equal(autoProduct('usuario-1000-robux').game, 'roblox');
+    assert.equal(autoProduct('gamepass-1000').game, 'robloxpass');
     for (const no of ['lunita-300', 'lunita-300-cuenta', 'pase-mensual', 'pavos-1000', 'club-fortnite', '', null, undefined, '__proto__']) assert.equal(autoProduct(no), null);
 });
 
 test('el catálogo simulado cubre todos los productos y cada uno cae en su cantidad exacta', async () => {
+    process.env.EYAD_SIMULADO = '1';
     simReset();
     for (const [game, g] of Object.entries(AUTO_GAMES)) {
-        const { data } = await simCall('/store/api/packages', { game: g.api });
+        const { data } = g.api === GAMEPASS_API ? await gamepassPackages(g.products.map((p) => p.total)) : await simCall('/store/api/packages', { game: g.api });
         const seen = new Set();
         for (const p of g.products) {
             const s = suggestPackage({ game, ...p }, data.packages);
@@ -55,6 +66,21 @@ test('ID del jugador: solo números, limpiando lo que se cuela al copiar', () =>
     assert.equal(cleanUid(' 123 456-789 '), '123456789');
     assert.equal(cleanUid('123456789\u200b'), '123456789');
     for (const no of ['', 'Pepe#123', '12', 'abc123456', '1'.repeat(21), null, undefined, '１２３４５６７']) assert.equal(cleanUid(no), null);
+});
+
+test('usuario de Roblox: con o sin @, nunca el nombre para mostrar', () => {
+    assert.equal(cleanRobloxUser(' @Ana_123 '), 'Ana_123');
+    assert.equal(cleanRobloxUser('builderman\u200b'), 'builderman');
+    for (const no of ['', 'Ana Pérez', 'José12', 'ab', '_ana', 'ana_', 'a_b_c', 'x'.repeat(21), 'https://www.roblox.com/users/1/profile', null, undefined]) assert.equal(cleanRobloxUser(no), null, String(no));
+});
+
+test('Gamepass: enlace o número, nunca otra página', () => {
+    for (const ok of ['https://www.roblox.com/game-pass/123456789/Mi-Pase?ref=x', 'roblox.com/es/game-pass/123456789', 'http://m.roblox.com/game-pass/123456789/', ' 123456789 ']) {
+        assert.equal(cleanGamepass(ok), '123456789', ok);
+    }
+    assert.equal(cleanGamepass('https://create.roblox.com/dashboard/creations/experiences/987654321/passes/123456789/sales'), '987654321 123456789');
+    for (const no of ['', '1000', 'hola', 'https://www.roblox.com/games/123456789', 'https://roblox.com.otra.com/game-pass/123456789', 'https://otra.com/game-pass/123456789',
+        'https://a@www.roblox.com/game-pass/123456789', 'https://www.roblox.com:8080/game-pass/123456789', 'https://www.roblox.com/game-pass/0123456789', null]) assert.equal(cleanGamepass(no), null, String(no));
 });
 
 test('servidor: etiqueta de la tienda → proveedor', () => {

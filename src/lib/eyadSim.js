@@ -3,6 +3,8 @@
 //   …0000 → el jugador no existe        …1111 → la compra falla y se devuelve
 //   …2222 → se queda «sin confirmar»    …3333 → la comprobación del ID no responde
 //   cualquier otro → se entrega en unos segundos
+// Roblox: igual con el final del usuario (Ana0000) o del número del Gamepass, que además tiene …4444 → otro precio y
+// …5555 → no está a la venta.
 import crypto from 'node:crypto';
 
 const pack = (game, name, price_usd, available = true) => {
@@ -16,6 +18,9 @@ const PACKS = {
     hok: [[80, 0.82], [240, 2.42], [400, 4.11], [560, 5.60], [800, 8.54], [830, 8.22], [1200, 12.78], [1245, 12.08],
         [2400, 25.37], [2508, 24.67], [4000, 42.28], [4180, 41.11], [8000, 84.55], [8360, 83.60]]
         .map(([n, p]) => pack('hok', `${n.toLocaleString('en-US')} Tokens`, p)).concat(pack('hok', 'Weekly Card', 0.84)),
+    roblox_username: [[80, 0.60], [100, 0.75], [500, 3.75], [1000, 7.49], [2000, 14.97], [5000, 37.41]]
+        .map(([n, p]) => pack('roblox_username', `${n} Robux`, p)),
+    // Ya no se vende con este proveedor: queda para probar un juego que pide servidor (tests/juegoConServidor.mjs).
     wuthering: [[60, 0.79], [330, 4.02], [1090, 12.14], [2240, 24.28], [3880, 40.12], [8080, 79.17]]
         .map(([n, p]) => pack('wuthering', `${n.toLocaleString('en-US')} Lunites`, p)).concat(pack('wuthering', 'Lunite Subscription', 4.02)),
 };
@@ -24,8 +29,11 @@ const SERVERS = { wuthering: ['asia', 'america', 'europe', 'sea', 'tw_hk_mo'] };
 let deliveryMs = 6_000;
 let balance = 100;
 let hook = null; // solo pruebas: (path, body, run) => respuesta, para simular cortes de conexión
+const quotes = new Map(); // Gamepass: quote_token -> { amount, usd, until }
 const orders = new Map(); // payment_reference -> pedido
-export function simReset({ balance: b = 100, delivery = 6_000, onCall = null } = {}) { balance = b; deliveryMs = delivery; hook = onCall; orders.clear(); }
+export function simReset({ balance: b = 100, delivery = 6_000, onCall = null } = {}) { balance = b; deliveryMs = delivery; hook = onCall; orders.clear(); quotes.clear(); }
+/** Solo pruebas: pasan los 90 segundos y las cotizaciones ya no valen. */
+export const simExpireQuotes = () => quotes.clear();
 export const simBalance = () => balance;
 export const simOrders = () => [...orders.values()];
 
@@ -35,9 +43,10 @@ const bad = (http, data) => ({ http, data });
 const money = (n) => Math.round(n * 10_000) / 10_000;
 
 function readOrder(o) {
+    const id = o.body.user_id ?? o.body.gamepass_link;
     if (o.status === 'processing' && Date.now() - o.at >= deliveryMs) {
-        if (ends(o.body.user_id, '1111')) { o.status = 'failed'; balance = money(balance + o.charged); o.charged = 0; }
-        else if (ends(o.body.user_id, '2222')) o.status = 'unknown';
+        if (ends(id, '1111')) { o.status = 'failed'; balance = money(balance + o.charged); o.charged = 0; }
+        else if (ends(id, '2222')) o.status = 'unknown';
         else o.status = 'completed';
     }
     return { success: o.status !== 'failed', order_id: o.id, status: o.status, charged_usd: o.charged, payment_reference: o.body.payment_reference,
@@ -45,11 +54,55 @@ function readOrder(o) {
         ...(o.status === 'failed' ? { message: 'Order failed. Please try again.', error: 'Order failed. Please try again.' } : {}) };
 }
 
+/** Robux por Gamepass: mismas respuestas que /store/api/robux-gamepass/* */
+function gamepass(action, body) {
+    const need = (n) => Math.ceil(n * 100 / 70);
+    if (action === 'status') {
+        const o = orders.get(body.payment_reference);
+        if (!o) return ok({ success: false, status: 'unknown', error: 'not_found', charged: null });
+        const s = readOrder(o).status;
+        return ok({ success: true, order_id: o.id, charged: o.charged.toFixed(2), sell_currency: 'USD', next_poll_seconds: 5,
+            status: { completed: 'pass_purchased', failed: 'failed_refunded', unknown: 'pending_review' }[s] || 'processing' });
+    }
+    if (action === 'quote') {
+        const n = body.amount;
+        if (body.mode !== 'receives' || !Number.isInteger(n) || n < 14 || n > 5000) return bad(400, { error: 'invalid_input' });
+        const token = `q-${crypto.randomBytes(6).toString('hex')}`, usd = money(n * 0.00625); // el ejemplo de su documentación: 1,000 = $6.25
+        quotes.set(token, { amount: n, usd, until: Date.now() + 90_000 });
+        return ok({ success: true, pass_price_robux: need(n), customer_receives_robux: n, sell_price: usd.toFixed(2), sell_currency: 'USD', quote_token: token });
+    }
+    const link = String(body.gamepass_link || '');
+    if (action === 'order') {
+        const prev = orders.get(body.payment_reference);
+        if (prev) {
+            return JSON.stringify(prev.body) === JSON.stringify(body)
+                ? ok({ success: true, order_id: prev.id, status: 'processing', charged: null, idempotent: true })
+                : bad(409, { error: 'reference_conflict' });
+        }
+    }
+    const q = quotes.get(body.quote_token);
+    if (!q || q.until < Date.now()) return bad(503, { error: 'verification_pending', not_charged: true });
+    if (action === 'check') {
+        if (ends(link, '3333')) return bad(503, { error: 'unavailable' });
+        if (ends(link, '0000')) return bad(400, { error: 'pass_not_found' });
+        const sale = !ends(link, '5555'), price = need(q.amount) + (ends(link, '4444') ? 100 : 0), valid = sale && price === need(q.amount);
+        return ok({ success: true, valid, is_for_sale: sale, actual_pass_price_robux: price, expected_pass_price_robux: need(q.amount), check_token: valid ? `c-${body.quote_token}` : null });
+    }
+    if (body.amount !== q.amount || body.check_token !== `c-${body.quote_token}`) return bad(409, { error: 'reference_conflict' });
+    if (q.usd > balance) return bad(402, { error: 'insufficient balance', not_charged: true });
+    balance = money(balance - q.usd);
+    const o = { id: crypto.randomBytes(16).toString('hex'), body: { ...body }, status: 'processing', charged: q.usd, at: Date.now() };
+    orders.set(body.payment_reference, o);
+    return ok({ success: true, order_id: o.id, status: 'verification_pending', charged: null, sell_currency: 'USD', next_poll_seconds: 5 });
+}
+
 export async function simCall(path, body) {
     return hook ? hook(path, body, () => run(path, body)) : run(path, body);
 }
 
 function run(path, body) {
+    const pass = path.match(/^\/store\/api\/robux-gamepass\/(quote|check|order|status)$/);
+    if (pass) return gamepass(pass[1], body);
     switch (path) {
         case '/store/api/balance': return ok({ partner: 'simulado', balance_usd: balance });
         case '/store/api/capabilities':
@@ -60,6 +113,10 @@ function run(path, body) {
             if (SERVERS[body.game] && !SERVERS[body.game].includes(body.server)) return bad(400, { valid: false, message: 'server must be one of the IDs returned by /store/api/games.' });
             if (ends(body.user_id, '3333')) return bad(503, { valid: null, supported: true, status: 'unavailable', message: 'Validation service unavailable. Retry later.' });
             if (ends(body.user_id, '0000')) return ok({ valid: false, supported: true, status: 'invalid', message: 'Invalid ID.' });
+            if (body.game === 'roblox_username') {
+                return ok({ valid: true, supported: true, status: 'verified', name: body.user_id,
+                    message: 'This Roblox account has reached its receive limit. Please try again later or use another account.' }); // sale siempre
+            }
             return ok({ valid: true, supported: true, status: 'verified', name: `Jugador${String(body.user_id).slice(-4)}`, region: '', region_verified: false });
         case '/store/api/order': {
             const prev = orders.get(body.payment_reference);

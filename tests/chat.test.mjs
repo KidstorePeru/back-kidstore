@@ -192,6 +192,14 @@ test('textos automáticos del resto de juegos', async () => {
     assert.ok(!autoText('delivered', { kind: 'uid', mode: 'uid', group: 'hoktokens' }).includes('Cómo activarlo'));
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'server', group: 'dcmejoras', link: 'https://discord.gg/abc' }).includes('discord.gg/abc'));
     assert.equal(autoText('access', { kind: 'uid', mode: 'group' }), null);
+    // Robux con solo el usuario: cita su usuario y no habla de UID ni pide el acceso
+    const user = autoText('confirmed', { kind: 'uid', mode: 'user', group: 'rbxusuario', epicId: 'Ana_123' });
+    assert.ok(user.includes('tus Robux a tu usuario de Roblox «Ana_123»') && !/UID|botón verde/.test(user));
+    assert.ok(autoText('delivered', { kind: 'uid', mode: 'user', group: 'rbxusuario' }).includes('Tus Robux ya están en tu cuenta'));
+    // Gamepass: los Robux no llegan al momento
+    for (const [lang, days] of [['ES', 'unos 5 días'], ['EN', 'about 5 days']]) {
+        for (const key of ['confirmed', 'delivered']) assert.ok(autoText(key, { kind: 'uid', mode: 'pass', group: 'rbxpass', lang }).includes(days), `${key} ${lang}`);
+    }
     assert.ok(autoText('delivered', { kind: 'wuwa', group: 'wwlunita' }).includes('Tu Lunita ya está en tu cuenta'));
 });
 

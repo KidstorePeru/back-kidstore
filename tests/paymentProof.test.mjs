@@ -116,7 +116,7 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
         'fotogramas-60': 'zzz', 'inter-knot-membership': 'zzz', 'lunita-300-cuenta': 'wuwa', 'lunita-300-uid': 'wuwa',
         'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft',
         'creditos-500': 'rocketleague', 'cuenta-500-robux': 'roblox', 'roblox-plus': 'roblox', 'roblox-plus-1000': 'roblox',
-        'grupo-1000-robux': 'roblox', 'discord-nitro-boost-mensual': 'discord', 'discord-nitro-boost-3-meses': 'discord',
+        'grupo-1000-robux': 'roblox', 'usuario-1000-robux': 'roblox', 'gamepass-1000': 'roblox', 'discord-nitro-boost-mensual': 'discord', 'discord-nitro-boost-3-meses': 'discord',
         'discord-mejoras-x14-1-mes': 'discord',
     };
     for (const [id, game] of Object.entries(keys)) assert.equal(proofFlowKeyFor(id), `flow:comprobante:${game}`, id);
@@ -132,6 +132,9 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     assert.equal(deliveryKind(['tokens-800']), 'uid');
     assert.equal(directMode(['tokens-800']), 'uid');
     assert.equal(directMode(['grupo-1000-robux']), 'group');
+    assert.equal(directMode(['usuario-1000-robux']), 'user');
+    assert.equal(directMode(['gamepass-1000']), 'pass');
+    assert.equal(deliveryKind(['usuario-80-robux']), 'uid'); // no se le pide el acceso a su cuenta
     assert.equal(directMode(['discord-nitro-boost-3-meses']), 'key');
     assert.equal(directMode(['discord-mejoras-x14-3-meses']), 'server');
     assert.equal(deliveryKind(['grupo-1000-robux', 'cuenta-500-robux']), 'roblox');

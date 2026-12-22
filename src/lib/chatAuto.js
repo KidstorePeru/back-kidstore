@@ -2,7 +2,7 @@
 // que el cliente siempre sepa qué sigue, sin esperar a que alguien del equipo conteste:
 //   received  — al llegar el comprobante (con aviso si estamos fuera de horario)
 //   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h;
-//               entregas sin acceso —UID, grupo de Roblox, código o servidor de Discord—: no pide nada)
+//               entregas sin acceso —UID, usuario o grupo de Roblox, Gamepass, código o servidor de Discord—: no pide nada)
 //   access    — el cliente envió el acceso
 //   club_code / club_access — Club de Fortnite Global: eligió activarlo con un código o con su cuenta
 //   delivered — pedido entregado (el acceso ya se borró)
@@ -32,7 +32,7 @@ const WHAT = {
           zzzfotogramas: 'tus Fotogramas', zzzpase: 'tu Inter-Knot Membership',
           wwlunita: 'tu Lunita', wwpase: 'tu Suscripción Mensual', wwlunitauid: 'tu Lunita', wwpaseuid: 'tu Suscripción Mensual',
           hoktokens: 'tus Tokens', tftcoins: 'tus TFT Coins', rlcreditos: 'tus Créditos de Rocket League',
-          rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux',
+          rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux', rbxusuario: 'tus Robux', rbxpass: 'tus Robux',
           dcnitro: 'tu Discord Nitro', dcprueba: 'tu prueba de Discord Nitro', dcmejoras: 'las mejoras (Server Boosts)',
           mixed: 'tu pedido' },
     EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass', fntienda: 'your shop gift',
@@ -43,7 +43,7 @@ const WHAT = {
           zzzfotogramas: 'your Monochrome', zzzpase: 'your Inter-Knot Membership',
           wwlunita: 'your Lunite', wwpase: 'your Monthly Subscription', wwlunitauid: 'your Lunite', wwpaseuid: 'your Monthly Subscription',
           hoktokens: 'your Tokens', tftcoins: 'your TFT Coins', rlcreditos: 'your Rocket League Credits',
-          rbxrobux: 'your Robux', rbxplus: 'your Roblox Plus', rbxgrupo: 'your Robux',
+          rbxrobux: 'your Robux', rbxplus: 'your Roblox Plus', rbxgrupo: 'your Robux', rbxusuario: 'your Robux', rbxpass: 'your Robux',
           dcnitro: 'your Discord Nitro', dcprueba: 'your Discord Nitro trial', dcmejoras: 'the Server Boosts',
           mixed: 'your order' },
 };
@@ -61,6 +61,7 @@ const DONE = {
           hoktokens: 'Tus Tokens ya están en tu cuenta', tftcoins: 'Tus TFT Coins ya están en tu cuenta',
           rlcreditos: 'Tus Créditos ya están en tu cuenta', rbxrobux: 'Tus Robux ya están en tu cuenta',
           rbxplus: 'Tu Roblox Plus ya está activo en tu cuenta', rbxgrupo: 'Te enviamos tus Robux desde el grupo',
+          rbxusuario: 'Tus Robux ya están en tu cuenta', rbxpass: 'Ya compramos tu Gamepass. Roblox deja los Robux como pendientes y te los acredita en unos 5 días',
           dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Arriba en este chat tienes el link para activar tu Discord Nitro de 3 meses',
           dcmejoras: 'Las mejoras ya están aplicadas en tu servidor',
           mixed: 'Tu pedido ya fue entregado' },
@@ -77,6 +78,7 @@ const DONE = {
           hoktokens: 'Your Tokens are in your account', tftcoins: 'Your TFT Coins are in your account',
           rlcreditos: 'Your Credits are in your account', rbxrobux: 'Your Robux are in your account',
           rbxplus: 'Your Roblox Plus is active on your account', rbxgrupo: 'We sent your Robux from the group',
+          rbxusuario: 'Your Robux are in your account', rbxpass: 'We bought your Gamepass. Roblox holds the Robux as pending and credits them in about 5 days',
           dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Your link to activate your 3-month Discord Nitro is above in this chat',
           dcmejoras: 'The boosts are applied to your server',
           mixed: 'Your order was delivered' },
@@ -176,6 +178,12 @@ const T = {
             ? (mode === 'group'
               ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
+              : mode === 'user'
+              ? `✅ ¡Pago confirmado! Ya estamos enviando ${what} a tu usuario de Roblox${epicId ? ` «${epicId}»` : ''}.\n\n` +
+                'No necesitamos tu contraseña: no tienes que hacer nada más. Normalmente llegan en pocos minutos; te avisamos aquí apenas estén en tu cuenta.'
+              : mode === 'pass'
+              ? '✅ ¡Pago confirmado! Ya estamos comprando tu Gamepass de Roblox.\n\n' +
+                'Déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días. No necesitamos tu contraseña.'
               : mode === 'key'
               ? `✅ ¡Pago confirmado! En breve te dejamos aquí mismo el link para activar ${what} de 3 meses.\n\n` +
                 `${NITRO.ES.steps}\n\n${NITRO.ES.rules}\n\nNo necesitamos tu cuenta ni tu contraseña.`
@@ -242,6 +250,12 @@ const T = {
             ? (mode === 'group'
               ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
+              : mode === 'user'
+              ? `✅ Payment confirmed! We're sending ${what} to your Roblox username${epicId ? ` "${epicId}"` : ''}.\n\n` +
+                "We don't need your password: you don't have to do anything else. They usually arrive within minutes; we'll let you know here as soon as they're in your account."
+              : mode === 'pass'
+              ? "✅ Payment confirmed! We're buying your Roblox Gamepass.\n\n" +
+                "Keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days. We don't need your password."
               : mode === 'key'
               ? `✅ Payment confirmed! We'll leave the link to activate ${what} (3 months) right here shortly.\n\n` +
                 `${NITRO.EN.steps}\n\n${NITRO.EN.rules}\n\nWe don't need your account or your password.`
@@ -297,7 +311,7 @@ const T = {
 
 /**
  * Texto de un mensaje automático (exportado para las pruebas).
- * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'group'|'key'|'server'|null,
+ * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'user'|'pass'|'group'|'key'|'server'|null,
  *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean }} o
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */

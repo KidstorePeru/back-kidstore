@@ -20,7 +20,7 @@ const audit = (action, detail) => pool.query('INSERT INTO admin_audit (action, d
 
 export const playerCheckController = async (req, res) => {
     const { product, uid, server } = req.body || {};
-    if (typeof product !== 'string' || typeof uid !== 'string' || (server != null && typeof server !== 'string') || uid.length > 60) {
+    if (typeof product !== 'string' || typeof uid !== 'string' || (server != null && typeof server !== 'string') || uid.length > 300) {
         return res.status(400).json({ success: false, error: 'Datos no válidos.' });
     }
     try {
@@ -54,7 +54,7 @@ export const getAutoController = async (req, res) => {
             spentToday(),
             pool.query(
                 `SELECT s.id, s.order_id AS db_id, o.order_id, o.status AS order_status, o.form_data->>'name' AS customer, i.name AS product, s.product_id,
-                        s.unit, i.quantity, s.user_id, s.server, s.player_name, s.package_name, s.status, s.reason, s.charged_usd, s.max_usd,
+                        s.game, s.unit, i.quantity, s.user_id, s.server, s.player_name, s.package_name, s.status, s.reason, s.charged_usd, s.max_usd,
                         s.reference, s.supplier_order_id, s.simulated, s.created_at, s.finished_at,
                         NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id) AS last,
                         COALESCE(GREATEST(o.delivered_at, o.refunded_at) > s.created_at, FALSE) AS closed
@@ -84,7 +84,7 @@ export const getAutoController = async (req, res) => {
         res.json({
             success: true, mode, settings, defaults: DEFAULTS, balance: balance.usd, balanceError: balance.error || null, spentToday: spent, games,
             recent: recent.rows.map((r) => ({
-                id: String(r.id), dbId: String(r.db_id), orderId: r.order_id, orderStatus: r.order_status, customer: r.customer, product: r.product,
+                id: String(r.id), game: r.game, dbId: String(r.db_id), orderId: r.order_id, orderStatus: r.order_status, customer: r.customer, product: r.product,
                 productId: r.product_id, unit: r.unit, quantity: r.quantity, uid: r.user_id, server: r.server, player: r.player_name,
                 pack: r.package_name, status: r.status, reason: r.reason, charged: r.charged_usd == null ? null : Number(r.charged_usd),
                 max: Number(r.max_usd), reference: r.reference, supplierId: r.supplier_order_id, simulated: r.simulated,
@@ -169,7 +169,7 @@ const WHY = {
     paused: 'Las entregas automáticas están en pausa.',
     status: 'El pedido debe estar en «Pagado · por entregar».',
     row: 'Esa recarga ya cambió (está en curso, llegó o se hizo a mano). Revisa cómo quedó.',
-    fix: 'Ese ID no es válido (solo números) o falta el servidor. Revísalo e inténtalo otra vez.',
+    fix: 'Ese dato no es válido. Revísalo e inténtalo otra vez.',
     nothing: 'No hay nada que volver a intentar: ese juego está apagado, o la recarga ya está en curso o completada.',
 };
 export const retryAutoController = async (req, res) => {
@@ -179,7 +179,7 @@ export const retryAutoController = async (req, res) => {
     if (row !== undefined && !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: WHY.row });
     let fix = null;
     if (uid !== undefined) {
-        if (row === undefined || typeof uid !== 'string' || uid.length > 60 || (server != null && (typeof server !== 'string' || server.length > 20))) {
+        if (row === undefined || typeof uid !== 'string' || uid.length > 300 || (server != null && (typeof server !== 'string' || server.length > 20))) {
             return res.status(400).json({ success: false, error: WHY.fix });
         }
         fix = { uid, server: server || null };

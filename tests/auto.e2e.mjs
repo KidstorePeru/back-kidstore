@@ -33,6 +33,7 @@ after(async () => { await pool?.end(); await pg.stop(); rmSync(dir, { recursive:
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { suggestPackage, AUTO_GAMES } = await import('../src/lib/autoProducts.js');
+await import('./juegoConServidor.mjs');
 async function turnOn(extra = {}) {
     for (const [id, g] of Object.entries(AUTO_GAMES)) {
         const packs = await A.getPacks(g.api);
@@ -42,6 +43,8 @@ async function turnOn(extra = {}) {
 }
 let n = 1000;
 const HOK = { product_id: 'tokens-240', name: '240 Tokens', price: 12.9, quantity: 1, details: { uid: '123456789' } };
+const RBX = { product_id: 'usuario-1000-robux', name: '1.000 Robux', price: 37.9, quantity: 1, details: { gameName: '@Ana_123' } };
+const PASS = { product_id: 'gamepass-1000', name: '1.000 Robux', price: 38.57, quantity: 1, details: { link: 'https://www.roblox.com/game-pass/123456789/Mi-Pase' } };
 async function order(items = [HOK], o = {}) {
     const sum = items.reduce((a, i) => a + i.price * i.quantity, 0);
     const r = await pool.query(
@@ -187,7 +190,13 @@ test('ID inexistente, ID con letras, sin servidor o demasiadas unidades: no se c
     await turnOn();
     const cases = [
         [{ ...HOK, details: { uid: '777700000' } }, /No existe un jugador/],
-        [{ ...HOK, details: { uid: 'Pepe#12' } }, /no es un número/],
+        [{ ...HOK, details: { uid: 'Pepe#12' } }, /ID de jugador no es válido: solo lleva números/],
+        [{ ...RBX, details: { gameName: 'Ana0000' } }, /No existe una cuenta de Roblox con el usuario Ana0000/],
+        [{ ...RBX, details: { gameName: 'Ana Pérez' } }, /usuario de Roblox no es válido/],
+        [{ ...PASS, details: { link: 'https://www.roblox.com/games/123' } }, /enlace del Gamepass no es válido/],
+        [{ ...PASS, details: { link: '123450000' } }, /No se encontró el Gamepass/],
+        [{ ...PASS, details: { link: '123454444' } }, /cuesta 1529 Robux y debe costar 1429/],
+        [{ ...PASS, details: { link: '123455555' } }, /no está a la venta/],
         [{ product_id: 'lunita-60-uid', name: '60 Lunita', price: 4.99, quantity: 1, details: { uid: '900000001' } }, /servidor/],
         [{ ...HOK, quantity: 6 }, /más de 5/],
     ];
@@ -816,6 +825,165 @@ test('una compra enviada hace más de un día que el proveedor no conoce: no se 
     await run(3);
     assert.equal(Sim.simOrders().length, 0);
     assert.equal((await rows(id))[0].status, 'held');
+});
+
+test('el catálogo del proveedor se cae: se compra con la última lectura, y el precio máximo sigue mandando', async () => {
+    await turnOn();
+    const real = Date.now;
+    try {
+        for (const [limit, end] of [[1, 'completed'], [0, 'held']]) {
+            Sim.simReset({ delivery: 0, onCall: async (p, b, go) => (p.endsWith('/packages') ? { http: 504, data: {} }
+                : p.endsWith('/order') && !limit ? { http: 200, data: { success: false, status: 'failed', no_order: true, error: 'Live price above max_charge_usd' } } : go()) });
+            const id = await order();
+            await A.queueAutoDelivery(id);
+            Date.now = () => real() + 6 * 60_000; // la lectura guardada ya venció
+            await run();
+            Date.now = real;
+            assert.equal((await rows(id))[0].status, end);
+        }
+    } finally { Date.now = real; }
+});
+
+test('el servidor se reinicia con el catálogo caído: usa la última lista de precios guardada', async () => {
+    await turnOn();
+    await sleep(100); // se guarda sin esperar
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/packages') ? { http: 504, data: {} } : go()) });
+    A.clearCatalog();
+    await A.restoreCatalog();
+    assert.ok(A.catalogState('hok').packs.length > 5);
+    const real = Date.now;
+    const id = await order();
+    await A.queueAutoDelivery(id);
+    try { Date.now = () => real() + 6 * 60_000; await run(); } finally { Date.now = real; }
+    assert.equal(await status(id), 'delivered');
+});
+
+test('varias unidades que fallan por lo mismo: un solo aviso al equipo', async () => {
+    await turnOn();
+    const before = alerts().length;
+    const id = await order([{ ...RBX, quantity: 3, details: { gameName: 'nadie0000' } }]);
+    await A.queueAutoDelivery(id);
+    await run(2);
+    assert.deepEqual((await rows(id)).map((r) => r.status), ['held', 'held', 'held']);
+    await sleep(100);
+    assert.equal(alerts().length - before, 1);
+});
+
+/* ── Roblox ── */
+
+test('Roblox con solo el usuario: se compra como las demás, sin la @', async () => {
+    await turnOn();
+    const id = await order([RBX], { form: { gameName: '@Ana_123' } });
+    await A.queueAutoDelivery(id);
+    await run();
+    const [r] = await rows(id);
+    assert.equal(r.status, 'completed');
+    assert.equal(r.player_name, 'Ana_123');
+    const { body } = Sim.simOrders()[0];
+    assert.equal(body.game, 'roblox_username'); assert.equal(body.user_id, 'Ana_123'); assert.ok(!('server' in body));
+    assert.equal(await status(id), 'delivered');
+});
+
+test('Roblox: la cuenta no pudo recibirlos → se avisa con qué hacer; se corrige el usuario y llega', async () => {
+    await turnOn();
+    const id = await order([{ ...RBX, details: { gameName: 'Ana1111' } }], { form: { gameName: 'Ana1111' } });
+    await A.queueAutoDelivery(id);
+    await run();
+    const [r] = await rows(id);
+    assert.equal(r.status, 'failed');
+    assert.match(r.reason, /No te cobraron\. Puede ser porque la cuenta .* ofrécele Vía Cuenta/);
+    assert.match((await A.queueAutoDelivery(id, { retry: true, row: Number(r.id), fix: { uid: 'Ana Pérez' } })).reason, /^Ese usuario de Roblox no es válido/);
+    assert.equal((await A.queueAutoDelivery(id, { retry: true, row: Number(r.id), fix: { uid: '@Ana_2' } })).queued, 1);
+    await run();
+    assert.equal(await status(id), 'delivered');
+    assert.equal(Sim.simOrders().at(-1).body.user_id, 'Ana_2');
+    const o = (await pool.query('SELECT o.form_data, i.details FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.id = $1', [id])).rows[0];
+    assert.equal(o.form_data.gameName, 'Ana_2'); assert.deepEqual(o.details, { gameName: 'Ana_2' }); // no aparece un «uid» que nadie usa
+});
+
+test('Gamepass: cotiza, comprueba el pase y lo compra al precio cotizado', async () => {
+    await turnOn();
+    const id = await order([PASS]);
+    await A.queueAutoDelivery(id);
+    await run();
+    const [r] = await rows(id);
+    assert.equal(r.status, 'completed');
+    assert.equal(Number(r.charged_usd), 6.25);
+    const { body } = Sim.simOrders()[0];
+    assert.deepEqual(Object.keys(body), ['payment_reference', 'mode', 'amount', 'gamepass_link', 'quote_token', 'check_token']); // un campo de más y lo rechazan
+    assert.equal(body.amount, 1000); assert.equal(body.gamepass_link, '123456789');
+    assert.equal(await status(id), 'delivered');
+    assert.match((await chat(id)).map((m) => m.body).join('\n'), /unos 5 días/);
+});
+
+test('Gamepass: se corta después de que lo aceptaron → no se compra dos veces, aunque la cotización ya venció', async () => {
+    await turnOn();
+    let cut = true;
+    Sim.simReset({ delivery: 0, onCall: async (path, _b, go) => { const r = go(); if (path.endsWith('/order') && cut) { cut = false; Sim.simExpireQuotes(); return { http: 0, data: {} }; } return r; } });
+    const id = await order([PASS]);
+    await A.queueAutoDelivery(id);
+    await run();
+    assert.equal(Sim.simOrders().length, 1);
+    assert.equal(Sim.simBalance(), 93.75);
+    assert.equal(await status(id), 'delivered');
+});
+
+test('Gamepass: se corta ANTES de llegar y la cotización vence → se cotiza otra vez, con otra referencia, y se compra una sola vez', async () => {
+    await turnOn();
+    const refs = [];
+    let cut = true;
+    Sim.simReset({ delivery: 0, onCall: async (path, b, go) => {
+        if (path.endsWith('/order')) { refs.push(b.payment_reference); if (cut) { cut = false; Sim.simExpireQuotes(); return { http: 0, data: {} }; } }
+        return go();
+    } });
+    const id = await order([PASS]);
+    await A.queueAutoDelivery(id);
+    await run(8);
+    assert.equal(refs[0], refs[1]); // primero se repite la misma, por si había llegado
+    assert.notEqual(refs[1], refs[2]);
+    assert.equal(refs.length, 3);
+    assert.equal(Sim.simOrders().length, 1);
+    assert.equal(await status(id), 'delivered');
+});
+
+test('Gamepass en revisión en el proveedor: se espera, nunca se vuelve a comprar', async () => {
+    await turnOn();
+    const id = await order([{ ...PASS, details: { link: '123452222' } }]);
+    await A.queueAutoDelivery(id);
+    await run(5);
+    assert.equal((await rows(id))[0].status, 'processing');
+    assert.equal(Sim.simOrders().length, 1);
+    assert.equal(await status(id), 'processing');
+});
+
+test('Gamepass en pausa en el proveedor: no se compra, se dice por qué y la tienda no frena al cliente', async () => {
+    await turnOn();
+    Sim.simReset({ delivery: 0, onCall: async (path, _b, go) => (path.includes('robux-gamepass') ? { http: 503, data: { error: 'gamepass_paused' } } : go()) });
+    const id = await order([PASS]);
+    await A.queueAutoDelivery(id);
+    await run(2);
+    const [r] = await rows(id);
+    assert.equal(r.status, 'held'); // sin esperar 15 minutos: la pausa puede durar días
+    assert.match(r.reason, /en pausa los Robux por Gamepass/);
+    assert.equal((await A.checkPlayer({ product: 'gamepass-1000', uid: '123456789' })).status, 'unavailable');
+    A.clearCatalog();
+    assert.equal(await A.getPacks(AUTO_GAMES.robloxpass.api), null);
+    assert.match(A.catalogState(AUTO_GAMES.robloxpass.api).error, /en pausa/);
+});
+
+test('comprobar la cuenta y el Gamepass en la tienda', async () => {
+    await turnOn();
+    const user = (uid) => A.checkPlayer({ product: 'usuario-80-robux', uid });
+    assert.deepEqual(await user('@Ana_123'), { enabled: true, status: 'valid', name: 'Ana_123' });
+    assert.equal((await user('Ana0000')).status, 'invalid');
+    assert.equal((await user('Ana Pérez')).status, 'format');
+    const pass = (uid, n = 1000) => A.checkPlayer({ product: `gamepass-${n}`, uid });
+    assert.equal((await pass('https://www.roblox.com/game-pass/123456789/x')).status, 'valid');
+    assert.deepEqual(await pass('123454444'), { enabled: true, status: 'invalid', why: 'price', now: 1529, need: 1429 });
+    assert.deepEqual(await pass('123454444', 500), { enabled: true, status: 'invalid', why: 'price', now: 815, need: 715 }); // depende de la cantidad
+    assert.equal((await pass('123455555')).why, 'sale');
+    assert.equal((await pass('123450000')).why, 'missing');
+    assert.equal((await pass('https://www.roblox.com/games/123456789')).status, 'format');
 });
 
 test('comprobar al jugador en la tienda', async () => {

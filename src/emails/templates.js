@@ -543,6 +543,7 @@ const STATUS_T = {
             club: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a renovar tu Club?</strong> Cuando termine, en ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, lo activas tú mismo a cualquier hora. Conectas tu Epic con un código, sin darnos tu contraseña. <strong style="color:#171b2a;">Espera a que termine el que tienes ahora:</strong> si compras otro antes, pierdes el nuevo y no hay reembolso.`,
         },
         clubCode: '🎟️ Tu código del Club está en el chat de tu pedido. Si todavía no lo canjeaste, ábrelo y toca <strong style="color:#171b2a;">«Canjear mi código»</strong>: ya está pagado y vale hasta que se active. Si ahora tienes un Club activo, espera a que termine antes de canjearlo: solo puede haber uno a la vez por cuenta.',
+        passWait: 'Ya compramos tu Gamepass. <strong style="color:#171b2a;">Roblox deja los Robux como pendientes y te los acredita en unos 5 días.</strong>',
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
     },
@@ -636,6 +637,7 @@ const STATUS_T = {
             club: (link) => `<strong style="color:#171b2a;">⚡ Renewing your Crew?</strong> When it ends, on ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you activate it yourself at any hour. You connect your Epic with a code, without giving us your password. <strong style="color:#171b2a;">Wait until your current one ends:</strong> if you buy another before that, you lose the new one and there's no refund.`,
         },
         clubCode: '🎟️ Your Crew code is in your order chat. If you haven\'t redeemed it yet, open it and tap <strong style="color:#171b2a;">“Redeem my code”</strong>: it\'s already paid for and valid until it\'s activated. If you have an active Crew right now, wait until it ends before redeeming it: an account can only have one at a time.',
+        passWait: 'We bought your Gamepass. <strong style="color:#171b2a;">Roblox holds the Robux as pending and credits them in about 5 days.</strong>',
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
@@ -674,6 +676,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof && kind === 'uid' && mode === 'key' ? LEAD(T.keyLink) : ''}
+        ${status === 'delivered' && kind === 'uid' && mode === 'pass' ? LEAD(T.passWait) : ''}
         ${status === 'delivered' && proof && clubCode ? LEAD(T.clubCode) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}

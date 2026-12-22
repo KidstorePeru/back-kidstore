@@ -12,7 +12,9 @@
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { supplierCall, supplierMode } from './eyad.js';
-import { AUTO_GAMES, autoProduct, cleanUid, serverId, samePackage, maxCostUsd } from './autoProducts.js';
+import { AUTO_GAMES, autoProduct, badId, cleanId, idField, serverId, samePackage, maxCostUsd } from './autoProducts.js';
+import { GAMEPASS_API, checkGamepass, gamepassPackages, gamepassStatus, orderGamepass } from './eyadGamepass.js';
+import { robloxProfile } from './robloxUser.js';
 import { applyOrderStatus } from './orderStatus.js';
 import { addMessage } from './chat.js';
 import { notifyOrder } from './chatBus.js';
@@ -33,6 +35,7 @@ const OPEN = ['held', 'failed', 'cancelled']; // no se compró: se puede reinten
 const LOCK_SPEND = 7_202_612;            // candado del gasto diario (dos compras a la vez no se pasan del límite)
 
 const usd = (n) => `$${Number(n).toFixed(2)}`;
+const isGamepass = (game) => AUTO_GAMES[game].api === GAMEPASS_API; // se cotiza, se compra y se consulta aparte
 
 /* ── Ajustes ───────────────────────────────────────────────────────────────── */
 
@@ -46,7 +49,7 @@ export const DEFAULTS = {
 
 /** Ajustes y juegos: { ...DEFAULTS, games: { hok: { on, packs: { 'tokens-80': { id, name } } } } }. Todo empieza apagado. */
 export async function loadConfig(db = pool) {
-    const r = await db.query('SELECT key, value FROM supplier_config');
+    const r = await db.query("SELECT key, value FROM supplier_config WHERE key NOT LIKE 'packs:%'");
     const main = r.rows.find((x) => x.key === 'main')?.value || {};
     const games = {};
     for (const id of Object.keys(AUTO_GAMES)) {
@@ -74,13 +77,16 @@ export function getPacks(api, { maxAgeMs = 5 * 60_000 } = {}) {
     if (c.loading) return c.loading;
     if (c.error && Date.now() - c.errorAt < 15_000) return Promise.resolve(null); // recién falló: no insistir
     const loading = chain = chain.then(async () => {
-        const { http, data } = await supplierCall('/store/api/packages', { game: api });
+        const { http, data } = api === GAMEPASS_API
+            ? await gamepassPackages(AUTO_GAMES.robloxpass.products.map((p) => p.total))
+            : await supplierCall('/store/api/packages', { game: api });
         const { at, packs } = catalog.get(api) || {};
         if (http === 200 && Array.isArray(data.packages)) {
             const list = data.packages
                 .filter((p) => p && p.id && p.name && Number(p.price_usd) > 0)
                 .map((p) => ({ id: String(p.id), name: String(p.name), price_usd: Number(p.price_usd), available: p.available !== false, fulfillment: String(p.fulfillment || '') }));
             catalog.set(api, { at: Date.now(), packs: list });
+            saveConfig(packsKey(api), { at: Date.now(), packs: list }).catch(() => {});
             return list;
         }
         catalog.set(api, { at, packs, error: supplierError(http, data), errorAt: Date.now() });
@@ -94,6 +100,15 @@ export const catalogState = (api) => {
     return { packs: c.packs || null, at: c.at || null, loading: !!c.loading, error: c.error || null };
 };
 export const clearCatalog = () => catalog.clear();
+const packsKey = (api) => `packs:${supplierMode()}:${api}`;
+/** Al arrancar: la última lista de precios que se leyó, mientras llega la de hoy (su catálogo a veces no responde). */
+export async function restoreCatalog() {
+    const r = await pool.query('SELECT key, value FROM supplier_config WHERE key = ANY($1)', [Object.values(AUTO_GAMES).map((g) => packsKey(g.api))]);
+    for (const { key, value } of r.rows) {
+        const api = key.split(':')[2];
+        if (!catalog.has(api) && Array.isArray(value?.packs)) catalog.set(api, { at: value.at, packs: value.packs });
+    }
+}
 
 /** Motivo en palabras claras (para el panel y los avisos). */
 function supplierError(http, data = {}) {
@@ -104,6 +119,7 @@ function supplierError(http, data = {}) {
     if (/insufficient balance/i.test(text) || data.code === 'INSUFFICIENT_BALANCE') return 'No alcanza el saldo en EyadStore.';
     if (/daily spend cap/i.test(text) || data.code === 'DAILY_CAP_EXCEEDED') return 'Se llegó al límite diario puesto en EyadStore.';
     if (/max_charge/i.test(text) || data.code === 'PRICE_CAP_EXCEEDED') return 'El precio subió por encima de lo permitido.';
+    if (/gamepass_paused/i.test(JSON.stringify(data))) return 'EyadStore tiene en pausa los Robux por Gamepass.';
     if (/unavailable|cannot be filled/i.test(text) || data.code === 'SOURCE_UNAVAILABLE') return 'El paquete no está disponible ahora mismo.';
     if (/invalid (player|account)|user_id|server/i.test(text)) return 'El proveedor no aceptó el ID o el servidor del jugador.';
     return text ? `EyadStore respondió: ${text.slice(0, 160)}` : `EyadStore respondió con un error (${http}).`;
@@ -133,37 +149,57 @@ let checkWindow = { at: 0, n: 0 };
 const CHECKS_PER_MIN = 20; // el proveedor limita las llamadas por minuto: se reserva la mayoría para las compras
 
 /**
- * @returns {Promise<{ enabled: false } | { enabled: true, status: 'valid'|'invalid'|'format'|'unavailable', name?: string }>}
+ * @returns {Promise<{ enabled: false } | { enabled: true, status: 'valid'|'invalid'|'format'|'unavailable', name?: string,
+ *   display?: string, avatar?: string|null, why?: 'missing'|'sale'|'price', now?: number, need?: number }>}
  *   enabled: false = ese producto no se entrega solo: la tienda funciona como siempre.
+ *   Roblox: display y avatar = cómo se ve esa cuenta.
+ *   Gamepass: why = por qué no se puede comprar (cuesta `now` Robux y debe costar `need`).
  */
 export async function checkPlayer({ product, uid, server }) {
     const p = autoProduct(product);
     if (!p || supplierMode() === 'off') return { enabled: false };
     const cfg = await loadConfig();
     if (cfg.paused || !cfg.games[p.game].on || !cfg.games[p.game].packs[p.slug]) return { enabled: false };
-    const id = cleanUid(uid), srv = serverId(p.game, server);
+    const id = cleanId(p.game, uid), srv = serverId(p.game, server);
     if (!id || srv === null) return { enabled: true, status: 'format' };
-    const key = `${p.game}|${id}|${srv || ''}`;
+    const pass = isGamepass(p.game);
+    const key = `${pass ? p.slug : p.game}|${id}|${srv || ''}`;
     const hit = checks.get(key);
     if (hit && Date.now() - hit.at < (hit.result.status === 'valid' ? 10 : 1) * 60_000) return hit.result;
     if (Date.now() - checkWindow.at > 60_000) checkWindow = { at: Date.now(), n: 0 };
     if (++checkWindow.n > CHECKS_PER_MIN) return { enabled: true, status: 'unavailable' };
-    const v = await validatePlayer(p.game, id, srv, 12_000);
-    const result = v.valid === true ? { enabled: true, status: 'valid', name: v.name }
-        : { enabled: true, status: v.valid === false ? 'invalid' : 'unavailable' };
-    if (result.status !== 'unavailable') checks.set(key, { at: Date.now(), result });
+    const [v, profile] = await Promise.all([
+        validatePlayer(p, id, srv, pass ? 8_000 : 12_000),
+        p.game === 'roblox' && supplierMode() === 'live' ? robloxProfile(id) : null,
+    ]);
+    const { name, why, now, need } = v;
+    const result = v.valid === true ? { enabled: true, status: 'valid', name, ...profile }
+        : v.valid === false ? { enabled: true, status: 'invalid', ...(why ? { why, now, need } : {}) }
+        : { enabled: true, status: 'unavailable' };
+    // Un Gamepass se corrige en un momento (el precio, ponerlo a la venta): siempre se mira de nuevo.
+    if (result.status !== 'unavailable' && !why) checks.set(key, { at: Date.now(), result });
     if (checks.size > 2000) for (const k of [...checks.keys()].slice(0, 1000)) checks.delete(k);
     return result;
 }
 
-/** valid: true | false | null (no se pudo comprobar: no significa que el ID esté mal). */
-async function validatePlayer(game, userId, server, timeoutMs = 30_000) {
-    const { http, data } = await supplierCall('/store/api/validate',
-        { game: AUTO_GAMES[game].api, user_id: userId, ...(server ? { server } : {}) }, { timeoutMs });
+/** valid: true | false | null (no se pudo comprobar: no significa que el ID esté mal). `fatal`: no sirve esperar.
+ *  Gamepass: trae además su precio de ahora (`usd`) y los permisos para comprarlo (`tokens`, valen 90 segundos). */
+async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
+    const { game, total } = product, g = AUTO_GAMES[game];
+    const unknown = ({ http, data }) => ({ valid: null, fatal: [401, 403, 404].includes(http) || /gamepass_paused/i.test(JSON.stringify(data)), reason: supplierError(http, data) });
+    if (isGamepass(game)) {
+        const c = await checkGamepass(total, userId, { timeoutMs });
+        if (c.valid === null) return unknown(c);
+        return { ...c, reason: c.why === 'sale' ? 'El Gamepass no está a la venta: pídele que lo ponga en venta y pulsa Reintentar.'
+            : c.why === 'price' ? `El Gamepass cuesta ${c.now} Robux y debe costar ${c.need}: pídele que lo cambie y pulsa Reintentar.`
+            : 'No se encontró el Gamepass: su juego debe ser público, o que envíe el enlace del pase en el Creator Dashboard.' };
+    }
+    const { http, data } = await supplierCall('/store/api/validate', { game: g.api, user_id: userId, ...(server ? { server } : {}) }, { timeoutMs });
+    // Roblox: con `valid: true` añade «has reached its receive limit», pero en TODAS las cuentas (7 de 7, dic 2026): no dice nada.
     if (http === 200 && data.valid === true) return { valid: true, name: String(data.name || '').trim().slice(0, 80) };
     if (http === 200 && data.valid === false) return { valid: false };
     if (http === 400) return { valid: false, reason: supplierError(http, data) };
-    return { valid: null, fatal: http === 401 || http === 403 || http === 404, reason: supplierError(http, data) };
+    return unknown({ http, data });
 }
 
 /** ¿Qué productos se comprarían solos al confirmar el pago? Devuelve una función para usar en la lista del panel. */
@@ -225,8 +261,11 @@ async function stillNeeded(row, db = pool, lock = '') {
            FROM supplier_orders s JOIN orders o ON o.id = s.order_id WHERE s.id = $1 ${lock}`, [row.id]);
     return r.rows[0]?.yes === true;
 }
-/** ID y servidor del jugador para ese producto. uid null = no es un número · server null = falta o no existe. */
-const targetOf = (game, details, form) => ({ uid: cleanUid(details?.uid ?? form?.uid), server: serverId(game, details?.server ?? form?.server) });
+/** ID y servidor del jugador para ese producto. uid null = no es válido · server null = falta o no existe. */
+const targetOf = (game, details, form) => {
+    const f = idField(game);
+    return { uid: cleanId(game, details?.[f] ?? form?.[f]), server: serverId(game, details?.server ?? form?.server) };
+};
 const newRef = (orderNumber, itemId, unit) => `KS-${orderNumber}-${itemId}-${unit}-${crypto.randomBytes(5).toString('hex')}`;
 const sameTarget = (row, t) => row.user_id === t.uid && (row.server || '') === (t.server || '');
 /** ¿El ID del pedido ya no es el de esta compra? (lo corrigieron después de pedirla). Devuelve el nuevo, o null. */
@@ -278,15 +317,17 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
             if (!only) return { queued: 0, held: 0, why: 'row' };
         }
         if (fix) {
-            const row = only, uid = cleanUid(fix.uid);
-            if (!uid || (fix.server && !serverId(row.game, fix.server))) return { queued: 0, held: 0, why: 'fix' };
+            const row = only, uid = cleanId(row.game, fix.uid), f = idField(row.game);
+            if (!uid) return { queued: 0, held: 0, why: 'fix', reason: `Ese ${badId(row.game)}` };
+            if (fix.server && !serverId(row.game, fix.server)) return { queued: 0, held: 0, why: 'fix', reason: 'Ese servidor no existe: elígelo de la lista.' };
             only = { item_id: row.item_id };
-            const next = { uid, ...(fix.server ? { server: fix.server } : {}) };
+            // Un enlace se guarda como lo pegaron (así se puede abrir); lo demás, ya limpio.
+            const next = { [f]: f === 'link' ? String(fix.uid).trim() : uid, ...(fix.server ? { server: fix.server } : {}) };
             const old = (await c.query('SELECT details FROM order_items WHERE id = $1', [row.item_id])).rows[0]?.details || {};
             await c.query("UPDATE order_items SET details = COALESCE(details, '{}'::jsonb) || $2::jsonb WHERE id = $1", [row.item_id, JSON.stringify(next)]);
             // Los datos generales del pedido repiten el ID del primer producto: si era el mismo, también se corrige.
             const form = o.form_data || {};
-            if (form.uid && form.uid === (old.uid ?? form.uid)) {
+            if (form[f] && form[f] === (old[f] ?? form[f])) {
                 o.form_data = { ...form, ...next };
                 await c.query('UPDATE orders SET form_data = $2 WHERE id = $1', [o.id, JSON.stringify(o.form_data)]);
             }
@@ -310,12 +351,11 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
             const pack = p && cfg.games[p.game].on ? cfg.games[p.game].packs[p.slug] : null;
             if (!pack) continue; // no se entrega solo: a mano, como siempre
             if (allByHand(past.filter((r) => r.item_id === it.id))) continue;
-            const g = AUTO_GAMES[p.game];
             const { uid, server } = targetOf(p.game, it.details, o.form_data);
             const maxUsd = maxCostUsd({ price: it.price, currency: o.currency, total: o.total, sum, rate: cfg.rate, minMargin: cfg.minMargin, method: o.payment_method });
             const count = units.get(it.product_id);
             const problem = count > MAX_UNITS ? `Son ${count} unidades: por seguridad, más de ${MAX_UNITS} se entregan a mano.`
-                : !uid ? `El ${g.idLabel} del cliente no es un número válido: pídeselo por el chat.`
+                : !uid ? `El ${badId(p.game)} Pídeselo al cliente por el chat.`
                 : server === null ? 'Falta el servidor del cliente (o no lo tiene el proveedor): pregúntaselo por el chat.'
                 : null;
             for (let unit = 1; unit <= (problem ? 1 : it.quantity); unit++) {
@@ -395,13 +435,19 @@ async function alertRow(row, kind, reason = row.reason) {
     if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason }));
 }
 
+/** ¿Otra unidad pedida a la vez, de la misma línea, ya terminó por lo mismo? Basta un aviso (el pedido las muestra todas). */
+const twinTold = async (id) => (await pool.query(
+    `SELECT 1 FROM supplier_orders a JOIN supplier_orders b ON b.id = $1
+      WHERE a.item_id = b.item_id AND a.created_at = b.created_at AND a.status = b.status AND a.reason = b.reason
+        AND (a.finished_at, a.id) < (b.finished_at, b.id) LIMIT 1`, [id])).rowCount > 0;
+
 /** Termina sin comprar ('held') o porque el proveedor no pudo entregar y devolvió el dinero ('failed'). */
 async function stop(row, status, reason) {
     const changed = await update(row, { status, reason: reason.slice(0, 300), finished_at: NOW, ...(status === 'failed' ? { charged_usd: 0 } : {}) });
     if (!changed) return; // mientras tanto se anuló
     notifyOrder(row.order_id);
     // Si el pedido ya se canceló, se devolvió o se entregó a mano, el equipo no tiene nada que hacer.
-    if (await orderState(row.order_id) === 'processing') await alertRow(row, status, reason);
+    if (await orderState(row.order_id) === 'processing' && !(await twinTold(row.id))) await alertRow(row, status, reason);
     if (/saldo/i.test(reason)) { balanceCheckedAt = 0; await warnLowBalance(); }
 }
 
@@ -409,7 +455,9 @@ async function stop(row, status, reason) {
  *  Sin `request`: el próximo envío cuenta como el primero, así un rechazo se cierra en vez de quedar en duda. */
 async function later(row, reason, seconds = 45) {
     if (Date.now() - new Date(row.created_at).getTime() > GIVE_UP_MS) return stop(row, 'held', `${reason} Se intentó durante 15 minutos.`);
-    await update(row, { status: 'queued', reason, request: null, next_at: inSeconds(seconds) });
+    // El Gamepass se cotiza otra vez y la petición cambia: con la misma referencia el proveedor la rechazaría.
+    const fresh = isGamepass(row.game) && row.request ? { reference: row.reference.replace(/[0-9a-f]+$/, crypto.randomBytes(5).toString('hex')) } : {};
+    await update(row, { status: 'queued', reason, request: null, next_at: inSeconds(seconds), ...fresh });
 }
 
 const sentAge = (row) => Date.now() - new Date(row.sent_at || row.created_at).getTime();
@@ -428,15 +476,19 @@ async function stepQueued(row) {
     if (Date.now() - new Date(row.created_at).getTime() > STALE_MS) return stop(row, 'held', 'Pasó demasiado tiempo en espera sin poder comprarse.');
 
     // El proveedor no revisa el ID al comprar, y una recarga a un ID equivocado no se puede devolver.
-    const v = await validatePlayer(row.game, row.user_id, row.server);
-    if (v.valid === false) return stop(row, 'held', v.reason || `No existe un jugador con el ID ${row.user_id}${row.server ? ' en ese servidor' : ''}: confírmalo con el cliente.`);
+    const g = AUTO_GAMES[row.game], product = autoProduct(row.product_id);
+    const v = await validatePlayer(product, row.user_id, row.server);
+    if (v.valid === false) return stop(row, 'held', v.reason || `${g.missing || 'No existe un jugador con el ID'} ${row.user_id}${row.server ? ' en ese servidor' : ''}: confírmalo con el cliente.`);
     if (v.fatal) return stop(row, 'held', v.reason);
-    if (v.valid !== true) return later(row, 'No se pudo comprobar el ID del jugador.');
+    if (v.valid !== true) return later(row, `No se pudo comprobar el ${g.idLabel}.`);
 
-    const packs = await getPacks(AUTO_GAMES[row.game].api);
+    // Un Gamepass ya viene con su precio de este momento. Si el catálogo se cae (pasa: su servidor llega a dar 504), vale
+    // la última lectura: la compra lleva su propio precio máximo.
+    const packs = v.usd ? [{ id: row.package_id, name: row.package_name, price_usd: v.usd, available: true }]
+        : await getPacks(g.api) ?? catalogState(g.api).packs;
     if (!packs) return later(row, 'No se pudo leer el catálogo de EyadStore.');
     const pack = packs.find((p) => p.id === row.package_id);
-    if (!samePackage(autoProduct(row.product_id), pack, row.package_name)) return stop(row, 'held', `El paquete «${row.package_name}» cambió en EyadStore: vuelve a elegirlo en Entregas automáticas.`);
+    if (!samePackage(product, pack, row.package_name)) return stop(row, 'held', `El paquete «${row.package_name}» cambió en EyadStore: vuelve a elegirlo en Entregas automáticas.`);
     if (!pack.available) return later(row, 'El paquete no está disponible ahora mismo.', 90);
     if (pack.price_usd > Number(row.max_usd)) {
         return stop(row, 'held', `Cuesta ${usd(pack.price_usd)} y lo máximo para no perder es ${usd(row.max_usd)}: revisa el precio del pedido.`);
@@ -456,7 +508,7 @@ async function stepQueued(row) {
         }
         const cfg = await loadConfig(c);
         if (cfg.paused) return { hold: 'Las entregas automáticas están en pausa.' };
-        if (!cfg.games[row.game].on) return { hold: `Las entregas automáticas de ${AUTO_GAMES[row.game].name} están apagadas.` };
+        if (!cfg.games[row.game].on) return { hold: `Las entregas automáticas de ${g.name} están apagadas.` };
         const room = cfg.dailyLimitUsd - await spentToday(c);
         if (pack.price_usd > room + 1e-6) {
             // Las compras en curso apartan su precio máximo: si al terminar podría caber, se espera un momento.
@@ -466,8 +518,10 @@ async function stepQueued(row) {
         }
         // El proveedor cobra el precio del momento: como mucho, lo que no deja pérdida ni pasa el límite del día.
         const cap = Math.min(Number(row.max_usd), Math.max(pack.price_usd, Math.floor(room * 100 + 1e-6) / 100));
-        const request = {
-            game: AUTO_GAMES[row.game].api, package_id: row.package_id, user_id: row.user_id, ...(row.server ? { server: row.server } : {}),
+        const request = v.tokens ? {
+            payment_reference: row.reference, mode: 'receives', amount: product.total, gamepass_link: row.user_id, ...v.tokens, // cobra justo lo cotizado
+        } : {
+            game: g.api, package_id: row.package_id, user_id: row.user_id, ...(row.server ? { server: row.server } : {}),
             payment_reference: row.reference, max_charge_usd: cap, allow_fallback: false, fallback_max_pct: 30,
         };
         await update(row, { status: 'sending', request, player_name: v.name || null, reason: null, sent_at: new Date(), next_at: inSeconds(LEASE_S) }, c);
@@ -483,7 +537,7 @@ async function stepQueued(row) {
 
 /** Envía la compra. `first` = seguro que aún no hay nada con esa referencia (un rechazo entonces prueba que no se compró). */
 async function send(row, first) {
-    const { http, data } = await supplierCall('/store/api/order', row.request);
+    const { http, data } = isGamepass(row.game) ? await orderGamepass(row.request) : await supplierCall('/store/api/order', row.request);
     if (http === 200) return applyStatus(row, http, data);
     if (http === 0 || http >= 500 || http === 408 || http === 429) {
         // no_order: el proveedor asegura que no guardó ni cobró nada (p. ej. sin stock en ese momento).
@@ -503,7 +557,8 @@ async function applyStatus(row, http, data) {
     }
     if (http === 200 && data.status === 'failed') {
         const why = data.no_order === true ? supplierError(http, data) : 'El proveedor no pudo entregarla.';
-        return stop(row, data.no_order === true ? 'held' : 'failed', `${why} No te cobraron.`);
+        const hint = data.no_order === true ? '' : AUTO_GAMES[row.game].failHint;
+        return stop(row, data.no_order === true ? 'held' : 'failed', `${why} No te cobraron.${hint ? ` ${hint}` : ''}`);
     }
     // processing, unknown o algo que no conocemos: esperar.
     return keepWaiting(row, { status: 'processing', reason: data.status === 'unknown' ? 'El proveedor la está verificando.' : null,
@@ -512,7 +567,8 @@ async function applyStatus(row, http, data) {
 
 /** Ya se envió: preguntar cómo va. Si el proveedor no la conoce, se repite la misma petición (misma referencia). */
 async function stepSent(row) {
-    const { http, data } = await supplierCall('/store/api/order/status', { payment_reference: row.reference }, { timeoutMs: 30_000 });
+    const { http, data } = isGamepass(row.game) ? await gamepassStatus(row.reference, { timeoutMs: 30_000 })
+        : await supplierCall('/store/api/order/status', { payment_reference: row.reference }, { timeoutMs: 30_000 });
     if (http === 200) return applyStatus(row, http, data);
     if (http === 404 && row.request && !row.supplier_order_id) {
         // No le quedó registrada. Se repite solo si todavía hace falta (el pedido sigue esperando y no hay pausa) y no ha
@@ -657,6 +713,8 @@ export function startAutoDelivery() {
         return;
     }
     console.log(mode === 'sim' ? '🧪 Entregas automáticas SIMULADAS (no se compra nada)' : '🤖 Entregas automáticas listas');
-    kick();
-    setInterval(kick, 5_000).unref();
+    restoreCatalog().catch((err) => console.error('❌ Entregas automáticas (precios guardados):', err.message)).finally(() => {
+        kick();
+        setInterval(kick, 5_000).unref();
+    });
 }

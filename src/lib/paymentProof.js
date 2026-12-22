@@ -72,6 +72,8 @@ export const GAMES = {
 /**
  * Grupos de productos. `game`: juego (sin juego = Fortnite). `mode`: cómo se entrega sin acceso a la cuenta
  *   'uid'    se recarga con su UID / ID de jugador
+ *   'user'   Robux con solo su usuario de Roblox (proveedor; lib/autoProducts.js)
+ *   'pass'   Robux comprándole un Gamepass (Roblox se los acredita unos 5 días después)
  *   'group'  Robux desde nuestro grupo de Roblox a su usuario
  *   'key'    le enviamos un código o link de activación por el chat (prueba de Discord Nitro: link)
  *   'server' se aplica a su servidor de Discord (enlace de invitación)
@@ -104,6 +106,8 @@ const GROUPS = [
     { id: 'hoktokens', game: 'hok', test: /^tokens-\d+$/, mode: 'uid' },
     { id: 'tftcoins', game: 'tft', test: /^tft-coins-\d+$/ },
     { id: 'rlcreditos', game: 'rocketleague', test: /^creditos-\d+$/ },
+    { id: 'rbxusuario', game: 'roblox', test: /^usuario-\d+-robux$/, mode: 'user' },
+    { id: 'rbxpass', game: 'roblox', test: /^gamepass-\d+$/, mode: 'pass' },
     { id: 'rbxrobux', game: 'roblox', test: /^cuenta-\d+-robux$/ },
     { id: 'rbxplus', game: 'roblox', test: /^roblox-plus(-\d+)?$/ },
     { id: 'rbxgrupo', game: 'roblox', test: /^grupo-\d+-robux$/, mode: 'group' },
@@ -139,7 +143,7 @@ export function productGroup(productId) {
 const groupOf = (id) => BY_ID[productGroup(id)];
 /** Juego del producto fuera de Fortnite (clave de GAMES) o undefined. */
 export const gameOf = (id) => groupOf(id)?.game;
-/** Cómo se entrega sin acceso ('uid' | 'group' | 'key' | 'server') o undefined si entramos a su cuenta. */
+/** Cómo se entrega sin acceso ('uid' | 'user' | 'pass' | 'group' | 'key' | 'server') o undefined si entramos a su cuenta. */
 const modeOf = (id) => groupOf(id)?.mode;
 
 /** Interruptor que manda en ese producto (null = ninguno). */
@@ -203,7 +207,7 @@ export function netInviteKind(productIds = []) {
     return groups.includes('fntienda') ? 'gift' : null;
 }
 
-/** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'group' | 'key' | 'server'). */
+/** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'user' | 'pass' | 'group' | 'key' | 'server'). */
 export function directMode(productIds = []) {
     const m = productIds.map(String).map(modeOf).filter(Boolean);
     return m[0] || null;

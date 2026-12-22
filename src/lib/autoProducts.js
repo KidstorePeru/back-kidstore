@@ -1,8 +1,41 @@
 // Qué productos de la tienda se pueden entregar solos con el ID del jugador (dic 2026).
-// Regla del usuario: solo lo que el proveedor entrega de forma automática; lo que su equipo hace a mano, no entra.
-// Para sumar un juego: agregarlo aquí (y su comprobación del ID en el front: components/purchase/PlayerCheck.tsx).
+// Reglas del usuario: solo lo que el proveedor entrega de forma automática (lo que su equipo hace a mano, no entra), y
+// Fortnite, Wild Rift, Pokémon GO, Genshin, Wuthering Waves, Honkai: Star Rail, Zenless Zone Zero y TFT no se tocan.
+// Para sumar un juego: agregarlo aquí (y su comprobación en el front: components/purchase/PlayerCheck.tsx).
+import { GAMEPASS_API } from './eyadGamepass.js';
 
-/** `api` = juego en EyadStore. `total` = lo que recibe el cliente, con el bono de siempre (no el de primera compra). */
+const INVISIBLE = /[\u200b-\u200f\u2060\ufeff]/g; // se cuelan al copiar y pegar
+
+/** ID del jugador: solo números (sin espacios ni guiones que se cuelan al copiar). null = no es válido. */
+export function cleanUid(raw) {
+    const s = String(raw ?? '').replace(INVISIBLE, '').replace(/[\s.-]/g, '');
+    return /^\d{4,20}$/.test(s) ? s : null;
+}
+
+/** Usuario de Roblox, con o sin @: 3 a 20 letras o números y como mucho un guion bajo en medio. Un espacio o un acento
+ *  delatan el nombre para mostrar, que no sirve. */
+export function cleanRobloxUser(raw) {
+    const s = String(raw ?? '').replace(INVISIBLE, '').trim().replace(/^@\s*/, '');
+    return /^(?=.{3,20}$)[a-z0-9]+(_[a-z0-9]+)?$/i.test(s) ? s : null;
+}
+
+/** Enlace de un Gamepass → «123456789», o «987654 123456789» (juego y pase) si es el del Creator Dashboard, que sirve
+ *  también con el juego privado. */
+export function cleanGamepass(raw) {
+    const s = String(raw ?? '').replace(INVISIBLE, '').trim();
+    if (/^([1-9]\d{3,17} )?[1-9]\d{4,17}$/.test(s)) return s;
+    let u;
+    try { u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`); } catch { return null; }
+    if (!/^((www|web|m|create)\.)?roblox\.com$/.test(u.hostname) || u.port || u.username) return null;
+    const pass = u.pathname.match(/^(?:\/[a-z-]{2,7})?\/game-pass(?:es)?\/([1-9]\d{4,17})(?:\/|$)/i);
+    if (pass) return pass[1];
+    const own = u.pathname.match(/^\/dashboard\/creations\/experiences\/([1-9]\d{3,17})\/passes\/([1-9]\d{4,17})(?:\/|$)/i);
+    return own ? `${own[1]} ${own[2]}` : null;
+}
+
+/** `api` = juego en EyadStore. `total` = lo que recibe el cliente, con el bono de siempre (no el de primera compra).
+ *  Los que no van por UID: `field` = dónde guarda la tienda ese dato, `clean` = cómo se limpia, `idRule` = cómo debe ser,
+ *  `missing` = qué decir si no existe, `failHint` = qué hacer si la compra falla. */
 export const AUTO_GAMES = {
     marvelrivals: {
         name: 'Marvel Rivals', api: 'marvel_rivals', idLabel: 'UID', unit: 'lattices?',
@@ -13,27 +46,36 @@ export const AUTO_GAMES = {
         products: [[80], [240], [400], [560], [800, 30], [1200, 45], [2400, 108], [4000, 180], [8000, 360]]
             .map(([n, bonus = 0]) => ({ slug: `tokens-${n}`, label: `${n}${bonus ? ` + ${bonus}` : ''} Tokens`, total: n + bonus })),
     },
-    wuwa: {
-        name: 'Wuthering Waves (por UID)', api: 'wuthering', idLabel: 'UID', unit: 'lunites?',
-        servers: { america: ['américa', 'america'], europe: ['europa', 'europe'], asia: ['asia'], sea: ['sea'] },
-        products: [
-            ...[[60], [300, 30], [980, 110], [1980, 260], [3280, 600], [6480, 1600]]
-                .map(([n, bonus = 0]) => ({ slug: `lunita-${n}-uid`, label: `${n}${bonus ? ` + ${bonus}` : ''} Lunita`, total: n + bonus })),
-            { slug: 'pase-mensual-uid', label: 'Suscripción Mensual', named: /^lunites? subscription$/i },
-        ],
+    roblox: {
+        name: 'Roblox (solo con el usuario)', api: 'roblox_username', unit: 'robux',
+        idLabel: 'usuario de Roblox', idRule: 'debe ser el usuario, no el nombre para mostrar: letras y números, sin espacios',
+        field: 'gameName', clean: cleanRobloxUser, missing: 'No existe una cuenta de Roblox con el usuario',
+        failHint: 'Puede ser porque la cuenta es nueva o llegó a su límite para recibir Robux: ofrécele Vía Cuenta.',
+        products: [80, 500, 1000, 2000, 5000].map((n) => ({ slug: `usuario-${n}-robux`, label: `${n} Robux`, total: n })),
+    },
+    robloxpass: {
+        name: 'Roblox (por Gamepass)', api: GAMEPASS_API, unit: 'robux',
+        idLabel: 'enlace del Gamepass', idRule: 'debe ser el enlace de un Gamepass de roblox.com',
+        field: 'link', clean: cleanGamepass,
+        products: [500, 1000, 2000, 5000].map((n) => ({ slug: `gamepass-${n}`, label: `${n} Robux`, total: n })),
     },
 };
 
-const BY_SLUG = new Map(Object.entries(AUTO_GAMES).flatMap(([game, g]) => g.products.map((p) => [p.slug, { game, ...p }])));
-
 /** Producto automatizable o null. */
-export const autoProduct = (productId) => BY_SLUG.get(String(productId || '')) || null;
-
-/** ID del jugador: solo números (sin espacios ni guiones que se cuelan al copiar). null = no es válido. */
-export function cleanUid(raw) {
-    const s = String(raw ?? '').replace(/[\s\u200b-\u200f\u2060\ufeff.-]/g, '');
-    return /^\d{4,20}$/.test(s) ? s : null;
+export function autoProduct(productId) {
+    for (const [game, g] of Object.entries(AUTO_GAMES)) {
+        const p = g.products.find((x) => x.slug === productId);
+        if (p) return { game, ...p };
+    }
+    return null;
 }
+
+/** Dónde guarda la tienda el ID del jugador de ese juego (details y form_data del pedido). */
+export const idField = (game) => AUTO_GAMES[game].field || 'uid';
+/** El ID limpio, como lo pide el proveedor; null = no es válido. */
+export const cleanId = (game, raw) => (AUTO_GAMES[game].clean || cleanUid)(raw);
+/** «el UID no es válido: solo lleva números». */
+export const badId = (game) => `${AUTO_GAMES[game].idLabel} no es válido: ${AUTO_GAMES[game].idRule || 'solo lleva números'}.`;
 
 /** Servidor elegido en la tienda («América») → el del proveedor. undefined = el juego no lo pide; null = falta o no vale. */
 export function serverId(game, label) {
