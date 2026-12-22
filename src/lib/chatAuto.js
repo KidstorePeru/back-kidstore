@@ -242,11 +242,13 @@ const T = {
             `🔐 ¡Perfecto! Para activar tu Club de Fortnite necesitamos entrar a ${ACCOUNT.ES.access}.\n\n` +
             '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
             '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
-        via_account: () =>
-            `🔁 No pudimos enviar los Robux a tu usuario. Los cargamos entrando a ${ACCOUNT.ES.roblox}, al mismo precio.\n\n` +
+        via_account: ({ some, already }) =>
+            (some ? '🔁 Una parte de tus Robux ya llegó a tu cuenta, pero no pudimos enviar el resto a tu usuario. Lo que falta lo cargamos'
+                : '🔁 No pudimos enviar los Robux a tu usuario. Los cargamos') + ` entrando a ${ACCOUNT.ES.roblox}, al mismo precio.\n\n` +
+            (already ? 'Si ya nos enviaste el acceso a esa cuenta, no tienes que hacer nada más. Si aún no:\n\n' : '') +
             '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
             '⚠️ Nunca escribas tu contraseña en un mensaje del chat.\n\n' +
-            '¿Prefieres que te devolvamos el dinero? Escríbenos aquí mismo.',
+            (some ? '¿Prefieres que te devolvamos el dinero de lo que falta?' : '¿Prefieres que te devolvamos el dinero?') + ' Escríbenos aquí mismo.',
         access: ({ kind, games }) =>
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
             `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
@@ -322,11 +324,13 @@ const T = {
             `🔐 Great! To activate your Fortnite Crew we need to log in to ${ACCOUNT.EN.access}.\n\n` +
             '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
             '⚠️ Never type your password in a chat message.',
-        via_account: () =>
-            `🔁 We couldn't send the Robux to your username. We'll load them by logging in to ${ACCOUNT.EN.roblox}, at the same price.\n\n` +
+        via_account: ({ some, already }) =>
+            (some ? "🔁 Some of your Robux already reached your account, but we couldn't send the rest to your username. We'll load what's missing"
+                : "🔁 We couldn't send the Robux to your username. We'll load them") + ` by logging in to ${ACCOUNT.EN.roblox}, at the same price.\n\n` +
+            (already ? "If you already sent us the access to that account, you don't need to do anything else. If not yet:\n\n" : '') +
             '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
             '⚠️ Never type your password in a chat message.\n\n' +
-            'Would you rather get your money back? Message us right here.',
+            (some ? 'Would you rather get your money back for what\'s missing?' : 'Would you rather get your money back?') + ' Message us right here.',
         access: ({ kind, games }) =>
             "🔒 We received your access securely. We're on it!\n\n" +
             `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
@@ -362,7 +366,7 @@ const T = {
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, some = false, already = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -371,7 +375,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     const text = tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode });
+        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, some, already });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
     const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m]).filter(Boolean);
     return [text, ...extra].join('\n\n');

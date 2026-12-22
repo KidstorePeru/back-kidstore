@@ -17,6 +17,8 @@ import { GAMEPASS_API, checkGamepass, gamepassPackages, gamepassStatus, orderGam
 import { robloxProfile } from './robloxUser.js';
 import { applyOrderStatus } from './orderStatus.js';
 import { addMessage } from './chat.js';
+import { autoText } from './chatAuto.js';
+import { accessGames, clubCodeOption } from './paymentProof.js';
 import { notifyOrder } from './chatBus.js';
 import { alertAdmins } from './adminAlert.js';
 import { adminTexts } from './push.js';
@@ -433,29 +435,52 @@ export async function markManual(orderId, rowId) {
 }
 
 /**
- * Los Robux con solo el usuario no se pudieron enviar (cuenta de menor, límite de Roblox…): esos productos pasan a «Vía
- * Cuenta», al mismo precio. Desde ahí el pedido pide el acceso con el botón seguro y se entrega a mano, como siempre.
- * @returns {Promise<'ok'|'status'|'nothing'|'running'>}
+ * Los Robux con solo el usuario no se pudieron enviar (cuenta de menor, límite de Roblox…): lo que falta pasa a «Vía
+ * Cuenta», al mismo precio, y al cliente se le dice cómo enviar su acceso (todo junto, o nada). Desde ahí el pedido
+ * muestra el botón seguro y se entrega a mano, como siempre.
+ * @returns {Promise<{ why: 'status'|'nothing'|'running'|'club' } | { id: number, text: string }>} el aviso que se dejó en el chat
  */
 export async function moveToAccount(orderId) {
     const out = await tx(async (c) => {
-        const o = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
-        if (o?.status !== 'processing') return 'status';
-        const items = (await c.query("SELECT id, quantity FROM order_items WHERE order_id = $1 AND product_id ~ '^usuario-[0-9]+-robux$'", [orderId])).rows;
+        const o = (await c.query('SELECT status, lang FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
+        if (o?.status !== 'processing') return { why: 'status' };
+        const items = (await c.query('SELECT id, product_id, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         const rows = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
-        const left = items.filter((it) => {
+        const left = items.filter((it) => /^usuario-\d+-robux$/.test(it.product_id)).map((it) => {
             const rs = rows.filter((r) => r.item_id === it.id);
-            return !allByHand(rs) && new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit)).size < it.quantity;
-        }).map((it) => it.id);
-        if (!left.length) return 'nothing';
+            const got = [...new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit))].sort((x, y) => x - y);
+            return { ...it, got, done: allByHand(rs) || got.length >= it.quantity };
+        }).filter((it) => !it.done);
+        if (!left.length) return { why: 'nothing' };
+        const ids = left.map((it) => it.id), products = items.map((it) => it.product_id);
         // Ya enviada al proveedor: puede llegar, así que primero hay que saber cómo termina.
-        if (rows.some((r) => left.includes(r.item_id) && SENT.includes(r.status))) return 'running';
+        if (rows.some((r) => ids.includes(r.item_id) && SENT.includes(r.status))) return { why: 'running' };
+        // El Club con código no pide ninguna cuenta: mezclado con esto, el chat le pediría también la de Epic.
+        if (clubCodeOption(products)) return { why: 'club' };
         await c.query(`UPDATE supplier_orders SET status = 'cancelled', reason = 'Se pasó a Vía Cuenta.', finished_at = NOW(), updated_at = NOW()
-                        WHERE item_id = ANY($1) AND status = ANY($2)`, [left, ['queued', ...OPEN]]);
-        await c.query("UPDATE order_items SET product_id = regexp_replace(product_id, '^usuario-', 'cuenta-') WHERE id = ANY($1)", [left]);
-        return 'ok';
+                        WHERE item_id = ANY($1) AND status = ANY($2)`, [ids, ['queued', ...OPEN]]);
+        for (const it of left) {
+            let id = it.id;
+            if (it.got.length) {
+                // Ya llegó una parte: esa línea se queda con lo entregado y lo que falta va en una línea nueva. Así nadie
+                // vuelve a entregar lo que el cliente ya tiene.
+                id = (await c.query(`INSERT INTO order_items (order_id, product_id, name, price, quantity, image, details)
+                                     SELECT order_id, product_id, name, price, $2, image, details FROM order_items WHERE id = $1 RETURNING id`,
+                    [it.id, it.quantity - it.got.length])).rows[0].id;
+                await c.query('UPDATE order_items SET quantity = $2 WHERE id = $1', [it.id, it.got.length]);
+                await c.query('UPDATE supplier_orders SET item_id = $2 WHERE item_id = $1 AND NOT (unit = ANY($3))', [it.id, id, it.got]);
+                // Las entregadas pasan a ser las unidades 1, 2…: si quedara un hueco, un reintento lo compraría.
+                for (const [i, unit] of it.got.entries()) if (unit !== i + 1) await c.query('UPDATE supplier_orders SET unit = $3 WHERE item_id = $1 AND unit = $2', [it.id, unit, i + 1]);
+            }
+            await c.query("UPDATE order_items SET product_id = regexp_replace(product_id, '^usuario-', 'cuenta-') WHERE id = $1", [id]);
+        }
+        const already = accessGames(products).includes('Roblox'); // el pedido ya llevaba algo que pide esa misma cuenta
+        const text = autoText('via_account', { lang: o.lang, some: left.some((it) => it.got.length > 0), already });
+        // «_same»: no hay que volver a pedirle el acceso si ya lo envió (ver OrderChat en el front).
+        const id = await addMessage(orderId, { sender: 'admin', kind: 'text', body: text, meta: { auto: already ? 'via_account_same' : 'via_account' } }, c);
+        return { id, text };
     });
-    if (out === 'ok') notifyOrder(orderId);
+    if (out.id) notifyOrder(orderId);
     return out;
 }
 

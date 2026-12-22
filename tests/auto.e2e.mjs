@@ -931,7 +931,7 @@ test('Roblox: pasar a Vía Cuenta lo que no se pudo enviar', async () => {
     const id = await order([{ ...RBX, details: { gameName: 'Ana1111' } }, HOK]);
     await A.queueAutoDelivery(id);
     await run();
-    assert.equal(await A.moveToAccount(id), 'ok');
+    assert.match((await A.moveToAccount(id)).text, /No pudimos enviar los Robux/);
     assert.deepEqual(await ids(id), ['cuenta-1000-robux', 'tokens-240']);
     assert.equal(deliveryKind(await ids(id)), 'roblox'); // ya puede enviar el acceso con el botón seguro
     assert.deepEqual((await rows(id)).map((r) => r.status), ['cancelled', 'completed']);
@@ -939,20 +939,41 @@ test('Roblox: pasar a Vía Cuenta lo que no se pudo enviar', async () => {
     await A.queueAutoDelivery(id, { retry: true }); // ya no se compra solo
     await run(2);
     assert.equal(Sim.simOrders().length, sent);
-    assert.equal(await A.moveToAccount(id), 'nothing'); // otra pulsación no hace nada
+    assert.equal((await A.moveToAccount(id)).why, 'nothing'); // otra pulsación no hace nada
     // Con la compra ya enviada hay que esperar; con todo entregado o sin pagar, tampoco.
     Sim.simReset({ delivery: 60_000 });
     const live = await order([RBX]);
     await A.queueAutoDelivery(live);
     await run(2);
     assert.equal((await rows(live))[0].status, 'processing');
-    assert.equal(await A.moveToAccount(live), 'running');
+    assert.equal((await A.moveToAccount(live)).why, 'running');
     assert.deepEqual(await ids(live), ['usuario-1000-robux']);
-    assert.equal(await A.moveToAccount(await order([RBX], { status: 'payment_review' })), 'status');
-    assert.equal(await A.moveToAccount(await order([HOK])), 'nothing');
+    assert.equal((await A.moveToAccount(await order([RBX], { status: 'payment_review' }))).why, 'status');
+    assert.equal((await A.moveToAccount(await order([HOK]))).why, 'nothing');
+    assert.equal((await A.moveToAccount(await order([RBX, { product_id: 'club-turquia', name: 'Club', price: 20, quantity: 1 }]))).why, 'club');
     // Sin haberse pedido nunca (automático apagado) también se puede.
     const off = await order([RBX]);
-    assert.equal(await A.moveToAccount(off), 'ok');
+    assert.ok((await A.moveToAccount(off)).id);
+});
+
+test('Roblox: ya llegaron unas unidades y se pasa el resto a Vía Cuenta: nadie vuelve a entregar ni comprar lo que ya tiene', async () => {
+    await turnOn();
+    const id = await order([{ ...RBX, quantity: 3 }]);
+    // Falla la primera; la segunda y la tercera llegan.
+    Sim.simReset({ delivery: 0, onCall: async (p, b, go) => (p.endsWith('/order') && /-1-1-[0-9a-f]+$/.test(b.payment_reference) ? { http: 200, data: { success: false, status: 'failed', no_order: true, error: 'x' } } : go()) });
+    await A.queueAutoDelivery(id);
+    await run();
+    assert.deepEqual((await rows(id)).map((r) => r.status === 'completed'), [false, true, true]);
+    assert.match((await A.moveToAccount(id)).text, /Una parte de tus Robux ya llegó/);
+    const items = (await pool.query('SELECT id, product_id, quantity, price, details FROM order_items WHERE order_id = $1 ORDER BY id', [id])).rows;
+    assert.deepEqual(items.map((i) => [i.product_id, i.quantity]), [['usuario-1000-robux', 2], ['cuenta-1000-robux', 1]]);
+    assert.deepEqual(items[1].details, RBX.details); assert.equal(Number(items[1].price), RBX.price);
+    assert.deepEqual((await rows(id)).map((r) => [r.item_id, r.unit, r.status]), [[items[1].id, 1, 'cancelled'], [items[0].id, 1, 'completed'], [items[0].id, 2, 'completed']]);
+    const sent = Sim.simOrders().length;
+    await A.queueAutoDelivery(id, { retry: true }); await A.queueAutoDelivery(id);
+    await run(2);
+    assert.equal(Sim.simOrders().length, sent);
+    assert.equal(await status(id), 'processing'); // falta la que se carga a mano
 });
 
 test('Roblox: corregir solo las mayúsculas del usuario no cuenta como otra cuenta', async () => {

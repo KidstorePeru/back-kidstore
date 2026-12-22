@@ -56,4 +56,6 @@ test('pasar a Vía Cuenta: dice qué pasó, cómo enviar el acceso y que no lo e
     const es = autoText('via_account'), en = autoText('via_account', { lang: 'EN' });
     for (const t of ['No pudimos enviar los Robux', 'Enviar acceso de forma segura', 'Nunca escribas tu contraseña', 'devolvamos el dinero']) assert.ok(es.includes(t), t);
     for (const t of ["couldn't send the Robux", 'Send access securely', 'Never type your password', 'money back']) assert.ok(en.includes(t), t);
+    assert.match(autoText('via_account', { some: true }), /Una parte de tus Robux ya llegó.*Lo que falta lo cargamos/);
+    assert.match(autoText('via_account', { already: true, lang: 'EN' }), /already sent us the access/);
 });
