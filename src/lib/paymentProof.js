@@ -49,6 +49,7 @@ export const WR_BUNDLES = ['regalo-estelacornio', 'bendicion-celestial'];
  * Pases de Fortnite y de Pokémon GO. Van en lista porque otros juegos también usan "pase-…"
  * (Honkai: pase-expreso, Wuthering Waves: pase-mensual) y no deben tratarse como Fortnite.
  * Añadir aquí y en el front cada pase nuevo.
+ * pase-og y pase-musical ya no se venden: siguen aquí por los pedidos anteriores.
  */
 export const FN_PASES = ['pase-batalla', 'pase-og', 'pase-musical', 'pase-lego'];
 export const PGO_PASES = ['pase-go-deluxe', 'pase-go-deluxe-plus', 'pase-iniciacion'];
@@ -140,6 +141,21 @@ export function productGroup(productId) {
     const g = GROUPS.find((x) => (x.list ? x.list.includes(id) : x.test.test(id)));
     return g ? g.id : null;
 }
+
+/** Región de un producto de Fortnite que se vende por región (pavos y paquetes): 'global' | 'ua' | null. Igual en el front. */
+export function fnRegion(productId) {
+    const g = productGroup(productId);
+    return g === 'pavos' || g === 'paquetes' ? (isUkraineItem(productId) ? 'ua' : 'global') : null;
+}
+/** Nombre con su región para los avisos al equipo: «800 V-Bucks · Global» (el de Ucrania ya la trae casi siempre). */
+export function nameWithRegion({ id, name }) {
+    const r = fnRegion(id);
+    if (!name || !r || (r === 'ua' ? /ucrania|ukraine/i : /\bglobal\b/i).test(name)) return name;
+    return `${name} · ${r === 'ua' ? 'Región Ucrania' : 'Global'}`;
+}
+
+/** «Global + Ucrania» si un pedido mezcla las dos regiones; si no, "". */
+export const mixedRegions = (items) => new Set(items.map((i) => fnRegion(i.id)).filter(Boolean)).size > 1 ? 'Global + Ucrania' : '';
 
 const groupOf = (id) => BY_ID[productGroup(id)];
 /** Juego del producto fuera de Fortnite (clave de GAMES) o undefined. */

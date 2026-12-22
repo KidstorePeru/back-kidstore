@@ -5,6 +5,7 @@
 // Claves nuevas: `npx web-push generate-vapid-keys` (si se cambian, cada dispositivo debe activar de nuevo).
 import webpush from 'web-push';
 import pool from '../db.js';
+import { mixedRegions, nameWithRegion } from './paymentProof.js';
 
 let state = null; // se lee al primer uso (las variables de entorno ya están cargadas)
 function vapid() {
@@ -159,7 +160,8 @@ export const trackPath = (token) => `/mi-pedido?c=${encodeURIComponent(token)}`;
 export const adminTexts = {
     newOrder: ({ dbId, orderId, name, total, currency, items = [], proof }) => ({
         title: proof ? `🧾 Pago por verificar · #${orderId}` : `🛒 Pedido nuevo (WhatsApp) · #${orderId}`,
-        body: clip(`${name || 'Cliente'} · ${money(total, currency)} · ${items.map((i) => i.name).filter(Boolean).join(', ')}`),
+        // Si mezcla regiones se dice primero: con muchos productos el final se corta.
+        body: clip([name || 'Cliente', money(total, currency), mixedRegions(items), items.map(nameWithRegion).filter(Boolean).join(', ')].filter(Boolean).join(' · '), 240),
         url: proof ? adminChatUrl(dbId) : '/admin?tab=pedidos',
         tag: `order-${dbId}`,
     }),

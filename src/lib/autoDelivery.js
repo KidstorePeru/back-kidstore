@@ -18,7 +18,7 @@ import { robloxProfile } from './robloxUser.js';
 import { applyOrderStatus } from './orderStatus.js';
 import { addMessage } from './chat.js';
 import { autoText } from './chatAuto.js';
-import { accessGames, clubCodeOption } from './paymentProof.js';
+import { accessGames, clubCodeOption, nameWithRegion } from './paymentProof.js';
 import { notifyOrder } from './chatBus.js';
 import { alertAdmins } from './adminAlert.js';
 import { adminTexts } from './push.js';
@@ -797,7 +797,7 @@ export async function finishOrder(orderId) {
     const manual = missing.filter((it) => !rows.some((r) => r.item_id === it.id));
     if (fresh.length && manual.length) {
         alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, kind: 'partial',
-            product: manual.map((i) => i.name).join(', '), reason: 'El resto ya se entregó solo.' }));
+            product: manual.map((i) => nameWithRegion({ id: i.product_id, name: i.name })).join(', '), reason: 'El resto ya se entregó solo.' }));
     }
 }
 

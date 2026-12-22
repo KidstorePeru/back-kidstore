@@ -15,7 +15,7 @@ Object.assign(process.env, {
     DATABASE_URL: `postgresql://postgres:local@localhost:${PORT}/auto`, PGSSLMODE: 'disable', EYAD_SIMULADO: '1',
     MAIL_PREVIEW_DIR: MAIL, ADMIN_EMAIL: 'equipo.prueba@example.com', STORAGE_DRIVER: 'local', INTERNAL_API_KEY: 'x', ADMIN_SESSION_TOKEN: 'x',
 });
-const pg = new EmbeddedPostgres({ databaseDir: join(dir, 'db'), user: 'postgres', password: 'local', port: PORT, persistent: false,
+const pg = new EmbeddedPostgres({ databaseDir: join(dir, 'db'), user: 'postgres', password: 'local', port: PORT, persistent: true, // la carpeta se borra abajo
     initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {} });
 
 let pool, A, Sim, S;
@@ -29,7 +29,11 @@ before(async () => {
     Sim = await import('../src/lib/eyadSim.js');
     S = await import('../src/lib/orderStatus.js');
 }, { timeout: 90_000 });
-after(async () => { await pool?.end(); await pg.stop(); rmSync(dir, { recursive: true, force: true }); rmSync(MAIL, { recursive: true, force: true }); });
+after(async () => {
+    await pool?.end(); await pg.stop();
+    // Windows tarda un momento en soltar los archivos de la base: se reintenta en vez de dar la prueba por mala.
+    for (const d of [dir, MAIL]) rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
+});
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { suggestPackage, AUTO_GAMES } = await import('../src/lib/autoProducts.js');
@@ -291,6 +295,7 @@ test('pedido mixto: avisa de lo que ya llegó y deja el resto al equipo', async 
     assert.equal(partial.length, 1);
     await sleep(60);
     assert.equal(alerts().filter((a) => /Falta una parte/.test(a)).length, 1);
+    assert.ok(readdirSync(MAIL).some((f) => f.includes('equipo.prueba') && readFileSync(join(MAIL, f), 'utf8').includes('1000 Pavos · Global')));
 });
 
 test('mientras se compra no se puede entregar a mano; si se fuerza y luego llega, avisa y no cambia el estado', async () => {
@@ -1237,12 +1242,18 @@ test('dos datos que no valen, de dos cuentas: corregir uno no toca el otro', asy
 test('llegó una unidad, se canceló y se corrige el ID: la que falta sale al bueno y se avisa de la que ya salió', async () => {
     await turnOn();
     const id = await order([{ ...HOK, quantity: 2 }]);
+    // Con el candado del gasto tomado, el motor (que arranca solo) no llega a comprar antes de cancelar.
+    const hold = await pool.connect();
+    await hold.query('SELECT pg_advisory_lock(7202612)');
     await A.queueAutoDelivery(id);
-    const [one, two] = await rows(id);
+    const [one] = await rows(id);
     await pool.query("UPDATE supplier_orders SET status = 'completed', finished_at = NOW(), announced_at = NOW() WHERE id = $1", [one.id]);
-    await pool.query("UPDATE supplier_orders SET next_at = NOW() + INTERVAL '1 hour' WHERE id = $1", [two.id]);
     assert.equal(await A.releaseAutoDelivery(id, { from: 'processing', to: 'cancelled' }), 'ok');
     await S.applyOrderStatus({ id, from: 'processing', status: 'cancelled' });
+    await hold.query('SELECT pg_advisory_unlock(7202612)'); hold.release();
+    await sleep(80);
+    assert.deepEqual((await rows(id)).map((x) => x.status), ['completed', 'cancelled']);
+    assert.equal(Sim.simOrders().length, 0);
     const [t] = await target(id);
     const r = await A.correctTarget(id, t.item, { uid: '555666777' });
     assert.deepEqual([r.items, r.oldId], [[t.item], 1]);

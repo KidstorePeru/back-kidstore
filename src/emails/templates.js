@@ -2,6 +2,7 @@
 // Cada función devuelve { subject, html }.
 
 import { renderEmail, esc, currencySymbol, BRAND } from './shell.js';
+import { nameWithRegion } from '../lib/paymentProof.js';
 
 /* ─────────────────────────────────────────────────────────────
    Bloques reutilizables
@@ -394,7 +395,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Producto</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Subtotal</td>
           </tr>
-          ${itemRows(items, 'S/', differentAccounts(items))}
+          ${itemRows(items.map((i) => ({ ...i, name: nameWithRegion(i) })), 'S/', differentAccounts(items))}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">Total (${esc(currency)})</td>
             <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
