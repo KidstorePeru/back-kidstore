@@ -112,7 +112,7 @@ test('correos de estado: pago confirmado con comprobante y rechazo con motivo', 
 
 test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     const keys = {
-        'cristales-300': 'genshin', 'bendicion-welkin': 'genshin', 'esquirla-980': 'hsr', 'pase-expreso': 'hsr',
+        'cristales-300': 'genshin', 'crononucleos-300': 'genshin', 'bendicion-welkin': 'genshin', 'esquirla-980': 'hsr', 'pase-expreso': 'hsr',
         'fotogramas-60': 'zzz', 'inter-knot-membership': 'zzz', 'lunita-300-cuenta': 'wuwa', 'lunita-300-uid': 'wuwa',
         'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft',
         'creditos-500': 'rocketleague', 'cuenta-500-robux': 'roblox', 'roblox-plus': 'roblox', 'roblox-plus-1000': 'roblox',
@@ -121,7 +121,7 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     };
     for (const [id, game] of Object.entries(keys)) assert.equal(proofFlowKeyFor(id), `flow:comprobante:${game}`, id);
     // Con acceso a la cuenta: el tipo es la clave del juego
-    assert.equal(deliveryKind(['cristales-300', 'bendicion-welkin']), 'genshin');
+    assert.equal(deliveryKind(['cristales-300', 'crononucleos-60', 'bendicion-welkin']), 'genshin');
     assert.equal(deliveryKind(['lunita-300-cuenta']), 'wuwa');
     assert.equal(deliveryKind(['cuenta-500-robux', 'roblox-plus']), 'roblox');
     assert.equal(deliveryKind(['discord-nitro-boost-mensual']), 'discord');

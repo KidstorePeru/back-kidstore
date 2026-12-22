@@ -93,6 +93,7 @@ const GROUPS = [
     { id: 'pgopases', game: 'pokemongo', list: PGO_PASES },
     { id: 'pgoentradas', game: 'pokemongo', test: /^entrada-[a-z0-9-]+$/ },
     { id: 'gicristales', game: 'genshin', test: /^cristales-\d+$/ },
+    { id: 'gicrononucleos', game: 'genshin', test: /^crononucleos-\d+$/ },
     { id: 'giwelkin', game: 'genshin', list: ['bendicion-welkin'] },
     { id: 'hsresquirlas', game: 'hsr', test: /^esquirla-\d+$/ },
     { id: 'hsrpase', game: 'hsr', list: ['pase-expreso'] },

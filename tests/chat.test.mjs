@@ -174,6 +174,9 @@ test('correos de la prueba de Discord Nitro: link de activación y requisitos', 
 test('textos automáticos del resto de juegos', async () => {
     const { autoText } = await import('../src/lib/chatAuto.js');
     assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicristales' }).includes('cuenta de HoYoverse'));
+    for (const group of ['gicristales', 'gicrononucleos', 'giwelkin']) for (const lang of ['ES', 'EN']) for (const t of ['confirmed', 'delivered'])
+        assert.doesNotMatch(autoText(t, { kind: 'genshin', group, lang }), /undefined|tu pedido|your order/i, `${t} ${group} ${lang}`);
+    assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicrononucleos' }).includes('tus Crononúcleos'));
     assert.ok(autoText('access', { kind: 'genshin' }).includes('no inicies sesión en Genshin Impact'));
     assert.ok(autoText('access', { kind: 'roblox' }).includes('Si Roblox te envía un código'));
     assert.ok(autoText('confirmed', { kind: 'rocketleague', group: 'rlcreditos' }).includes('cuenta de Epic Games (la que usas en Rocket League)'));
