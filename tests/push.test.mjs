@@ -42,7 +42,12 @@ test('textos de los avisos', () => {
     assert.match(n.body, /Ana · S\/ 49\.90 · 980 Lunita/);
     assert.equal(adminTexts.newOrder({ dbId: 8, orderId: 1, items: [], proof: false }).url, '/admin?tab=pedidos');
     assert.equal(adminTexts.message({ dbId: 7, orderId: 1, name: 'Ana', text: '', image: true }).body, '📷 Envió una imagen');
-    assert.match(adminTexts.review({ orderId: 1, rating: 1, comment: '', held: false }).title, /1 estrella publicada/);
+    const review = (o) => adminTexts.review({ dbId: 7, orderId: 1, rating: 1, comment: '', ...o });
+    assert.match(review({ status: 'approved' }).title, /de 1 estrella publicada/);
+    assert.match(review({ status: 'private', rating: 2 }).title, /privada de 2 estrellas/);
+    assert.equal(review({ status: 'private' }).url, '/admin?chat=7');
+    assert.match(review({ status: 'pending' }).title, /por revisar/);
+    assert.equal(review({ status: 'pending' }).url, '/admin?tab=resenas');
 
     const c = customerTexts.status({ status: 'processing', orderId: 5, token: 'tok_tok_tok_tok_tok', lang: 'EN' });
     assert.equal(c.title, '✅ Payment confirmed! · #5');

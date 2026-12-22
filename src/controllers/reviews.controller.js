@@ -5,12 +5,12 @@
 //    solo se retiene para el panel si podría tener insultos o datos personales (lib/reviewCheck.js).
 import pool from '../db.js';
 import { getObject } from '../lib/storage.js';
-import { addMessage, chatClosure } from '../lib/chat.js';
+import { addMessage, reportProblem, setChatState } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { orderByToken, orderById } from './chat.controller.js';
 import { orderGames, isReviewGame, REVIEW_GAMES } from '../lib/reviewGames.js';
 import { reviewHoldReason } from '../lib/reviewCheck.js';
-import { pushToAdmins, adminTexts } from '../lib/push.js';
+import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
 
 export const MAX_REVIEW_COMMENT = 500;
@@ -48,26 +48,26 @@ export const customerReceivedController = async (req, res) => {
     }
 };
 
-/** "Tengo un problema" tras la entrega: el chat sigue abierto hasta que lo cierres en el panel. */
+/** "Tengo un problema" tras la entrega: el chat sigue abierto hasta que lo cierres en el panel y se avisa al equipo. */
 export const customerProblemController = async (req, res) => {
     try {
         const order = await orderByToken(req.params.token);
         if (!order) return notFound(res);
-        if (order.status !== 'delivered') return res.json({ success: true }); // el chat ya está abierto
-        if (order.received_at) {
+        const result = await reportProblem(order.id);
+        if (result === 'received') {
             return res.status(409).json({ success: false, error: 'Ya confirmaste que lo recibiste. Escríbenos por WhatsApp.' });
         }
-        if (chatClosure(order) === 'admin') {
+        if (result === 'closed') {
             return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Escríbenos por WhatsApp.' });
         }
-        const r = await pool.query(
-            `UPDATE orders SET chat_state = 'open' WHERE id = $1 AND chat_state IS DISTINCT FROM 'open' RETURNING id`, [order.id]);
-        if (r.rowCount) {
-            await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'problem' });
+        if (result === 'not_delivered') { // su página quedó desactualizada: no se le dice que ya nos avisó
+            return res.status(409).json({ success: false, error: 'Tu pedido cambió de estado. Actualiza la página para ver las novedades.' });
+        }
+        if (result === 'new') {
             notifyOrder(order.id);
             alertAdmins(adminTexts.problem({ dbId: order.id, orderId: order.order_id, name: order.name }));
         }
-        res.json({ success: true });
+        res.json({ success: true }); // ('already': el equipo ya estaba avisado)
     } catch (err) {
         console.error('❌ Aviso de problema no guardado:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
@@ -81,13 +81,8 @@ export const adminChatStateController = async (req, res) => {
     try {
         const order = await orderById(req.params.id);
         if (!order) return res.status(404).json({ success: false, error: 'Chat no encontrado.' });
-        if (order.status !== 'delivered' && order.status !== 'refunded') {
+        if (!await setChatState(order.id, state)) {
             return res.status(409).json({ success: false, error: 'Solo se puede abrir o cerrar el chat de un pedido entregado o reembolsado.' });
-        }
-        const wasClosed = !!chatClosure(order);
-        await pool.query('UPDATE orders SET chat_state = $2 WHERE id = $1', [order.id, state]);
-        if (wasClosed !== (state === 'closed')) {
-            await addMessage(order.id, { sender: 'system', kind: 'status', body: state === 'open' ? 'chat_open' : 'chat_closed' });
         }
         notifyOrder(order.id);
         pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
@@ -156,9 +151,10 @@ export const customerReviewController = async (req, res) => {
         if (!prev.rows[0]) await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'reviewed', meta: { rating } });
         notifyOrder(order.id);
         res.status(prev.rows[0] ? 200 : 201).json({ success: true, status });
-        // Aviso al equipo: las retenidas (hay que mirarlas) y las de 1–2 estrellas (cliente descontento).
-        if (status === 'pending' || (status === 'approved' && rating <= 2)) {
-            pushToAdmins(adminTexts.review({ orderId: order.order_id, rating, comment, held: status === 'pending' }));
+        // Aviso al equipo: las retenidas (hay que mirarlas) y las de 1–2 estrellas (cliente descontento), también las
+        // privadas: pasadas las 48 h es la única forma de decir en la web que algo salió mal.
+        if (status === 'pending' || rating <= 2) {
+            alertAdmins(adminTexts.review({ dbId: order.id, orderId: order.order_id, rating, comment, status }));
         }
     } catch (err) {
         console.error('❌ Reseña no guardada:', err.message);

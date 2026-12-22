@@ -191,13 +191,21 @@ export const adminTexts = {
         body: `${clip(name || 'El cliente', 40)} dice que tiene un problema con la entrega. Respóndele en el chat.`,
         url: adminChatUrl(dbId),
         tag: `chat-${dbId}`,
+        urgent: true, // siempre se muestra, aunque el panel esté a la vista; por correo, sin esperar 30 min y con reintentos
     }),
-    review: ({ orderId, rating, comment, held }) => ({
-        title: held ? `⭐ Reseña por revisar · #${orderId}` : `⭐ Reseña de ${rating} ${rating === 1 ? 'estrella' : 'estrellas'} publicada · #${orderId}`,
-        body: clip(comment) || (held ? 'Puede tener datos personales o insultos: revísala.' : 'Sin comentario.'),
-        url: '/admin?tab=resenas',
-        tag: `review-${orderId}`,
-    }),
+    /** status: 'pending' (retenida) | 'private' (no quiso publicarla) | 'approved' (publicada). */
+    review: ({ dbId, orderId, rating, comment, status }) => {
+        const held = status === 'pending';
+        const stars = `${rating} ${rating === 1 ? 'estrella' : 'estrellas'}`;
+        return {
+            title: held ? `⭐ Reseña por revisar · #${orderId}`
+                : status === 'private' ? `⭐ Reseña privada de ${stars} · #${orderId}`
+                : `⭐ Reseña de ${stars} publicada · #${orderId}`,
+            body: clip(comment) || (held ? 'Puede tener datos personales o insultos: revísala.' : 'Sin comentario.'),
+            url: held ? '/admin?tab=resenas' : adminChatUrl(dbId), // las malas se resuelven por el chat
+            tag: `review-${orderId}`,
+        };
+    },
 };
 
 /** Avisos para el cliente (en el idioma de su pedido). */

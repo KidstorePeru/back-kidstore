@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
-import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
+import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, hasOpenProblem, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
 import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
@@ -117,13 +117,8 @@ async function readChat(req, res, load, viewer) {
         const closed = chatClosure(order);
         // Avisó de un problema tras la entrega y aún no confirma que lo recibió. Si el chat lo
         // reabrió el equipo (sin aviso del cliente después), no es un "problema".
-        let problem = false;
-        if (order.status === 'delivered' && order.chat_state === 'open' && !order.received_at) {
-            const last = await pool.query(
-                `SELECT body FROM order_messages WHERE order_id = $1 AND kind = 'status' AND body IN ('problem', 'chat_open')
-                  ORDER BY id DESC LIMIT 1`, [order.id]);
-            problem = last.rows[0]?.body !== 'chat_open';
-        }
+        const problem = order.status === 'delivered' && order.chat_state === 'open' && !order.received_at
+            && await hasOpenProblem(order.id);
         const chat = {
             closed, // null = abierto
             state: order.chat_state || 'auto',

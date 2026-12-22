@@ -43,6 +43,11 @@ export const getAllOrdersController = async (req, res) => {
             ORDER BY m.id DESC LIMIT 1) AS club_choice,
           EXISTS (SELECT 1 FROM order_messages m WHERE m.order_id = o.id AND m.meta->>'clubCode' IS NOT NULL) AS club_code_sent,
           o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at,
+          -- Avisó de un problema y sigue sin resolverse (mismo criterio que lib/chat.js → hasOpenProblem).
+          COALESCE(o.status = 'delivered' AND o.chat_state = 'open' AND o.received_at IS NULL AND
+            (SELECT m.body FROM order_messages m
+              WHERE m.order_id = o.id AND m.kind = 'status' AND m.body IN ('problem', 'chat_open')
+              ORDER BY m.id DESC LIMIT 1) = 'problem', FALSE) AS chat_problem,
           COALESCE(
             json_agg(
               json_build_object(
@@ -81,6 +86,7 @@ export const getAllOrdersController = async (req, res) => {
       reviewStatus:  row.review_status || null,
       receivedAt:    row.received_at || null,
       chatState:     row.chat_state || null,
+      chatProblem:   row.chat_problem,
       deliveredAt:   row.delivered_at || null,
       refundAmount:  row.refund_amount != null ? parseFloat(row.refund_amount) : null,
       refundedAt:    row.refunded_at || null,
@@ -257,6 +263,8 @@ export const adminUpdateStatusController = async (req, res) => {
       `UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
               -- (aquí "status" es el estado anterior) hora de la entrega, para cerrar el chat a las 48 h
               delivered_at  = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NOW() ELSE delivered_at END,
+              -- entregado otra vez (faltaba algo): se le vuelve a preguntar si lo recibió, y puede avisar de un problema
+              received_at   = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NULL ELSE received_at END,
               refunded_at   = CASE WHEN $1::varchar = 'refunded' AND status <> 'refunded' THEN NOW() ELSE refunded_at END,
               refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
               chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END

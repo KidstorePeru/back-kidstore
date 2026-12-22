@@ -41,6 +41,66 @@ export function chatClosure(order, now = Date.now()) {
     return now - since >= CHAT_GRACE_HOURS * 3600_000 ? 'timeout' : null;
 }
 
+/**
+ * ¿El cliente avisó de un problema y sigue sin resolverse? Manda el último de los dos avisos del chat: 'problem' (lo
+ * reportó el cliente) o 'chat_open' (lo reabrió el equipo; si el cliente no avisa después, no es un problema).
+ * Solo tiene sentido con el pedido entregado, el chat abierto (chat_state = 'open') y sin confirmar la recepción.
+ */
+export async function hasOpenProblem(orderId, db = pool) {
+    const r = await db.query(
+        `SELECT body FROM order_messages WHERE order_id = $1 AND kind = 'status' AND body IN ('problem', 'chat_open')
+          ORDER BY id DESC LIMIT 1`, [orderId]);
+    return r.rows[0]?.body === 'problem';
+}
+
+/** Ejecuta fn(client, pedido) en una transacción con el pedido bloqueado: dos cambios a la vez van uno tras otro. */
+async function withLockedOrder(orderId, db, fn) {
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        const r = await client.query(
+            `SELECT status, received_at, delivered_at, refunded_at, updated_at, chat_state FROM orders WHERE id = $1 FOR UPDATE`, [orderId]);
+        const result = await fn(client, r.rows[0]);
+        await client.query('COMMIT');
+        return result;
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * "Tengo un problema": abre el chat y deja el aviso, aunque el equipo ya lo hubiera reabierto antes. Dos toques
+ * seguidos no duplican el aviso y, si algo falla, no queda abierto sin aviso.
+ * @returns {Promise<'new' | 'already' | 'received' | 'closed' | 'not_delivered'>} 'new' = aviso guardado (hay que alertar al equipo)
+ */
+export const reportProblem = (orderId, db = pool) => withLockedOrder(orderId, db, async (client, order) => {
+    if (order?.status !== 'delivered') return 'not_delivered';
+    if (order.received_at) return 'received';
+    if (chatClosure(order) === 'admin') return 'closed';
+    if (order.chat_state === 'open' && await hasOpenProblem(orderId, client)) return 'already';
+    await client.query(`UPDATE orders SET chat_state = 'open' WHERE id = $1`, [orderId]);
+    await addMessage(orderId, { sender: 'customer', kind: 'status', body: 'problem' }, client);
+    return 'new';
+});
+
+/**
+ * Panel: reabrir ('open') o cerrar ('closed') el chat de un pedido entregado o reembolsado. El estado y su aviso se
+ * guardan juntos: si quedara abierto sin 'chat_open', un problema viejo ya resuelto contaría como vigente.
+ * @returns {Promise<boolean>} false = el pedido no está entregado ni reembolsado
+ */
+export const setChatState = (orderId, state, db = pool) => withLockedOrder(orderId, db, async (client, order) => {
+    if (order?.status !== 'delivered' && order?.status !== 'refunded') return false;
+    const wasClosed = !!chatClosure(order);
+    await client.query('UPDATE orders SET chat_state = $2 WHERE id = $1', [orderId, state]);
+    if (wasClosed !== (state === 'closed')) {
+        await addMessage(orderId, { sender: 'system', kind: 'status', body: state === 'open' ? 'chat_open' : 'chat_closed' }, client);
+    }
+    return true;
+});
+
 /** Ruta de una imagen del chat en el almacenamiento (R2 / disco). */
 export function chatImageKey(ext) {
     const d = new Date();

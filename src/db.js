@@ -19,6 +19,10 @@ pool.on('error', (err) => {
     console.error('⚠️ Conexión inactiva de la BD cerrada:', err.message);
 });
 
+// Lo mismo con una conexión en uso (transacciones con pool.connect()): si la BD la corta a medias, la consulta en
+// curso ya falla con su propio error y lo atiende quien la hizo; aquí solo se evita que el proceso se caiga.
+pool.on('connect', (client) => client.on('error', () => {}));
+
 /** Reseñas anteriores a la columna `games`: se calcula su juego a partir de los productos del pedido. */
 async function backfillReviewGames(client) {
     const r = await client.query(
