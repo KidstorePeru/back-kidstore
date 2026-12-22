@@ -1,17 +1,14 @@
 // src/controllers/admin.controller.js
 // Panel de administración. Las rutas exigen x-admin-key (ver adminAuth.middleware.js).
 import pool from '../db.js';
-import { sendEmail } from '../services/email.service.js';
-import { orderStatusEmail } from '../emails/templates.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof, deliveryKind, clubCodeOption, directMode } from '../lib/paymentProof.js';
-import { deliveredExtras } from '../lib/netInvite.js';
+import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
-import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
-import { activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
-import { notifyOrder, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
-import { addAutoMessage } from '../lib/chatAuto.js';
-import { pushToOrder, customerTexts } from '../lib/push.js';
+import { chatImageKey } from '../lib/chat.js';
+import { parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
+import { lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
+import { applyOrderStatus } from '../lib/orderStatus.js';
+import { queueAutoDelivery, releaseAutoDelivery, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -44,6 +41,7 @@ export const getAllOrdersController = async (req, res) => {
             ORDER BY m.id DESC LIMIT 1) AS club_choice,
           EXISTS (SELECT 1 FROM order_messages m WHERE m.order_id = o.id AND m.meta->>'clubCode' IS NOT NULL) AS club_code_sent,
           o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at,
+          ${AUTO_SUMMARY_SQL} AS auto,
           -- Avisó de un problema y sigue sin resolverse (mismo criterio que lib/chat.js → hasOpenProblem).
           COALESCE(o.status = 'delivered' AND o.chat_state = 'open' AND o.received_at IS NULL AND
             (SELECT m.body FROM order_messages m
@@ -93,6 +91,7 @@ export const getAllOrdersController = async (req, res) => {
       refundedAt:    row.refunded_at || null,
       clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
       clubCodeSent:  row.club_code_sent,
+      auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
       items:         row.items,
     }));
 
@@ -141,7 +140,6 @@ export const MAX_STATUS_IMAGES = 6;
 // payment_review = pago por verificar (pedido con comprobante); rejected = pago no válido;
 // refunded = le devolvimos el dinero.
 const VALID_STATUSES = ['pending', 'payment_review', 'processing', 'delivered', 'cancelled', 'rejected', 'refunded'];
-const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
 
 /** Imágenes que acompañan el cambio de estado: { error } o { list } ya validadas. */
 function readStatusImages(body) {
@@ -260,114 +258,37 @@ export const adminUpdateStatusController = async (req, res) => {
       }
     }
 
-    const result = await pool.query(
-      `UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
-              -- (aquí "status" es el estado anterior) hora de la entrega, para cerrar el chat a las 48 h
-              delivered_at  = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NOW() ELSE delivered_at END,
-              -- entregado otra vez (faltaba algo): se le vuelve a preguntar si lo recibió, y puede avisar de un problema
-              received_at   = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NULL ELSE received_at END,
-              refunded_at   = CASE WHEN $1::varchar = 'refunded' AND status <> 'refunded' THEN NOW() ELSE refunded_at END,
-              refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
-              chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END
-        WHERE id = $2
-    RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at,
-              total, currency, refund_amount`,
-      [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount],
-    );
-    const order = result.rows[0];
-    const changed = before.status !== status;
-    const shots = stored.length;
-
-    // Chat del pedido: aviso del cambio de estado y, al terminar, se borra el acceso a la cuenta.
-    if (order.proof_key && changed) {
-      try {
-        const meta = status === 'refunded'
-          ? { ...(note ? { note } : {}), amount: refundAmount, currency: order.currency }
-          : STATUSES_WITH_NOTE.includes(status) && note ? { note } : null;
-        await addMessage(order.id, { sender: 'system', kind: 'status', body: status, meta });
-        if (FINAL_STATUSES.includes(status)) {
-          const purged = await purgeAccess(order.id);
-          if (purged) console.log(`🔒 Pedido #${order.order_id}: acceso a la cuenta borrado (${status})`);
-        }
-        // El link de activación (prueba de Nitro) va justo después del aviso «Entregado».
-        if (link && status === 'delivered') {
-          await addMessage(order.id, { sender: 'admin', kind: 'text', body: activationLinkText(link, order.lang === 'EN' ? 'EN' : 'ES'),
-            meta: { activationLink: link } });
-        }
-        // Capturas: van entre el aviso del estado y el mensaje automático.
-        for (const s of stored) {
-          await addMessage(order.id, { sender: 'admin', kind: 'image', imageKey: s.key, imageType: s.type,
-            meta: status === 'refunded' ? { refund: true } : { delivery: true } });
-        }
-        // Mensaje automático de KidStore con el siguiente paso (ver lib/chatAuto.js).
-        const auto = { processing: 'confirmed', delivered: 'delivered', rejected: 'rejected', refunded: 'refunded' }[status];
-        if (auto) await addAutoMessage(order.id, auto, undefined, { shot: shots, amount: refundAmount, currency: order.currency });
-      } catch (err) {
-        console.error('❌ Chat: aviso de estado no guardado:', err.message);
-      }
-    } else if (shots) {
-      stored.forEach((s) => deleteObject(s.key).catch(() => {})); // no se usaron
+    // Recargas automáticas de este pedido (lib/autoDelivery.js): una compra en curso no se puede deshacer, así que se
+    // avisa antes de entregarlo a mano, cancelarlo o reembolsarlo; las que aún no salieron se anulan.
+    const conflict = (code, error) => {
+      stored.forEach((s) => deleteObject(s.key).catch(() => {}));
+      return res.status(409).json({ success: false, code, error });
+    };
+    if (before.status !== status && !(await releaseAutoDelivery(id, { force: req.body?.force === true }))) {
+      return conflict('AUTO_IN_PROGRESS', 'Hay una recarga automática en curso en este pedido: espera a que termine (suele tardar menos de 5 minutos). Si lo cambias ahora, el cliente podría recibirla igual.');
     }
-    // Despierta al chat abierto (cliente y panel) y a los paneles abiertos para que vean el
-    // cambio al instante, sin esperar a su siguiente consulta.
-    notifyOrder(order.id);
+
+    // onlyFrom: si justo cambió (otro administrador o una entrega automática), no se pisa ni se avisa dos veces.
+    const applied = await applyOrderStatus({
+      id, from: before.status, onlyFrom: before.status, status, note, refundAmount, stored, link });
+    if (!applied) return conflict('ORDER_CHANGED', 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.');
+    const { order, changed, announce } = applied;
 
     res.status(200).json({
       success: true,
       message: `Pedido #${order.order_id} → "${status}"`,
       order: { id: order.id, order_id: order.order_id, status: order.status, user_email: order.user_email, updated_at: order.updated_at },
     });
-
-    // Aviso al cliente por correo y push, sin bloquear la respuesta y solo si el estado cambió de verdad.
-    if (changed) {
-      notifyStatusChange(order, { shots }).catch((err) =>
-        console.error(`❌ Aviso de estado del pedido #${order.order_id} no enviado:`, err?.message || err),
-      );
-      // Y aviso push al celular/PC del cliente, si lo activó en la página de su pedido.
-      const push = order.access_token && customerTexts.status({
-        status, orderId: order.order_id, token: order.access_token, note: order.status_note, lang: order.lang === 'EN' ? 'EN' : 'ES',
-        amount: refundAmount != null ? moneyText(refundAmount, order.currency) : '' });
-      if (push) pushToOrder(order.id, push);
-      pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
-        ['order_status', JSON.stringify({ orderId: order.order_id, from: before.status, to: status, ...(refundAmount != null ? { amount: refundAmount } : {}) })]).catch(() => {});
+    announce();
+    // Pago confirmado: lo que se entrega solo (por ID del jugador) se compra ahora.
+    if (changed && status === 'processing') {
+      queueAutoDelivery(order.id).catch((err) => console.error(`❌ Entrega automática del pedido #${order.order_id}:`, err.message));
     }
   } catch (err) {
     console.error('❌ Error actualizando estado:', err.message);
     res.status(500).json({ success: false, error: 'Error al actualizar el estado.' });
   }
 };
-
-/** "S/ 45.00" o "$12.50". */
-export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 'S/'} ${Number(n).toFixed(2)}`;
-
-async function notifyStatusChange(order, { shots = 0 } = {}) {
-  const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
-  const ids = items.rows.map((i) => i.product_id);
-  // Al entregar: recordarle su código del Club o invitarlo a la web automática. Si falla, el correo sale sin eso.
-  const extras = order.status === 'delivered'
-    ? await deliveredExtras(order.id, ids).catch((err) => { console.error('❌ Correo de entrega sin invitación:', err.message); return {}; })
-    : {};
-  const mail = orderStatusEmail({
-    orderId: order.order_id,
-    name: order.form_data?.name || '',
-    status: order.status,
-    items: items.rows,
-    lang: order.lang === 'EN' ? 'EN' : 'ES',
-    note: order.status_note || '',
-    trackUrl: order.access_token ? trackUrl(order.access_token) : null,
-    proof: !!order.proof_key,
-    shot: shots,
-    kind: deliveryKind(ids),
-    club: clubCodeOption(ids),
-    mode: directMode(ids),
-    invite: extras.invite,
-    clubCode: extras.clubCode,
-    amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
-  });
-  if (!mail) return; // "pending": no se avisa
-  await sendEmail(order.user_email, mail.subject, mail.html);
-  console.log(`📧 Aviso de estado "${order.status}" del pedido #${order.order_id} enviado al cliente`);
-}
 
 /* ══════════════════════════════════════════
    NOVEDADES PARA EL PANEL ("long polling")

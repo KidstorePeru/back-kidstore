@@ -193,6 +193,24 @@ export const adminTexts = {
         tag: `chat-${dbId}`,
         urgent: true, // siempre se muestra, aunque el panel esté a la vista; por correo, sin esperar 30 min y con reintentos
     }),
+    /** Entregas automáticas (lib/autoDelivery.js). kind: 'held' | 'failed' | 'slow' | 'partial' | 'late'. */
+    auto: ({ dbId, orderId, name, kind, product, reason }) => ({
+        title: {
+            held: `🖐️ Entrégalo a mano · #${orderId}`, failed: `⚠️ La recarga automática falló · #${orderId}`,
+            slow: `⏳ La recarga está tardando · #${orderId}`, partial: `🧩 Falta una parte por entregar · #${orderId}`,
+            late: `❗ La recarga llegó igual · #${orderId}`,
+        }[kind],
+        body: clip(`${name || 'Cliente'} · ${product}. ${reason || ''}`, 200),
+        url: adminChatUrl(dbId),
+        tag: `auto-${dbId}`,
+        urgent: true, // el cliente ya pagó y espera: siempre se muestra
+    }),
+    lowBalance: ({ balance }) => ({
+        title: '💳 Poco saldo en EyadStore',
+        body: `Quedan $${Number(balance).toFixed(2)}. Recarga para que los pedidos se sigan entregando solos.`,
+        url: '/admin?tab=auto',
+        tag: 'auto-balance',
+    }),
     /** status: 'pending' (retenida) | 'private' (no quiso publicarla) | 'approved' (publicada). */
     review: ({ dbId, orderId, rating, comment, status }) => {
         const held = status === 'pending';

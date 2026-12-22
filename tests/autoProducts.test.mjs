@@ -1,0 +1,88 @@
+// Entregas automáticas: qué producto corresponde a qué paquete del proveedor y cuánto se puede pagar.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AUTO_GAMES, autoProduct, cleanUid, serverId, suggestPackage, samePackage, maxCostUsd } from '../src/lib/autoProducts.js';
+import { supplierMode } from '../src/lib/eyad.js';
+import { simCall, simReset } from '../src/lib/eyadSim.js';
+
+const P = (name, price_usd = 1, extra = {}) => ({ id: `tpg_${name}`, name, price_usd, available: true, fulfillment: 'automatic', ...extra });
+
+test('solo entran los productos que se entregan con el ID', () => {
+    assert.equal(autoProduct('lattices-1000').game, 'marvelrivals');
+    assert.equal(autoProduct('tokens-800').total, 830);
+    assert.equal(autoProduct('lunita-300-uid').total, 330);
+    for (const no of ['lunita-300', 'lunita-300-cuenta', 'pase-mensual', 'pavos-1000', 'club-fortnite', '', null, undefined, '__proto__']) assert.equal(autoProduct(no), null);
+});
+
+test('el catálogo simulado cubre todos los productos y cada uno cae en su cantidad exacta', async () => {
+    simReset();
+    for (const [game, g] of Object.entries(AUTO_GAMES)) {
+        const { data } = await simCall('/store/api/packages', { game: g.api });
+        const seen = new Set();
+        for (const p of g.products) {
+            const s = suggestPackage({ game, ...p }, data.packages);
+            assert.ok(s, `${p.slug} sin paquete`);
+            assert.ok(!seen.has(s.id), `${p.slug} repite paquete`);
+            seen.add(s.id);
+            if (p.total) assert.equal(Number(s.name.replace(/\D/g, '')), p.total);
+        }
+    }
+});
+
+test('nombres parecidos que NO son lo mismo se descartan', () => {
+    const p = autoProduct('lunita-300-uid'); // 300 + 30
+    assert.equal(suggestPackage(p, [P('300 Lunites')]), null);
+    assert.equal(suggestPackage(p, [P('300 + 300 Lunites')]), null);
+    assert.equal(suggestPackage(p, [P('330 Lunites - Indonesia')]), null);
+    assert.equal(suggestPackage(p, [P('330 Lunites (region unconfirmed, variant 2)')]), null);
+    assert.equal(suggestPackage(p, [P('330 Lunites (see notes)')]), null);
+    assert.equal(suggestPackage(p, [P('330 Lunites', 4, { fulfillment: 'manual' })]), null);
+    assert.equal(suggestPackage(p, [P('3,300 Lunites')]), null);
+    assert.equal(suggestPackage(p, [P('300 + 30 Lunites')])?.name, '300 + 30 Lunites');
+    assert.equal(suggestPackage(p, [P('330 Lunites', 5), P('330 Lunite', 4), P('330 Lunites', 3, { available: false })]).price_usd, 4);
+    assert.equal(suggestPackage(autoProduct('pase-mensual-uid'), [P('Lunite Subscription x3'), P('Lunites Subscription')]).name, 'Lunites Subscription');
+});
+
+test('paquete guardado: vale otra ortografía, no otra cantidad', () => {
+    const p = autoProduct('tokens-800');
+    assert.ok(samePackage(p, P('830 Tokens'), '830 Tokens'));
+    assert.ok(samePackage(p, P('800 + 30 Tokens'), '830 Tokens'));
+    assert.ok(!samePackage(p, P('800 Tokens'), '830 Tokens'));
+    assert.ok(!samePackage(p, undefined, '830 Tokens'));
+});
+
+test('ID del jugador: solo números, limpiando lo que se cuela al copiar', () => {
+    assert.equal(cleanUid(' 123 456-789 '), '123456789');
+    assert.equal(cleanUid('123456789\u200b'), '123456789');
+    for (const no of ['', 'Pepe#123', '12', 'abc123456', '1'.repeat(21), null, undefined, '１２３４５６７']) assert.equal(cleanUid(no), null);
+});
+
+test('servidor: etiqueta de la tienda → proveedor', () => {
+    assert.equal(serverId('wuwa', 'América'), 'america');
+    assert.equal(serverId('wuwa', ' europa '), 'europe');
+    assert.equal(serverId('wuwa', 'SEA'), 'sea');
+    assert.equal(serverId('wuwa', ''), null);
+    assert.equal(serverId('wuwa', 'HMT'), null);
+    assert.equal(serverId('hok', 'América'), undefined); // no lo pide
+});
+
+test('precio máximo: nunca por encima de lo que pagó el cliente menos la ganancia mínima', () => {
+    const base = { currency: 'PEN', total: 19.99, sum: 19.99, rate: 3.5, minMargin: 0.05 };
+    assert.equal(maxCostUsd({ ...base, price: 19.99 }), 5.42);
+    assert.equal(maxCostUsd({ ...base, price: 1 }), 0.27);     // pedido con el precio alterado: no alcanza para nada
+    assert.equal(maxCostUsd({ ...base, price: 0 }), 0);
+    assert.equal(maxCostUsd({ ...base, price: -5 }), 0);
+    assert.equal(maxCostUsd({ ...base, price: 'x' }), 0);
+    // En dólares: lo que de verdad pagó, repartido por precio.
+    assert.equal(maxCostUsd({ price: 20, currency: 'USD', total: 6, sum: 40, rate: 3.5, minMargin: 0 }), 3);
+    assert.equal(maxCostUsd({ price: 20, currency: 'USD', total: 100, sum: 40, rate: 4, minMargin: 0 }), 5); // nunca más que su precio en soles
+});
+
+test('modo: sin clave apagado; la simulación nunca corre en Railway y manda sobre la clave', () => {
+    assert.equal(supplierMode({}), 'off');
+    assert.equal(supplierMode({ EYAD_STORE_KEY: '  ' }), 'off');
+    assert.equal(supplierMode({ EYAD_STORE_KEY: 'k' }), 'live');
+    assert.equal(supplierMode({ EYAD_STORE_KEY: 'k', EYAD_SIMULADO: '1' }), 'sim');
+    assert.equal(supplierMode({ EYAD_SIMULADO: '1', RAILWAY_ENVIRONMENT: 'production' }), 'off');
+    assert.equal(supplierMode({ EYAD_STORE_KEY: 'k', EYAD_SIMULADO: '1', RAILWAY_PROJECT_ID: 'x' }), 'live');
+});

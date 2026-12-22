@@ -1,0 +1,473 @@
+// Entregas automáticas (dic 2026): al confirmar el pago, lo que se entrega con el ID del jugador se compra solo al
+// proveedor (lib/eyad.js) y, cuando llega, el pedido pasa a «Entregado» con los avisos de siempre.
+//
+// Reglas de seguridad:
+//  · Una compra = una fila de supplier_orders con su referencia, guardada ANTES de llamar al proveedor. Sin respuesta
+//    se repite la MISMA petición con la MISMA referencia (nunca compra dos veces). Un índice único impide además dos
+//    compras vivas de la misma unidad.
+//  · Solo «completed» y «failed» son finales. Lo dudoso espera: nunca se da por no comprado.
+//  · Precio máximo por compra según lo que pagó el cliente, y un límite de gasto por día.
+//  · Lo que no se puede comprar queda «held»: se avisa al equipo y se entrega a mano, como siempre.
+import crypto from 'node:crypto';
+import pool from '../db.js';
+import { supplierCall, supplierMode } from './eyad.js';
+import { AUTO_GAMES, autoProduct, cleanUid, serverId, samePackage, maxCostUsd } from './autoProducts.js';
+import { applyOrderStatus } from './orderStatus.js';
+import { addMessage } from './chat.js';
+import { notifyOrder } from './chatBus.js';
+import { alertAdmins } from './adminAlert.js';
+import { adminTexts } from './push.js';
+
+export const MAX_UNITS = 5;              // más unidades del mismo producto: las revisa el equipo
+const GIVE_UP_MS = 15 * 60_000;          // sin stock o sin poder comprobar el ID: se deja de intentar
+const SLOW_MS = 10 * 60_000;             // compra sin terminar: se avisa al equipo (una vez)
+const LEASE = "INTERVAL '4 minutes'";    // mientras una instancia trabaja una fila, otra no la toma
+const LIVE = ['queued', 'sending', 'processing'];
+const LOCK_SPEND = 7_202_612;            // candado del gasto diario (dos compras a la vez no se pasan del límite)
+
+const usd = (n) => `$${Number(n).toFixed(2)}`;
+
+/* ── Ajustes ───────────────────────────────────────────────────────────────── */
+
+export const DEFAULTS = {
+    paused: false,       // freno de emergencia: no sale ninguna compra nueva
+    rate: 3.5,           // soles por dólar para calcular el costo
+    minMargin: 0.05,     // ganancia mínima: por debajo no se compra
+    dailyLimitUsd: 30,   // gasto máximo por día (hora de Perú)
+    lowBalanceUsd: 10,   // avisar cuando el saldo baje de aquí
+};
+
+/** Ajustes y juegos: { ...DEFAULTS, games: { hok: { on, packs: { 'tokens-80': { id, name } } } } }. Todo empieza apagado. */
+export async function loadConfig(db = pool) {
+    const r = await db.query('SELECT key, value FROM supplier_config');
+    const main = r.rows.find((x) => x.key === 'main')?.value || {};
+    const games = {};
+    for (const id of Object.keys(AUTO_GAMES)) {
+        const g = r.rows.find((x) => x.key === `game:${id}`)?.value || {};
+        games[id] = { on: g.on === true, packs: g.packs || {} };
+    }
+    return { ...DEFAULTS, ...main, games };
+}
+
+export async function saveConfig(key, value, db = pool) {
+    await db.query(
+        `INSERT INTO supplier_config (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()`, [key, JSON.stringify(value)]);
+}
+
+/* ── Catálogo y saldo del proveedor ────────────────────────────────────────── */
+
+const catalog = new Map(); // juego del proveedor -> { packs, at, error, loading }
+let chain = Promise.resolve(); // el proveedor pide leer un juego a la vez
+
+/** Paquetes de un juego. Devuelve null si no se pudieron leer. */
+export function getPacks(api, { maxAgeMs = 5 * 60_000 } = {}) {
+    const c = catalog.get(api) || {};
+    if (c.packs && Date.now() - c.at < maxAgeMs) return Promise.resolve(c.packs);
+    if (c.loading) return c.loading;
+    if (c.error && Date.now() - c.errorAt < 15_000) return Promise.resolve(null); // recién falló: no insistir
+    const loading = chain = chain.then(async () => {
+        const { http, data } = await supplierCall('/store/api/packages', { game: api });
+        const { at, packs } = catalog.get(api) || {};
+        if (http === 200 && Array.isArray(data.packages)) {
+            const list = data.packages
+                .filter((p) => p && p.id && p.name && Number(p.price_usd) > 0)
+                .map((p) => ({ id: String(p.id), name: String(p.name), price_usd: Number(p.price_usd), available: p.available !== false, fulfillment: String(p.fulfillment || '') }));
+            catalog.set(api, { at: Date.now(), packs: list });
+            return list;
+        }
+        catalog.set(api, { at, packs, error: supplierError(http, data), errorAt: Date.now() });
+        return null;
+    });
+    catalog.set(api, { ...c, loading });
+    return loading;
+}
+export const catalogState = (api) => {
+    const c = catalog.get(api) || {};
+    return { packs: c.packs || null, at: c.at || null, loading: !!c.loading, error: c.error || null };
+};
+export const clearCatalog = () => catalog.clear();
+
+/** Motivo en palabras claras (para el panel y los avisos). */
+function supplierError(http, data = {}) {
+    const text = String(data.error || data.message || '');
+    if (http === 0) return 'EyadStore no respondió.';
+    if (http === 401) return 'La clave de EyadStore no funciona: revísala en Railway.';
+    if (http === 403) return 'EyadStore no acepta llamadas desde nuestro servidor (IP o permisos de la clave).';
+    if (/insufficient balance/i.test(text) || data.code === 'INSUFFICIENT_BALANCE') return 'No alcanza el saldo en EyadStore.';
+    if (/daily spend cap/i.test(text) || data.code === 'DAILY_CAP_EXCEEDED') return 'Se llegó al límite diario puesto en EyadStore.';
+    if (/max_charge/i.test(text) || data.code === 'PRICE_CAP_EXCEEDED') return 'El precio subió por encima de lo permitido.';
+    if (/unavailable|cannot be filled/i.test(text) || data.code === 'SOURCE_UNAVAILABLE') return 'El paquete no está disponible ahora mismo.';
+    if (/invalid (player|account)|user_id|server/i.test(text)) return 'El proveedor no aceptó el ID o el servidor del jugador.';
+    return text ? `EyadStore respondió: ${text.slice(0, 160)}` : `EyadStore respondió con un error (${http}).`;
+}
+
+export async function getBalance() {
+    const { http, data } = await supplierCall('/store/api/balance', {}, { timeoutMs: 20_000 });
+    return http === 200 && data.balance_usd != null ? { usd: Number(data.balance_usd) } : { usd: null, error: supplierError(http, data) };
+}
+
+let balanceCheckedAt = 0, balanceAlertedAt = 0;
+async function warnLowBalance() {
+    if (supplierMode() !== 'live' || Date.now() - balanceCheckedAt < 5 * 60_000) return;
+    balanceCheckedAt = Date.now();
+    const [{ usd: b }, cfg] = [await getBalance(), await loadConfig()];
+    if (b == null) return;
+    if (b >= cfg.lowBalanceUsd) { balanceAlertedAt = 0; return; }
+    if (Date.now() - balanceAlertedAt < 12 * 3600_000) return;
+    balanceAlertedAt = Date.now();
+    alertAdmins(adminTexts.lowBalance({ balance: b }));
+}
+
+/* ── Comprobar al jugador en la tienda (antes de pagar) ────────────────────── */
+
+const checks = new Map(); // «juego|id|servidor» -> { at, result }
+let checkWindow = { at: 0, n: 0 };
+const CHECKS_PER_MIN = 20; // el proveedor limita las llamadas por minuto: se reserva la mayoría para las compras
+
+/**
+ * @returns {Promise<{ enabled: false } | { enabled: true, status: 'valid'|'invalid'|'format'|'unavailable', name?: string }>}
+ *   enabled: false = ese producto no se entrega solo: la tienda funciona como siempre.
+ */
+export async function checkPlayer({ product, uid, server }) {
+    const p = autoProduct(product);
+    if (!p || supplierMode() === 'off') return { enabled: false };
+    const cfg = await loadConfig();
+    if (cfg.paused || !cfg.games[p.game].on || !cfg.games[p.game].packs[p.slug]) return { enabled: false };
+    const id = cleanUid(uid), srv = serverId(p.game, server);
+    if (!id || srv === null) return { enabled: true, status: 'format' };
+    const key = `${p.game}|${id}|${srv || ''}`;
+    const hit = checks.get(key);
+    if (hit && Date.now() - hit.at < (hit.result.status === 'valid' ? 10 : 1) * 60_000) return hit.result;
+    if (Date.now() - checkWindow.at > 60_000) checkWindow = { at: Date.now(), n: 0 };
+    if (++checkWindow.n > CHECKS_PER_MIN) return { enabled: true, status: 'unavailable' };
+    const v = await validatePlayer(p.game, id, srv, 12_000);
+    const result = v.valid === true ? { enabled: true, status: 'valid', name: v.name }
+        : { enabled: true, status: v.valid === false ? 'invalid' : 'unavailable' };
+    if (result.status !== 'unavailable') checks.set(key, { at: Date.now(), result });
+    if (checks.size > 2000) for (const k of [...checks.keys()].slice(0, 1000)) checks.delete(k);
+    return result;
+}
+
+/** valid: true | false | null (no se pudo comprobar: no significa que el ID esté mal). */
+async function validatePlayer(game, userId, server, timeoutMs = 30_000) {
+    const { http, data } = await supplierCall('/store/api/validate',
+        { game: AUTO_GAMES[game].api, user_id: userId, ...(server ? { server } : {}) }, { timeoutMs });
+    if (http === 200 && data.valid === true) return { valid: true, name: String(data.name || '').trim().slice(0, 80) };
+    if (http === 200 && data.valid === false) return { valid: false };
+    if (http === 400) return { valid: false, reason: supplierError(http, data) };
+    return { valid: null, fatal: http === 401 || http === 403 || http === 404, reason: supplierError(http, data) };
+}
+
+/* ── Base de datos ─────────────────────────────────────────────────────────── */
+
+async function tx(fn) {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const out = await fn(client);
+        await client.query('COMMIT');
+        return out;
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
+/** Última compra de cada unidad (los reintentos viejos no cuentan). */
+export const AUTO_SUMMARY_SQL = `(SELECT json_agg(json_build_object('id', a.id, 'product', a.product_id, 'unit', a.unit, 'status', a.status,
+            'reason', a.reason, 'player', a.player_name, 'pack', a.package_name, 'charged', a.charged_usd, 'simulated', a.simulated,
+            'at', a.updated_at) ORDER BY a.item_id, a.unit)
+          FROM (SELECT DISTINCT ON (so.item_id, so.unit) so.* FROM supplier_orders so WHERE so.order_id = o.id ORDER BY so.item_id, so.unit, so.id DESC) a)`;
+
+async function update(id, fields, db = pool) {
+    const keys = Object.keys(fields);
+    await db.query(`UPDATE supplier_orders SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = NOW() WHERE id = $1`,
+        [id, ...keys.map((k) => (k === 'request' ? JSON.stringify(fields[k]) : fields[k]))]);
+}
+const inSeconds = (s) => new Date(Date.now() + s * 1000);
+
+/* ── Poner en cola ─────────────────────────────────────────────────────────── */
+
+/**
+ * Prepara las compras de un pedido con el pago confirmado.
+ * Sola (al confirmar el pago) nunca vuelve a comprar algo que ya se entregó, se reembolsó o quedó para el equipo;
+ * con `retry` (botón del panel) sí reintenta lo que no se compró o falló.
+ * @returns {Promise<{ queued: number, held: number, why?: 'off'|'paused'|'status'|'delivered'|'nothing' }>}
+ */
+export async function queueAutoDelivery(orderId, { retry = false } = {}) {
+    const mode = supplierMode();
+    if (mode === 'off') return { queued: 0, held: 0, why: 'off' };
+    const out = await tx(async (c) => {
+        const o = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
+        if (!o || o.status !== 'processing') return { queued: 0, held: 0, why: 'status' };
+        if (!retry && (o.delivered_at || o.refunded_at)) return { queued: 0, held: 0, why: 'delivered' };
+        const cfg = await loadConfig(c);
+        if (cfg.paused) return { queued: 0, held: 0, why: 'paused' };
+        const items = (await c.query('SELECT id, product_id, price, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const past = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const last = new Map(past.map((r) => [`${r.item_id}:${r.unit}`, r.status]));
+        const sum = items.reduce((a, i) => a + Number(i.price) * i.quantity, 0);
+        const held = [];
+        let queued = 0;
+        for (const it of items) {
+            const p = autoProduct(it.product_id);
+            const pack = p && cfg.games[p.game].on ? cfg.games[p.game].packs[p.slug] : null;
+            if (!pack) continue; // no se entrega solo: a mano, como siempre
+            const g = AUTO_GAMES[p.game];
+            const uid = cleanUid(it.details?.uid ?? o.form_data?.uid);
+            const server = serverId(p.game, it.details?.server ?? o.form_data?.server);
+            const maxUsd = maxCostUsd({ price: it.price, currency: o.currency, total: o.total, sum, rate: cfg.rate, minMargin: cfg.minMargin });
+            const problem = it.quantity > MAX_UNITS ? `Son ${it.quantity} unidades: por seguridad, más de ${MAX_UNITS} se entregan a mano.`
+                : !uid ? `El ${g.idLabel} del cliente no es un número válido: pídeselo por el chat.`
+                : server === null ? 'Falta el servidor del cliente (o no lo tiene el proveedor): pregúntaselo por el chat.'
+                : null;
+            for (let unit = 1; unit <= (problem ? 1 : it.quantity); unit++) {
+                const before = last.get(`${it.id}:${unit}`);
+                if (before && (before === 'completed' || LIVE.includes(before) || (!retry && before !== 'cancelled'))) continue;
+                const r = await c.query(
+                    `INSERT INTO supplier_orders (order_id, item_id, unit, reference, game, product_id, user_id, server, package_id, package_name,
+                                                  max_usd, status, reason, simulated)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                     ON CONFLICT DO NOTHING RETURNING *`,
+                    [o.id, it.id, unit, `KS-${o.order_id}-${it.id}-${unit}-${crypto.randomBytes(5).toString('hex')}`, p.game, it.product_id,
+                     uid, server || null, pack.id, pack.name, maxUsd, problem ? 'held' : 'queued', problem, mode === 'sim']);
+                if (!r.rows[0]) continue;
+                if (problem) held.push(r.rows[0]); else queued += 1;
+            }
+        }
+        return { queued, held, why: queued || held.length ? undefined : 'nothing' };
+    });
+    if (Array.isArray(out.held)) {
+        for (const row of out.held) await alertRow(row, 'held');
+        out.held = out.held.length;
+    }
+    if (out.queued || out.held) notifyOrder(orderId);
+    if (out.queued) kick();
+    return out;
+}
+
+/**
+ * Antes de cambiar el estado de un pedido a mano: anula las compras que aún no salieron.
+ * @returns {Promise<boolean>} false = hay una compra en curso (con `force` se sigue igual; la compra no se puede deshacer)
+ */
+export async function releaseAutoDelivery(orderId, { force = false } = {}) {
+    return tx(async (c) => {
+        await c.query('SELECT 1 FROM orders WHERE id = $1 FOR UPDATE', [orderId]);
+        const r = await c.query("SELECT id FROM supplier_orders WHERE order_id = $1 AND status IN ('sending', 'processing')", [orderId]);
+        if (r.rows.length && !force) return false;
+        await c.query(
+            `UPDATE supplier_orders SET status = 'cancelled', reason = 'Se cambió el pedido a mano antes de comprar.', updated_at = NOW()
+              WHERE order_id = $1 AND status = 'queued'`, [orderId]);
+        return true;
+    });
+}
+
+/* ── Paso a paso de una compra ─────────────────────────────────────────────── */
+
+async function alertRow(row, kind, reason = row.reason) {
+    const o = (await pool.query(
+        `SELECT o.id, o.order_id, o.form_data->>'name' AS name, i.name AS product
+           FROM orders o JOIN order_items i ON i.id = $2 WHERE o.id = $1`, [row.order_id, row.item_id])).rows[0];
+    // Sin esperar: si el correo se reintenta (hasta 35 s), las demás compras no se detienen. Nunca lanza error.
+    if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason }));
+}
+
+/** Termina sin comprar ('held') o porque el proveedor no pudo entregar y devolvió el dinero ('failed'). */
+async function stop(row, status, reason) {
+    await update(row.id, { status, reason: reason.slice(0, 300), finished_at: new Date(), ...(status === 'failed' ? { charged_usd: 0 } : {}) });
+    notifyOrder(row.order_id);
+    await alertRow(row, status, reason);
+    if (/saldo/i.test(reason)) { balanceCheckedAt = 0; await warnLowBalance(); }
+}
+
+/** Todavía no se compró nada: se intenta de nuevo en un rato, hasta 15 minutos. */
+async function later(row, reason, seconds = 45) {
+    if (Date.now() - new Date(row.created_at).getTime() > GIVE_UP_MS) return stop(row, 'held', `${reason} Se intentó durante 15 minutos.`);
+    await update(row.id, { reason, next_at: inSeconds(seconds) });
+}
+
+/** Ya se envió y no se sabe cómo terminó: se sigue preguntando sin límite (nunca se da por no comprada). */
+async function keepWaiting(row, fields = {}) {
+    const age = Date.now() - new Date(row.sent_at || row.created_at).getTime();
+    const slow = age > SLOW_MS && !row.alerted_at;
+    await update(row.id, { ...fields, next_at: inSeconds(age < 120_000 ? 10 : age < SLOW_MS ? 30 : 120), ...(slow ? { alerted_at: new Date() } : {}) });
+    if (slow) await alertRow(row, 'slow', `Lleva más de 10 minutos sin confirmarse. No la entregues a mano todavía: podría llegar dos veces. Referencia ${row.reference}.`);
+}
+
+async function stepQueued(row) {
+    const o = (await pool.query('SELECT status FROM orders WHERE id = $1', [row.order_id])).rows[0];
+    if (o?.status !== 'processing') return update(row.id, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.' });
+
+    // El proveedor no revisa el ID al comprar, y una recarga a un ID equivocado no se puede devolver.
+    const v = await validatePlayer(row.game, row.user_id, row.server);
+    if (v.valid === false) return stop(row, 'held', v.reason || `No existe un jugador con el ID ${row.user_id}${row.server ? ' en ese servidor' : ''}: confírmalo con el cliente.`);
+    if (v.fatal) return stop(row, 'held', v.reason);
+    if (v.valid !== true) return later(row, 'No se pudo comprobar el ID del jugador.');
+
+    const packs = await getPacks(AUTO_GAMES[row.game].api);
+    if (!packs) return later(row, 'No se pudo leer el catálogo de EyadStore.');
+    const pack = packs.find((p) => p.id === row.package_id);
+    if (!samePackage(autoProduct(row.product_id), pack, row.package_name)) return stop(row, 'held', `El paquete «${row.package_name}» cambió en EyadStore: vuelve a elegirlo en Entregas automáticas.`);
+    if (!pack.available) return later(row, 'El paquete no está disponible ahora mismo.', 90);
+    if (pack.price_usd > Number(row.max_usd)) {
+        return stop(row, 'held', `Cuesta ${usd(pack.price_usd)} y lo máximo para no perder es ${usd(row.max_usd)}: revisa el precio del pedido.`);
+    }
+
+    const sent = await tx(async (c) => {
+        await c.query('SELECT pg_advisory_xact_lock($1)', [LOCK_SPEND]);
+        const cur = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0];
+        const mine = (await c.query('SELECT status FROM supplier_orders WHERE id = $1 FOR UPDATE', [row.id])).rows[0];
+        if (cur?.status !== 'processing' || mine?.status !== 'queued') return { cancelled: true };
+        const cfg = await loadConfig(c);
+        if (cfg.paused) return { hold: 'Las entregas automáticas están en pausa.' };
+        if (!cfg.games[row.game].on) return { hold: `Las entregas automáticas de ${AUTO_GAMES[row.game].name} están apagadas.` };
+        const spent = await spentToday(c);
+        if (spent + pack.price_usd > cfg.dailyLimitUsd) return { hold: `Con esta compra se pasaría el límite de hoy (${usd(cfg.dailyLimitUsd)}; van ${usd(spent)}).` };
+        const request = {
+            game: AUTO_GAMES[row.game].api, package_id: row.package_id, user_id: row.user_id, ...(row.server ? { server: row.server } : {}),
+            payment_reference: row.reference, max_charge_usd: Number(row.max_usd), allow_fallback: false, fallback_max_pct: 30,
+        };
+        await update(row.id, { status: 'sending', request, player_name: v.name || null, reason: null, sent_at: new Date() }, c);
+        return { request };
+    });
+    if (sent.cancelled) return pool.query("UPDATE supplier_orders SET status = 'cancelled', updated_at = NOW() WHERE id = $1 AND status = 'queued'", [row.id]);
+    if (sent.hold) return stop(row, 'held', sent.hold);
+    notifyOrder(row.order_id);
+    return send({ ...row, status: 'sending', request: sent.request, sent_at: new Date() }, true);
+}
+
+/** Envía la compra. `first` = primer envío de esa referencia (un rechazo entonces sí prueba que no se compró nada). */
+async function send(row, first) {
+    const { http, data } = await supplierCall('/store/api/order', row.request);
+    if (http === 200) return applyStatus(row, http, data);
+    if (http === 0 || http >= 500 || http === 408 || http === 429) {
+        // no_order: el proveedor asegura que no guardó ni cobró nada (p. ej. sin stock en ese momento).
+        if (data.no_order === true && Date.now() - new Date(row.sent_at).getTime() > GIVE_UP_MS) {
+            return stop(row, 'held', `${supplierError(http, data)} Se intentó durante 15 minutos.`);
+        }
+        return keepWaiting(row, { reason: supplierError(http, data) });
+    }
+    if (http !== 409 && (first || data.no_order === true)) return stop(row, 'held', supplierError(http, data));
+    return keepWaiting(row, { status: 'processing', reason: supplierError(http, data) }); // se averigua por la referencia
+}
+
+async function applyStatus(row, http, data) {
+    if (http === 200 && data.status === 'completed') {
+        await update(row.id, { status: 'completed', reason: null, finished_at: new Date(), next_at: new Date(),
+            supplier_order_id: data.order_id || row.supplier_order_id, charged_usd: data.charged_usd ?? row.charged_usd });
+        await finishOrder(row.order_id);
+        return warnLowBalance();
+    }
+    if (http === 200 && data.status === 'failed') {
+        const why = data.no_order === true ? supplierError(http, data) : 'El proveedor no pudo entregarla.';
+        return stop(row, data.no_order === true ? 'held' : 'failed', `${why} No te cobraron.`);
+    }
+    // processing, unknown o algo que no conocemos: esperar.
+    return keepWaiting(row, { status: 'processing', reason: data.status === 'unknown' ? 'El proveedor la está verificando.' : null,
+        ...(data.order_id ? { supplier_order_id: String(data.order_id).slice(0, 80) } : {}), ...(data.charged_usd != null ? { charged_usd: data.charged_usd } : {}) });
+}
+
+/** Ya se envió: preguntar cómo va. Si el proveedor no la conoce, se repite la misma petición (misma referencia). */
+async function stepSent(row) {
+    const { http, data } = await supplierCall('/store/api/order/status', { payment_reference: row.reference }, { timeoutMs: 30_000 });
+    if (http === 200) return applyStatus(row, http, data);
+    if (http === 404 && row.request && !row.supplier_order_id) return send(row, false);
+    return keepWaiting(row);
+}
+
+export async function spentToday(db = pool) {
+    const r = await db.query(
+        `SELECT COALESCE(SUM(COALESCE(charged_usd, max_usd)), 0) AS s FROM supplier_orders
+          WHERE status IN ('sending', 'processing', 'completed') AND simulated = $1
+            AND sent_at >= (date_trunc('day', NOW() AT TIME ZONE 'America/Lima') AT TIME ZONE 'America/Lima')`, [supplierMode() === 'sim']);
+    return Number(r.rows[0].s);
+}
+
+/* ── Al llegar la recarga ──────────────────────────────────────────────────── */
+
+/** Todo el pedido listo → «Entregado». Una parte → aviso en el chat y el equipo termina el resto. */
+export async function finishOrder(orderId) {
+    const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
+    if (!o) return;
+    const items = (await pool.query('SELECT id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const rows = (await pool.query('SELECT id, item_id, unit, status, announced_at FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const claim = async () => (await pool.query(
+        "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id", [orderId])).rows;
+    if (o.status !== 'processing') {
+        const done = await claim();
+        if (done.length && ['cancelled', 'refunded', 'rejected'].includes(o.status)) {
+            await alertRow({ order_id: o.id, item_id: done[0].item_id }, 'late', 'El pedido ya no estaba activo, pero la recarga sí llegó a la cuenta del cliente.');
+        }
+        return;
+    }
+    if (rows.some((r) => LIVE.includes(r.status))) return; // faltan compras en curso: se avisa todo junto
+    const done = (it) => new Set(rows.filter((r) => r.item_id === it.id && r.status === 'completed').map((r) => r.unit)).size >= it.quantity;
+    const missing = items.filter((it) => !done(it));
+    if (!missing.length) {
+        const applied = await applyOrderStatus({ id: o.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', auto: true });
+        await claim();
+        applied?.announce();
+        if (applied) console.log(`🤖 Pedido #${o.order_id} entregado solo`);
+        return;
+    }
+    const fresh = await claim();
+    const names = items.filter((it) => done(it) && fresh.some((f) => f.item_id === it.id)).map((it) => it.name);
+    if (names.length && o.proof_key) {
+        await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: o.lang === 'EN'
+            ? `🎉 Already in your account: ${names.join(', ')}. We're working on the rest of your order and will let you know here.`
+            : `🎉 Ya está en tu cuenta: ${names.join(', ')}. Seguimos con el resto de tu pedido y te avisamos aquí.` });
+    }
+    notifyOrder(o.id);
+    // Lo que falló ya tuvo su propio aviso; esto es para lo que nunca iba a entregarse solo.
+    const manual = missing.filter((it) => !rows.some((r) => r.item_id === it.id));
+    if (fresh.length && manual.length) {
+        alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, kind: 'partial',
+            product: manual.map((i) => i.name).join(', '), reason: 'El resto ya se entregó solo.' }));
+    }
+}
+
+/* ── Motor ─────────────────────────────────────────────────────────────────── */
+
+let running = false, again = false;
+
+/** Avanza las compras pendientes. Exportado para las pruebas. */
+export async function tick() {
+    const mode = supplierMode();
+    if (mode === 'off') return 0;
+    const due = await pool.query(
+        `UPDATE supplier_orders SET next_at = NOW() + ${LEASE}, attempts = attempts + 1
+          WHERE id IN (SELECT id FROM supplier_orders WHERE status IN ('queued', 'sending', 'processing') AND simulated = $1 AND next_at <= NOW()
+                        ORDER BY next_at LIMIT 6 FOR UPDATE SKIP LOCKED)
+      RETURNING *`, [mode === 'sim']);
+    await Promise.all(due.rows.map(async (row) => {
+        try {
+            await (row.status === 'queued' ? stepQueued(row) : stepSent(row));
+        } catch (err) {
+            console.error(`❌ Entrega automática ${row.reference}:`, err.message);
+            await pool.query('UPDATE supplier_orders SET next_at = $2 WHERE id = $1', [row.id, inSeconds(30)]).catch(() => {});
+        }
+    }));
+    // Recargas que llegaron pero cuyo aviso no salió (p. ej. el servidor se reinició en ese momento).
+    const left = await pool.query("SELECT DISTINCT order_id FROM supplier_orders WHERE status = 'completed' AND announced_at IS NULL AND simulated = $1 LIMIT 20", [mode === 'sim']);
+    for (const r of left.rows) await finishOrder(r.order_id).catch((err) => console.error('❌ Entrega automática (aviso):', err.message));
+    return due.rows.length;
+}
+
+export function kick() {
+    if (running) { again = true; return; }
+    running = true;
+    (async () => {
+        do { again = false; await tick(); } while (again);
+    })().catch((err) => console.error('❌ Entregas automáticas:', err.message)).finally(() => { running = false; });
+}
+
+export function startAutoDelivery() {
+    const mode = supplierMode();
+    if (mode === 'off') return;
+    console.log(mode === 'sim' ? '🧪 Entregas automáticas SIMULADAS (no se compra nada)' : '🤖 Entregas automáticas listas');
+    kick();
+    setInterval(kick, 5_000).unref();
+}

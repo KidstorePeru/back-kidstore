@@ -254,6 +254,50 @@ export const initDB = async () => {
             CREATE UNIQUE INDEX IF NOT EXISTS uq_push_subscriptions
                 ON push_subscriptions(audience, endpoint, (COALESCE(order_id, 0)));
             CREATE INDEX IF NOT EXISTS idx_push_subscriptions_order ON push_subscriptions(order_id) WHERE order_id IS NOT NULL;
+
+            -- Entregas automáticas (dic 2026, ver lib/autoDelivery.js): una fila por unidad comprada al proveedor.
+            --   queued → sending → processing → completed | failed (no llegó y no se cobró)
+            --   held = no se compró: necesita al equipo (reason dice por qué) · cancelled = se anuló antes de comprar
+            CREATE TABLE IF NOT EXISTS supplier_orders (
+                id                BIGSERIAL    PRIMARY KEY,
+                order_id          INTEGER      NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+                item_id           INTEGER      NOT NULL REFERENCES order_items(id) ON DELETE CASCADE,
+                unit              SMALLINT     NOT NULL DEFAULT 1,
+                reference         VARCHAR(120) NOT NULL UNIQUE,  -- payment_reference: la misma nunca compra dos veces
+                game              VARCHAR(30)  NOT NULL,
+                product_id        VARCHAR(100) NOT NULL,
+                user_id           VARCHAR(40),
+                server            VARCHAR(20),
+                package_id        VARCHAR(160),
+                package_name      VARCHAR(200),
+                max_usd           NUMERIC(10,2) NOT NULL DEFAULT 0,
+                request           JSON,                          -- cuerpo exacto que se envió: un reintento lo repite igual (JSON y no JSONB, que reordena)
+                status            VARCHAR(12)  NOT NULL DEFAULT 'queued',
+                simulated         BOOLEAN      NOT NULL DEFAULT FALSE,
+                supplier_order_id VARCHAR(80),
+                charged_usd       NUMERIC(12,4),
+                player_name       VARCHAR(80),
+                reason            VARCHAR(300),
+                attempts          INTEGER      NOT NULL DEFAULT 0,
+                next_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+                sent_at           TIMESTAMPTZ,
+                finished_at       TIMESTAMPTZ,
+                announced_at      TIMESTAMPTZ,                   -- ya se le avisó al cliente
+                alerted_at        TIMESTAMPTZ,                   -- ya se avisó al equipo de que tarda
+                created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+                updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+            );
+            -- Seguro contra compras dobles: una sola compra viva o completada por unidad de cada producto.
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_supplier_orders_live ON supplier_orders(item_id, unit)
+                WHERE status IN ('queued', 'sending', 'processing', 'completed');
+            CREATE INDEX IF NOT EXISTS idx_supplier_orders_order ON supplier_orders(order_id, id);
+            CREATE INDEX IF NOT EXISTS idx_supplier_orders_due ON supplier_orders(next_at) WHERE status IN ('queued', 'sending', 'processing');
+            -- Ajustes de las entregas automáticas (aparte de site_config, que es pública).
+            CREATE TABLE IF NOT EXISTS supplier_config (
+                key        VARCHAR(40) PRIMARY KEY,
+                value      JSONB       NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
         `);
         await backfillReviewGames(client);
         console.log('✅ Base de datos inicializada correctamente');

@@ -1,0 +1,181 @@
+// Entregas automáticas (dic 2026, ver lib/autoDelivery.js).
+// POST /player-check               público: ¿existe ese jugador? (solo productos que se entregan solos)
+// GET  /admin/auto                 panel: estado, saldo, juegos, paquetes y últimas compras
+// PUT  /admin/auto                 panel: ajustes { paused, rate, minMargin, dailyLimitUsd, lowBalanceUsd }
+// PUT  /admin/auto/games/:game     panel: { on, packs: { 'tokens-80': '<id del paquete>' | null } }
+// POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló
+import pool from '../db.js';
+import { supplierMode } from '../lib/eyad.js';
+import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
+import {
+    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, spentToday, checkPlayer, queueAutoDelivery,
+} from '../lib/autoDelivery.js';
+
+const fail = (res, err, what) => {
+    console.error(`❌ Entregas automáticas (${what}):`, err.message);
+    res.status(500).json({ success: false, error: 'No se pudo completar. Inténtalo de nuevo.' });
+};
+const audit = (action, detail) => pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', [action, JSON.stringify(detail)]).catch(() => {});
+
+export const playerCheckController = async (req, res) => {
+    const { product, uid, server } = req.body || {};
+    if (typeof product !== 'string' || typeof uid !== 'string' || (server != null && typeof server !== 'string') || uid.length > 60) {
+        return res.status(400).json({ success: false, error: 'Datos no válidos.' });
+    }
+    try {
+        res.json({ success: true, ...(await checkPlayer({ product, uid, server })) });
+    } catch (err) {
+        // Nunca frena una compra: si no se puede comprobar, la tienda sigue como siempre.
+        console.error('❌ Comprobación del jugador:', err.message);
+        res.json({ success: true, enabled: false });
+    }
+};
+
+let balanceCache = null; // { at, value }
+async function cachedBalance(fresh) {
+    if (!fresh && balanceCache && Date.now() - balanceCache.at < 60_000) return balanceCache.value;
+    balanceCache = { at: Date.now(), value: await getBalance() };
+    return balanceCache.value;
+}
+
+export const getAutoController = async (req, res) => {
+    try {
+        const mode = supplierMode();
+        const fresh = req.query.fresh === '1';
+        const cfg = await loadConfig();
+        // Los precios se leen de fondo (el proveedor puede tardar): el panel vuelve a preguntar mientras cargan.
+        if (mode !== 'off') {
+            const reads = Object.values(AUTO_GAMES).map((g) => getPacks(g.api, { maxAgeMs: fresh ? 30_000 : 30 * 60_000 }));
+            await Promise.race([Promise.all(reads), new Promise((r) => setTimeout(r, 1500))]);
+        }
+        const [balance, spent, recent] = await Promise.all([
+            mode === 'off' ? { usd: null } : cachedBalance(fresh),
+            spentToday(),
+            pool.query(
+                `SELECT s.id, s.order_id AS db_id, o.order_id, o.status AS order_status, o.form_data->>'name' AS customer, i.name AS product, s.product_id,
+                        s.unit, i.quantity, s.user_id, s.server, s.player_name, s.package_name, s.status, s.reason, s.charged_usd, s.max_usd,
+                        s.reference, s.supplier_order_id, s.simulated, s.created_at, s.finished_at,
+                        NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id) AS last
+                   FROM supplier_orders s JOIN orders o ON o.id = s.order_id JOIN order_items i ON i.id = s.item_id
+                  ORDER BY s.id DESC LIMIT 40`),
+        ]);
+        const games = Object.entries(AUTO_GAMES).map(([id, g]) => {
+            const { packs, at, loading, error } = catalogState(g.api);
+            const chosen = cfg.games[id].packs;
+            return {
+                id, name: g.name, on: cfg.games[id].on, loading, error, pricesAt: at,
+                packs: packs || [],
+                products: g.products.map((p) => {
+                    const saved = chosen[p.slug] || null;
+                    const live = saved && packs ? packs.find((x) => x.id === saved.id) : null;
+                    return {
+                        slug: p.slug, label: p.label, saved,
+                        // Aviso si el paquete elegido desapareció o cambió de nombre en el proveedor.
+                        changed: !!(saved && packs && !samePackage({ game: id, ...p }, live, saved.name)),
+                        suggested: packs ? suggestPackage({ game: id, ...p }, packs)?.id ?? null : null,
+                    };
+                }),
+            };
+        });
+        const { games: _g, ...settings } = cfg;
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+            success: true, mode, settings, defaults: DEFAULTS, balance: balance.usd, balanceError: balance.error || null, spentToday: spent, games,
+            recent: recent.rows.map((r) => ({
+                id: String(r.id), dbId: String(r.db_id), orderId: r.order_id, orderStatus: r.order_status, customer: r.customer, product: r.product,
+                productId: r.product_id, unit: r.unit, quantity: r.quantity, uid: r.user_id, server: r.server, player: r.player_name,
+                pack: r.package_name, status: r.status, reason: r.reason, charged: r.charged_usd == null ? null : Number(r.charged_usd),
+                max: Number(r.max_usd), reference: r.reference, supplierId: r.supplier_order_id, simulated: r.simulated,
+                createdAt: r.created_at, finishedAt: r.finished_at, last: r.last,
+            })),
+        });
+    } catch (err) {
+        fail(res, err, 'leer');
+    }
+};
+
+// Límites de los ajustes: un error de tecleo no puede dejar comprar de más.
+const RANGES = { rate: [2.5, 6], minMargin: [0, 0.6], dailyLimitUsd: [1, 500], lowBalanceUsd: [0, 200] };
+const RANGE_NAMES = { rate: 'El tipo de cambio', minMargin: 'La ganancia mínima', dailyLimitUsd: 'El límite por día', lowBalanceUsd: 'El aviso de saldo' };
+
+export const putAutoController = async (req, res) => {
+    const body = req.body || {};
+    const next = {};
+    if (body.paused !== undefined) {
+        if (typeof body.paused !== 'boolean') return res.status(400).json({ success: false, error: 'Valor no válido.' });
+        next.paused = body.paused;
+    }
+    for (const [k, [min, max]] of Object.entries(RANGES)) {
+        if (body[k] === undefined) continue;
+        const n = body[k];
+        if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max) {
+            return res.status(400).json({ success: false, error: k === 'minMargin'
+                ? `${RANGE_NAMES[k]} debe estar entre ${min * 100} % y ${max * 100} %.` : `${RANGE_NAMES[k]} debe estar entre ${min} y ${max}.` });
+        }
+        next[k] = Math.round(n * 1000) / 1000;
+    }
+    if (!Object.keys(next).length) return res.status(400).json({ success: false, error: 'No hay nada que guardar.' });
+    try {
+        // Se mezcla en la base (no se lee y reescribe): dos cambios a la vez no se pisan.
+        await pool.query(
+            `INSERT INTO supplier_config (key, value) VALUES ('main', $1)
+             ON CONFLICT (key) DO UPDATE SET value = supplier_config.value || $1, updated_at = NOW()`, [JSON.stringify(next)]);
+        audit('auto.settings', next);
+        res.json({ success: true });
+    } catch (err) {
+        fail(res, err, 'ajustes');
+    }
+};
+
+export const putAutoGameController = async (req, res) => {
+    const id = req.params.game;
+    const g = Object.hasOwn(AUTO_GAMES, id) ? AUTO_GAMES[id] : null;
+    if (!g) return res.status(404).json({ success: false, error: 'Ese juego no está en las entregas automáticas.' });
+    const { on, packs } = req.body || {};
+    if ((on !== undefined && typeof on !== 'boolean') || (packs !== undefined && (typeof packs !== 'object' || packs === null || Array.isArray(packs)))) {
+        return res.status(400).json({ success: false, error: 'Valor no válido.' });
+    }
+    try {
+        const cfg = (await loadConfig()).games[id];
+        const next = { on: on ?? cfg.on, packs: { ...cfg.packs } };
+        if (packs) {
+            const live = await getPacks(g.api, { maxAgeMs: 30 * 60_000 });
+            if (!live) return res.status(503).json({ success: false, error: 'No se pudo leer el catálogo de EyadStore. Inténtalo en un momento.' });
+            for (const p of g.products) {
+                if (!Object.hasOwn(packs, p.slug)) continue;
+                if (packs[p.slug] === null) { delete next.packs[p.slug]; continue; }
+                const found = live.find((x) => x.id === packs[p.slug]);
+                if (!found) return res.status(400).json({ success: false, error: `El paquete elegido para «${p.label}» ya no existe en EyadStore.` });
+                if (/manual/i.test(found.fulfillment || '')) return res.status(400).json({ success: false, error: `«${found.name}» lo entregan a mano: no es automático.` });
+                next.packs[p.slug] = { id: found.id, name: found.name };
+            }
+        }
+        if (next.on && !Object.keys(next.packs).length) {
+            return res.status(400).json({ success: false, error: 'Primero elige y guarda los paquetes de este juego.' });
+        }
+        await saveConfig(`game:${id}`, next);
+        audit('auto.game', { game: id, on: next.on, packs: Object.fromEntries(Object.entries(next.packs).map(([k, v]) => [k, v.name])) });
+        res.json({ success: true });
+    } catch (err) {
+        fail(res, err, 'juego');
+    }
+};
+
+const WHY = {
+    off: 'El servidor no tiene la clave de EyadStore.',
+    paused: 'Las entregas automáticas están en pausa.',
+    status: 'El pedido debe estar en «Pagado · por entregar».',
+    nothing: 'No hay nada que volver a intentar: ese juego está apagado, o la recarga ya está en curso o completada.',
+};
+export const retryAutoController = async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
+    try {
+        const r = await queueAutoDelivery(id, { retry: true });
+        if (r.why) return res.status(409).json({ success: false, error: WHY[r.why] || 'No se pudo reintentar.' });
+        audit('auto.retry', { order: id, ...r });
+        res.json({ success: true, queued: r.queued, held: r.held });
+    } catch (err) {
+        fail(res, err, 'reintento');
+    }
+};

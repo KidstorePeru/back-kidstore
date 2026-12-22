@@ -1,0 +1,42 @@
+// Proveedor EyadStore (dic 2026): recargas que se entregan solas con el ID del jugador.
+// Documentación: https://reseller.eyadstore.gg/api-docs.html (contrato 2026-09-23).
+//
+// Tres modos, según las variables del servidor:
+//   'off'  — sin clave: no se compra nada y todo se entrega a mano, como siempre.
+//   'sim'  — EYAD_SIMULADO=1 (solo en tu computadora, nunca en Railway): compras de mentira.
+//   'live' — EYAD_STORE_KEY: compras de verdad con el saldo prepago.
+// La clave solo vive en las variables de Railway: nunca en el código, el panel ni los registros.
+import { simCall } from './eyadSim.js';
+
+const BASE = 'https://reseller.eyadstore.gg';
+
+export function supplierMode(env = process.env) {
+    const onRailway = !!(env.RAILWAY_PROJECT_ID || env.RAILWAY_ENVIRONMENT || env.RAILWAY_ENVIRONMENT_NAME);
+    if (env.EYAD_SIMULADO === '1' && !onRailway) return 'sim'; // manda sobre la clave: probando nunca se gasta
+    return env.EYAD_STORE_KEY?.trim() ? 'live' : 'off';
+}
+
+/**
+ * Llama a la API. Nunca lanza error: `http: 0` = no hubo respuesta (sin conexión o se agotó el tiempo), que en una
+ * compra significa «no se sabe» y nunca «no se compró».
+ * @returns {Promise<{ http: number, data: any }>}
+ */
+export async function supplierCall(path, body = {}, { timeoutMs = 60_000 } = {}) {
+    const mode = supplierMode();
+    if (mode === 'sim') return simCall(path, body);
+    if (mode === 'off') return { http: 401, data: { error: 'Sin clave de EyadStore.' } };
+    try {
+        const res = await fetch(BASE + path, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Store-Key': process.env.EYAD_STORE_KEY.trim() },
+            body: JSON.stringify(body),
+            redirect: 'error', // la clave no viaja a otra dirección
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        const data = await res.json().catch(() => null);
+        // Un proxy caído puede responder algo que no es JSON: tampoco dice nada del pedido.
+        return { http: data && typeof data === 'object' ? res.status : res.ok ? 0 : res.status, data: data && typeof data === 'object' ? data : {} };
+    } catch {
+        return { http: 0, data: {} };
+    }
+}

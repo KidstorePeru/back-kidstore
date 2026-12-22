@@ -5,6 +5,7 @@ import dotenv  from 'dotenv';
 import pool, { initDB } from './db.js';
 import { sweepExpiredAccess } from './lib/chat.js';
 import { startOrderEvents } from './lib/chatBus.js';
+import { startAutoDelivery } from './lib/autoDelivery.js';
 
 import verificationRoutes from './routes/verification.routes.js';
 import ordersRoutes       from './routes/orders.routes.js';
@@ -14,6 +15,7 @@ import configRoutes       from './routes/config.routes.js';
 import seasonRoutes       from './routes/season.routes.js';
 import reviewsRoutes      from './routes/reviews.routes.js';
 import pushRoutes         from './routes/push.routes.js';
+import autoRoutes         from './routes/auto.routes.js';
 import { requireAdmin }   from './middlewares/adminAuth.middleware.js';
 
 dotenv.config();
@@ -58,6 +60,7 @@ app.use('/', configRoutes);
 app.use('/', seasonRoutes);
 app.use('/', reviewsRoutes);
 app.use('/', pushRoutes);
+app.use('/', autoRoutes);
 
 // Ruta inexistente: JSON (como el resto de la API) en vez de la página HTML de Express.
 app.use((req, res) => res.status(404).json({ success: false, error: 'Ruta no encontrada.' }));
@@ -79,6 +82,8 @@ initDB()
         });
         // Avisos al instante entre instancias del servidor (chat y panel).
         startOrderEvents(pool);
+        // Recargas que se entregan solas (sin la clave del proveedor no hace nada).
+        startAutoDelivery();
         // Accesos a cuentas guardados en el chat: se borran solos a las 24 h.
         const sweep = () => sweepExpiredAccess()
             .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) de chat borrados por antigüedad`); })
