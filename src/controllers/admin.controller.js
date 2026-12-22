@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof, deliveryKind, clubCodeOption, directMode } from '../lib/paymentProof.js';
+import { parseProof, deliveryKind, clubCodeOption, directMode, hasShopGift } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
 import { activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
@@ -346,6 +346,7 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
     kind: deliveryKind(items.rows.map((i) => i.product_id)),
     club: clubCodeOption(items.rows.map((i) => i.product_id)),
     mode: directMode(items.rows.map((i) => i.product_id)),
+    shopGift: hasShopGift(items.rows.map((i) => i.product_id)),
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
   });
   if (!mail) return; // "pending": no se avisa

@@ -536,6 +536,7 @@ const STATUS_T = {
         shots: '📸 En el chat de tu pedido te dejamos las capturas de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
+        netInvite: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a pedir otro regalo?</strong> En ${link('KidStorePeru.net')}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins y, con el saldo cargado, un bot te envía el regalo a cualquier hora. Pagando con Yape, Plin o banco peruano cuesta lo mismo que aquí. Si sigues siendo amigo del bot que te envió este regalo, no esperas las 48 h otra vez.`,
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
     },
@@ -622,16 +623,23 @@ const STATUS_T = {
         shots: '📸 We left the delivery screenshots in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
+        netInvite: (link) => `<strong style="color:#171b2a;">⚡ Getting another gift?</strong> On ${link('KidStorePeru.net')}, our automatic store, you create a free account and top up KidCoins; once your balance is loaded, a bot sends the gift at any hour. Paying with Yape, Plin or a Peruvian bank, it costs the same as here. If you're still friends with the bot that sent this gift, you won't have to wait 48 h again.`,
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, mode = null }) {
+// Web automática (kidstoreperu.net): regalos de la tienda de Fortnite con los mismos bots y al mismo precio.
+// Los datos en los que se basa el texto están en el front: src/lib/netInvite.ts.
+const NET_STORE = 'https://www.kidstoreperu.net/store?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo';
+const netLink = (label) => `<a href="${NET_STORE}" style="color:#6846c5; font-weight:700; text-decoration:underline;">${label}</a>`;
+
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, mode = null, shopGift = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
     // mode 'key': prueba de Discord Nitro, se entrega con un link de activación.
+    // shopGift: regalo de la tienda de Fortnite; al entregarlo, abajo del todo se le invita a kidstoreperu.net.
     const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (mode === 'key' ? T.processing_key : T.processing_uid)
         : club ? T.processing_club : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
@@ -679,6 +687,12 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
       <tr><td style="padding:${trackUrl ? '12px' : '26px'} 36px 40px;">
         ${button(waHref, T.cta, 'whatsapp')}
       </td></tr>`}
+      ${status === 'delivered' && shopGift ? `
+      <tr><td style="padding:0px 36px 36px;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-top:1px solid #e6e9f1;">
+          <tr><td style="padding:18px 0 0;"><p style="margin:0; font-size:13px; line-height:1.65; color:#5e6578;">${T.netInvite(netLink)}</p></td></tr>
+        </table>
+      </td></tr>` : ''}
     </table>`;
 
     return {

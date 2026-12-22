@@ -187,6 +187,13 @@ export function deliveryKind(productIds = []) {
     return 'access';
 }
 
+/**
+ * ¿Se entrega como regalo y lleva algo de la tienda diaria de Fortnite? Entonces ya es amigo de uno de nuestros bots
+ * (los mismos de kidstoreperu.net) y el correo de entrega lo invita a pedir ahí el próximo. Igual en el front.
+ */
+export const hasShopGift = (productIds = []) =>
+    deliveryKind(productIds) === 'gift' && productIds.some((id) => productGroup(id) === 'fntienda');
+
 /** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'group' | 'key' | 'server'). */
 export function directMode(productIds = []) {
     const m = productIds.map(String).map(modeOf).filter(Boolean);
