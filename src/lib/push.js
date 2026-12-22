@@ -202,7 +202,7 @@ export const adminTexts = {
         }[kind],
         body: clip(`${name || 'Cliente'} · ${product}. ${reason || ''}`, 200),
         url: adminChatUrl(dbId),
-        tag: `auto-${dbId}`,
+        tag: kind === 'late' ? `auto-late-${dbId}` : `auto-${dbId}`, // otro aviso del mismo pedido no lo reemplaza
         urgent: true, // el cliente ya pagó y espera: siempre se muestra
     }),
     lowBalance: ({ balance }) => ({

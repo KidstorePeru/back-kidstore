@@ -186,7 +186,9 @@ export const retryAutoController = async (req, res) => {
         const r = await queueAutoDelivery(id, { retry: true, row: row ?? null, fix });
         if (r.why) return res.status(409).json({ success: false, error: r.reason || WHY[r.why] || 'No se pudo reintentar.' });
         audit('auto.retry', { order: id, ...r, ...(row !== undefined ? { row } : {}), ...(fix ? { fix } : {}) });
-        res.json({ success: true, queued: r.queued, held: r.held });
+        res.json({ success: true, queued: r.queued, held: r.held, ...(r.oldId ? { note: r.oldId > 1
+            ? `Ojo: ${r.oldId} unidades de este producto ya se habían enviado con el ID anterior. Esas no se pueden cambiar.`
+            : 'Ojo: otra unidad de este producto ya se había enviado con el ID anterior. Esa no se puede cambiar.' } : {}) });
     } catch (err) {
         fail(res, err, 'reintento');
     }

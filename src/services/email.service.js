@@ -19,6 +19,8 @@ const getResend = () => {
     return _resend;
 };
 
+let previews = 0; // dos correos en el mismo milisegundo no se pisan
+
 export const sendEmail = async (to, subject, html, replyTo) => {
     // Solo en tu computadora (MAIL_PREVIEW_DIR, sin Resend): el correo se guarda como archivo
     // HTML para verlo en el navegador en vez de enviarse.
@@ -27,7 +29,7 @@ export const sendEmail = async (to, subject, html, replyTo) => {
         const { join } = await import('node:path');
         await mkdir(process.env.MAIL_PREVIEW_DIR, { recursive: true });
         const file = join(process.env.MAIL_PREVIEW_DIR,
-            `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(to).replace(/[^a-z0-9@._-]/gi, '_')}.html`);
+            `${new Date().toISOString().replace(/[:.]/g, '-')}-${++previews}-${String(to).replace(/[^a-z0-9@._-]/gi, '_')}.html`);
         await writeFile(file, `<!-- Para: ${to} | Asunto: ${subject} -->\n${html}`);
         console.log(`📧 (local) correo "${subject}" → ${file}`);
         return { id: 'local-preview' };

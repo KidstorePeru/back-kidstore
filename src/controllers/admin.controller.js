@@ -9,6 +9,7 @@ import { parseActivationLink, usesActivationLink } from '../lib/activationLink.j
 import { lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
 import { queueAutoDelivery, releaseAutoDelivery, autoReadyFor, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
+import { supplierMode } from '../lib/eyad.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
@@ -68,6 +69,7 @@ export const getAllOrdersController = async (req, res) => {
     );
 
     const ready = await autoReadyFor().catch(() => () => false); // nunca deja al panel sin pedidos
+    const autoOff = supplierMode() === 'off';
     const orders = result.rows.map(row => ({
       id:            String(row.id),          // PK interna — clave estable para cambiar estado
       orderId:       row.order_id,            // número de pedido visible al cliente
@@ -94,6 +96,7 @@ export const getAllOrdersController = async (req, res) => {
       clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
       clubCodeSent:  row.club_code_sent,
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
+      autoOff,                                  // sin clave: nadie consulta las recargas que quedaron en curso
       autoReady:     row.items.filter((i) => ready(i.id)).length, // productos que se comprarán solos al confirmar el pago
       items:         row.items,
     }));
@@ -269,9 +272,11 @@ export const adminUpdateStatusController = async (req, res) => {
     };
     const CHANGED = 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.';
     if (before.status !== status) {
-      const auto = await releaseAutoDelivery(id, { force: req.body?.force === true, from: before.status, to: status });
+      const auto = await releaseAutoDelivery(id, { accept: Array.isArray(req.body?.accept) ? req.body.accept : [], from: before.status, to: status });
       if (auto === 'changed') return conflict('ORDER_CHANGED', CHANGED);
-      if (auto === 'running') return conflict('AUTO_IN_PROGRESS', 'Hay una recarga automática en curso en este pedido: espera a que termine (suele tardar menos de 5 minutos). Si lo cambias ahora, el cliente podría recibirla igual.');
+      if (auto === 'running') return conflict('AUTO_IN_PROGRESS', supplierMode() === 'off'
+        ? 'Una recarga de este pedido ya se había enviado a EyadStore y no se sabe si llegó. Revísalo ahí antes de seguir: el cliente podría recibirla igual.'
+        : 'Hay una recarga automática en curso en este pedido: espera a que termine (suele tardar menos de 5 minutos). Si lo cambias ahora, el cliente podría recibirla igual.');
       if (auto === 'queued') return conflict('AUTO_QUEUED', 'Todavía falta comprar sola una recarga de este pedido. Si lo marcas Entregado ahora, esa recarga se anula y el cliente no la recibe.');
     }
 
@@ -280,17 +285,18 @@ export const adminUpdateStatusController = async (req, res) => {
       id, from: before.status, onlyFrom: before.status, status, note, refundAmount, stored, link });
     if (!applied) return conflict('ORDER_CHANGED', CHANGED);
     const { order, changed, announce } = applied;
+    announce();
+    // Pago confirmado: lo que se entrega solo (por ID del jugador) se pide ahora. Aquí solo se anota (la compra va aparte):
+    // así, cuando el panel recarga, ya ve la recarga en camino.
+    if (changed && status === 'processing') {
+      await queueAutoDelivery(order.id).catch((err) => console.error(`❌ Entrega automática del pedido #${order.order_id}:`, err.message));
+    }
 
     res.status(200).json({
       success: true,
       message: `Pedido #${order.order_id} → "${status}"`,
       order: { id: order.id, order_id: order.order_id, status: order.status, user_email: order.user_email, updated_at: order.updated_at },
     });
-    announce();
-    // Pago confirmado: lo que se entrega solo (por ID del jugador) se compra ahora.
-    if (changed && status === 'processing') {
-      queueAutoDelivery(order.id).catch((err) => console.error(`❌ Entrega automática del pedido #${order.order_id}:`, err.message));
-    }
   } catch (err) {
     console.error('❌ Error actualizando estado:', err.message);
     res.status(500).json({ success: false, error: 'Error al actualizar el estado.' });

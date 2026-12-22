@@ -292,7 +292,7 @@ test('mientras se compra no se puede entregar a mano; si se fuerza y luego llega
     await run(2);
     assert.equal((await rows(id))[0].status, 'processing');
     assert.equal(await A.releaseAutoDelivery(id), 'running');
-    assert.equal(await A.releaseAutoDelivery(id, { force: true }), 'ok');
+    assert.equal(await A.releaseAutoDelivery(id, { accept: ['running'] }), 'ok');
     await S.applyOrderStatus({ id, from: 'processing', status: 'cancelled' });
     const live = Sim.simOrders()[0]; live.at = -1e12;
     await run();
@@ -366,7 +366,7 @@ test('no había stock al enviar: vuelve a la cola, y si se cancela, se entrega a
         assert.equal((await rows(id))[0].status, 'queued');
         if (end === 'pausa') await A.saveConfig('main', { dailyLimitUsd: 500, paused: true });
         else {
-            assert.equal(await A.releaseAutoDelivery(id, { force: end === 'delivered', from: 'processing', to: end }), 'ok');
+            assert.equal(await A.releaseAutoDelivery(id, { accept: end === 'delivered' ? ['queued'] : [], from: 'processing', to: end }), 'ok');
             await S.applyOrderStatus({ id, from: 'processing', status: end });
         }
         stock = true;
@@ -406,7 +406,7 @@ test('se cortó antes de llegar y el pedido se canceló a la fuerza: no se reenv
     await run(1);
     assert.equal((await rows(id))[0].status, 'sending');
     assert.equal(await A.releaseAutoDelivery(id, { from: 'processing', to: 'cancelled' }), 'running');
-    await A.releaseAutoDelivery(id, { force: true });
+    await A.releaseAutoDelivery(id, { accept: ['running'] });
     await S.applyOrderStatus({ id, from: 'processing', status: 'cancelled' });
     up = true;
     await run(4);
@@ -480,7 +480,7 @@ test('la recarga llega con el pedido fuera de sitio: avisa, y al volver a confir
     const id = await order();
     await A.queueAutoDelivery(id);
     await run(2);
-    await A.releaseAutoDelivery(id, { force: true });
+    await A.releaseAutoDelivery(id, { accept: ['running'] });
     await S.applyOrderStatus({ id, from: 'processing', status: 'payment_review' });
     Sim.simOrders()[0].at = -1e12;
     await run(2);
@@ -498,7 +498,7 @@ test('forzado a Entregado y la recarga llega después: avisa de la doble entrega
     const id = await order();
     await A.queueAutoDelivery(id);
     await run(2);
-    await A.releaseAutoDelivery(id, { force: true, from: 'processing', to: 'delivered' });
+    await A.releaseAutoDelivery(id, { accept: ['running'], from: 'processing', to: 'delivered' });
     await S.applyOrderStatus({ id, from: 'processing', status: 'delivered' });
     Sim.simOrders()[0].at = -1e12;
     await run(2);
@@ -576,6 +576,201 @@ test('la recarga llegó pero el servidor se cayó antes de avisar: al volver se 
     await pool.query("INSERT INTO supplier_orders (order_id, item_id, reference, game, product_id, user_id, status, simulated, finished_at) SELECT $1, id, 'r2', 'hok', product_id, '123456789', 'completed', true, NOW() FROM order_items WHERE order_id = $1", [id]);
     await A.tick();
     assert.equal(await status(id), 'delivered');
+});
+
+/* ── Lo que encontró la segunda revisión ── */
+
+const LUNITA = { product_id: 'lunita-60-uid', name: '60 Lunita', price: 4.99, quantity: 1, details: { uid: '900000001', server: 'América' } };
+
+test('no llegó a salir, se entregó a mano y el pedido se reabre: no se compra; si el equipo la pide otra vez, sí', async () => {
+    for (const end of ['delivered', 'refunded']) {
+        await turnOn();
+        let up = false;
+        Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') && !up ? { http: 0, data: {} } : go()) });
+        const id = await order();
+        await A.queueAutoDelivery(id);
+        await run(1);
+        await A.releaseAutoDelivery(id, { accept: ['running'], from: 'processing', to: end });
+        await S.applyOrderStatus({ id, from: 'processing', status: end });
+        up = true;
+        await S.applyOrderStatus({ id, from: end, status: 'processing' });
+        assert.equal((await A.queueAutoDelivery(id)).why, 'delivered');
+        await run(4);
+        assert.equal(Sim.simOrders().length, 0, end);
+        assert.equal(await status(id), 'processing');
+        await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '25 hours' WHERE order_id = $1", [id]);
+        await run(1);
+        const [r] = await rows(id);
+        assert.equal(r.status, 'held');
+        assert.equal((await A.queueAutoDelivery(id, { retry: true, row: Number(r.id) })).queued, 1);
+        await run();
+        assert.equal(Sim.simOrders().length, 1);
+        assert.equal(await status(id), 'delivered');
+    }
+});
+
+test('una en curso y otra en cola: marcar Entregado pide aceptar los dos avisos, uno por uno', async () => {
+    await turnOn();
+    let stock = false;
+    Sim.simReset({ delivery: 1e9, onCall: async (p, b, go) => (p.endsWith('/order') && b.game === 'wuthering' && !stock ? NO_STOCK : go()) });
+    const id = await order([HOK, LUNITA]);
+    await A.queueAutoDelivery(id);
+    await run(1);
+    assert.deepEqual((await rows(id)).map((r) => r.status), ['processing', 'queued']);
+    const to = { from: 'processing', to: 'delivered' };
+    assert.equal(await A.releaseAutoDelivery(id, to), 'running');
+    assert.equal(await A.releaseAutoDelivery(id, { ...to, accept: ['running'] }), 'queued');
+    assert.equal(await A.releaseAutoDelivery(id, { ...to, accept: ['queued'] }), 'running');
+    assert.equal((await rows(id))[1].status, 'queued');
+    assert.equal(await A.releaseAutoDelivery(id, { ...to, accept: ['running', 'queued'] }), 'ok');
+    assert.equal((await rows(id))[1].status, 'cancelled');
+});
+
+test('corregir el ID también cambia las unidades que esperan en cola, aunque se estén comprobando en ese momento', async () => {
+    await turnOn();
+    let stock = false, n = 0;
+    const slow = async (p, b, go) => {
+        if (p.endsWith('/order')) return n++ === 0 ? { http: 200, data: { status: 'failed' } } : stock ? go() : NO_STOCK;
+        return go();
+    };
+    Sim.simReset({ delivery: 0, onCall: slow });
+    let id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id);
+    await run(1);
+    let r = await rows(id);
+    assert.deepEqual(r.map((x) => x.status).sort(), ['failed', 'queued']);
+    const bad = r.find((x) => x.status === 'failed'), waiting = r.find((x) => x.status === 'queued');
+    assert.equal((await A.queueAutoDelivery(id, { retry: true, row: Number(bad.id), fix: { uid: '555666777' } })).queued, 1);
+    r = await rows(id);
+    assert.equal(r.find((x) => x.id === waiting.id).user_id, '555666777');
+    assert.notEqual(r.find((x) => x.id === waiting.id).reference, waiting.reference);
+    stock = true;
+    await run();
+    assert.deepEqual(Sim.simOrders().map((o) => o.body.user_id), ['555666777', '555666777']);
+    assert.equal(await status(id), 'delivered');
+
+    // La corrección llega justo mientras se comprueba el ID anterior.
+    let fixed = false;
+    Sim.simReset({ delivery: 0, onCall: async (p, b, go) => {
+        if (p.endsWith('/validate') && b.user_id === '123456789' && !fixed) {
+            fixed = true;
+            const held = (await rows(id)).find((x) => x.status === 'held');
+            await A.queueAutoDelivery(id, { retry: true, row: Number(held.id), fix: { uid: '555666777' } });
+        }
+        return go();
+    } });
+    id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id);
+    await pool.query("UPDATE supplier_orders SET status = 'held' WHERE order_id = $1 AND unit = 1", [id]);
+    await run();
+    assert.equal(fixed, true);
+    assert.deepEqual(Sim.simOrders().map((o) => o.body.user_id), ['555666777', '555666777']);
+    assert.equal(await status(id), 'delivered');
+});
+
+test('corregir el ID cuando otra unidad ya salió con el anterior: lo dice', async () => {
+    await turnOn();
+    let first = true;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => { if (p.endsWith('/order') && first) { first = false; return { http: 200, data: { status: 'failed' } }; } return go(); } });
+    const id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id);
+    await run();
+    const bad = (await rows(id)).find((x) => x.status === 'failed');
+    const r = await A.queueAutoDelivery(id, { retry: true, row: Number(bad.id), fix: { uid: '555666777' } });
+    assert.deepEqual([r.queued, r.oldId], [1, 1]);
+});
+
+test('sin stock y luego un rechazo sin «no_order»: se cierra con su motivo, no queda «recargando»', async () => {
+    await turnOn();
+    let n = 0;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') ? (n++ === 0 ? NO_STOCK : { http: 400, data: { error: 'Insufficient balance. Your balance is $0.10.' } }) : go()) });
+    const id = await order();
+    await A.queueAutoDelivery(id);
+    await run();
+    const [r] = await rows(id);
+    assert.equal(r.status, 'held');
+    assert.match(r.reason, /No alcanza el saldo/);
+    assert.equal(n, 2);
+});
+
+test('una sola fila por toda la línea: «ya la hice a mano» vale por todas sus unidades y cierra el pedido', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, quantity: 3, details: { uid: 'Pepe#12' } }, LUNITA]);
+    await A.queueAutoDelivery(id);
+    assert.equal((await rows(id)).length, 2);
+    assert.equal(await A.markManual(id, Number((await rows(id))[0].id)), true);
+    await run();
+    assert.equal(await status(id), 'delivered');
+    assert.equal((await chat(id)).filter((m) => /Seguimos con el resto/.test(m.body || '')).length, 0);
+    // Al revés: primero llega la automática; al marcar la última hecha a mano, el pedido pasa a Entregado.
+    const two = await order([{ ...HOK, details: { uid: '100000000' } }, LUNITA]);
+    await A.queueAutoDelivery(two);
+    await run();
+    assert.equal(await status(two), 'processing');
+    assert.equal(await A.markManual(two, Number((await rows(two))[0].id)), true);
+    assert.equal(await status(two), 'delivered');
+    assert.equal((await chat(two)).filter((m) => m.kind === 'status' && m.body === 'delivered').length, 1);
+});
+
+test('volver a confirmar en pausa un pedido cuya recarga ya llegó: queda Entregado sin comprar nada', async () => {
+    await turnOn();
+    Sim.simReset({ delivery: 1e9 });
+    const id = await order();
+    await A.queueAutoDelivery(id);
+    await run(2);
+    await A.releaseAutoDelivery(id, { accept: ['running'] });
+    await S.applyOrderStatus({ id, from: 'processing', status: 'cancelled' });
+    Sim.simOrders()[0].at = -1e12;
+    await run(2);
+    await A.saveConfig('main', { dailyLimitUsd: 500, paused: true });
+    await S.applyOrderStatus({ id, from: 'cancelled', status: 'processing' });
+    assert.equal((await A.queueAutoDelivery(id)).why, 'paused');
+    assert.equal(await status(id), 'delivered');
+    assert.equal(Sim.simOrders().length, 1);
+});
+
+test('entregado a mano, reabierto y la recarga llega después: avisa de la posible doble entrega', async () => {
+    await turnOn();
+    Sim.simReset({ delivery: 1e9 });
+    const id = await order([HOK, { product_id: 'pavos-1000', name: '1000 Pavos', price: 30, quantity: 1 }]);
+    await A.queueAutoDelivery(id);
+    await run(2);
+    await A.releaseAutoDelivery(id, { accept: ['running'], from: 'processing', to: 'delivered' });
+    await S.applyOrderStatus({ id, from: 'processing', status: 'delivered' });
+    await S.applyOrderStatus({ id, from: 'delivered', status: 'processing' });
+    Sim.simOrders()[0].at = -1e12;
+    await run(2);
+    await sleep(60);
+    assert.equal(alerts().filter((a) => /llegó igual/.test(a)).length, 1);
+    assert.equal(await status(id), 'processing');
+});
+
+test('sin clave: lo enviado se avisa aunque ya se hubiera avisado de que tardaba, y se puede marcar hecho a mano', async () => {
+    const id = await order([HOK, { product_id: 'pavos-1000', name: '1000 Pavos', price: 30, quantity: 1 }]);
+    await pool.query("INSERT INTO supplier_orders (order_id, item_id, reference, game, product_id, user_id, status, simulated, alerted_at, sent_at) SELECT $1, id, 'k9', 'hok', product_id, '123456789', 'sending', false, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '2 hours' FROM order_items WHERE order_id = $1 AND product_id = 'tokens-240'", [id]);
+    assert.equal(await A.closeOrphans(), 1);
+    assert.equal(await A.closeOrphans(), 0);
+    const [r] = await rows(id);
+    assert.match(r.reason, /Se quitó la clave/);
+    assert.equal(await A.markManual(id, Number(r.id)), false); // con clave, una compra en curso no se puede cerrar a mano
+    delete process.env.EYAD_SIMULADO;
+    try { assert.equal(await A.markManual(id, Number(r.id)), true); } finally { process.env.EYAD_SIMULADO = '1'; }
+    assert.equal((await rows(id))[0].status, 'manual');
+    assert.equal(await status(id), 'processing');
+});
+
+test('una compra enviada hace más de un día que el proveedor no conoce: no se reenvía, queda para el equipo', async () => {
+    await turnOn();
+    const id = await order();
+    await A.queueAutoDelivery(id);
+    let up = false;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') && !up ? { http: 0, data: {} } : go()) });
+    await run(1);
+    await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '3 days'");
+    up = true;
+    await run(3);
+    assert.equal(Sim.simOrders().length, 0);
+    assert.equal((await rows(id))[0].status, 'held');
 });
 
 test('comprobar al jugador en la tienda', async () => {

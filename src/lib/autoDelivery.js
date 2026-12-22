@@ -201,20 +201,40 @@ export const AUTO_SUMMARY_SQL = `(SELECT json_agg(json_build_object('id', a.id, 
 
 const NOW = Symbol('NOW()'); // la hora de la base de datos (la misma con la que se guarda la entrega del pedido)
 
-/** Cambia una compra SOLO si sigue en el estado en que se tomó: lo que mientras tanto anuló el equipo o avanzó otra
- *  instancia no se pisa. Devuelve si cambió. */
+/** Cambia una compra SOLO si sigue en el estado (y con el ID) en que se tomó: lo que mientras tanto anuló o corrigió el
+ *  equipo, o avanzó otra instancia, no se pisa. Devuelve si cambió. */
 async function update(row, fields, db = pool) {
-    const values = [row.id, row.status === 'queued' ? ['queued'] : SENT];
+    const values = [row.id, row.status === 'queued' ? ['queued'] : SENT, row.user_id, row.server];
     const set = Object.entries(fields).map(([k, v]) => {
         if (v === NOW) return `${k} = NOW()`;
-        values.push(k === 'request' ? JSON.stringify(v) : v);
+        values.push(k === 'request' && v ? JSON.stringify(v) : v);
         return `${k} = $${values.length}`;
     });
-    const r = await db.query(`UPDATE supplier_orders SET ${set.join(', ')}, updated_at = NOW() WHERE id = $1 AND status = ANY($2)`, values);
+    const r = await db.query(`UPDATE supplier_orders SET ${set.join(', ')}, updated_at = NOW()
+                                WHERE id = $1 AND status = ANY($2) AND user_id IS NOT DISTINCT FROM $3 AND server IS NOT DISTINCT FROM $4`, values);
     return r.rowCount > 0;
 }
 const inSeconds = (s) => new Date(Date.now() + s * 1000);
 const orderState = async (orderId, db = pool) => (await db.query('SELECT status FROM orders WHERE id = $1', [orderId])).rows[0]?.status;
+
+/** ¿Sigue haciendo falta esta compra? El pedido espera la entrega, y no se entregó ni se reembolsó DESPUÉS de pedirla:
+ *  si luego se reabre, lo decide el equipo (pudo hacerla a mano). `lock`: deja bloqueado el pedido. */
+async function stillNeeded(row, db = pool, lock = '') {
+    const r = await db.query(
+        `SELECT o.status = 'processing' AND COALESCE(GREATEST(o.delivered_at, o.refunded_at) <= s.created_at, TRUE) AS yes
+           FROM supplier_orders s JOIN orders o ON o.id = s.order_id WHERE s.id = $1 ${lock}`, [row.id]);
+    return r.rows[0]?.yes === true;
+}
+/** ID y servidor del jugador para ese producto. uid null = no es un número · server null = falta o no existe. */
+const targetOf = (game, details, form) => ({ uid: cleanUid(details?.uid ?? form?.uid), server: serverId(game, details?.server ?? form?.server) });
+const newRef = (orderNumber, itemId, unit) => `KS-${orderNumber}-${itemId}-${unit}-${crypto.randomBytes(5).toString('hex')}`;
+/** Una compra que aún no salió pasa al ID corregido. Con otra referencia: es otra compra para el proveedor. */
+const retarget = (db, orderNumber, w, { uid, server }) => db.query(
+    `UPDATE supplier_orders SET user_id = $2, server = $3, reference = $4, request = NULL, player_name = NULL, reason = NULL, next_at = NOW(), updated_at = NOW()
+      WHERE id = $1 AND status = 'queued'`, [w.id, uid, server || null, newRef(orderNumber, w.item_id, w.unit)]);
+/** Un problema de toda la línea (ID no válido, demasiadas unidades…) deja una sola fila, la de la unidad 1, que vale por
+ *  todas: si el equipo la hizo a mano, la línea entera está hecha. `rs`: filas de esa línea, de la más vieja a la última. */
+const allByHand = (rs) => rs.length > 0 && rs.every((r) => r.unit === 1) && rs.at(-1).status === 'manual';
 
 /** Condición: es el último intento de esa unidad (de `s`). */
 const IS_LAST = 'NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id)';
@@ -226,17 +246,21 @@ const IS_LAST = 'NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s
  * Sola (al confirmar el pago) nunca vuelve a comprar algo que ya se entregó, se reembolsó o quedó para el equipo;
  * con `retry` (botones del panel) sí reintenta lo que no se compró o falló:
  *   · `row`: solo esa recarga (las demás pueden haberse hecho a mano). Sin `row`: todas las del pedido.
- *   · `fix` { uid, server? }: corrige antes el ID; vale para todas las unidades de ese producto.
- * @returns {Promise<{ queued: number, held: number, why?: 'off'|'paused'|'status'|'delivered'|'nothing'|'row'|'fix'|'problem', reason?: string }>}
+ *   · `fix` { uid, server? }: corrige antes el ID; vale para todas las unidades de ese producto, también las que esperan.
+ * @returns {Promise<{ queued: number, held: number, oldId?: number, why?: 'off'|'paused'|'status'|'delivered'|'nothing'|'row'|'fix'|'problem', reason?: string }>}
+ *   oldId: unidades de ese producto que ya se habían enviado con el ID anterior
  */
 export async function queueAutoDelivery(orderId, { retry = false, row: rowId = null, fix = null } = {}) {
     const mode = supplierMode();
-    if (mode === 'off') return { queued: 0, held: 0, why: 'off' };
     let arrived = false; // alguna recarga de este pedido ya había llegado
+    let oldId = 0;
     const out = await tx(async (c) => {
         const o = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
         if (!o || o.status !== 'processing') return { queued: 0, held: 0, why: 'status' };
         if (!retry && (o.delivered_at || o.refunded_at)) return { queued: 0, held: 0, why: 'delivered' };
+        const past = (await c.query('SELECT id, item_id, unit, status, user_id, server FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        arrived = past.some((r) => r.status === 'completed');
+        if (mode === 'off') return { queued: 0, held: 0, why: 'off' };
         const cfg = await loadConfig(c);
         if (cfg.paused) return { queued: 0, held: 0, why: 'paused' };
         let only = null; // { item_id, unit }: solo esa recarga
@@ -259,11 +283,14 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
                 o.form_data = { ...form, ...next };
                 await c.query('UPDATE orders SET form_data = $2 WHERE id = $1', [o.id, JSON.stringify(o.form_data)]);
             }
+            const target = targetOf(row.game, { ...old, ...next }, o.form_data);
+            for (const w of past.filter((r) => r.item_id === row.item_id)) {
+                if (w.status === 'queued') await retarget(c, o.order_id, w, target);
+                else if ([...SENT, 'completed'].includes(w.status) && (w.user_id !== target.uid || (w.server || '') !== (target.server || ''))) oldId += 1;
+            }
         }
         const items = (await c.query('SELECT id, product_id, price, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
-        const past = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         const last = new Map(past.map((r) => [`${r.item_id}:${r.unit}`, r.status]));
-        arrived = past.some((r) => r.status === 'completed');
         const sum = items.reduce((a, i) => a + Number(i.price) * i.quantity, 0);
         const units = new Map(); // unidades de cada producto en todo el pedido (puede venir en varias líneas)
         for (const it of items) units.set(it.product_id, (units.get(it.product_id) || 0) + it.quantity);
@@ -274,9 +301,9 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
             const p = autoProduct(it.product_id);
             const pack = p && cfg.games[p.game].on ? cfg.games[p.game].packs[p.slug] : null;
             if (!pack) continue; // no se entrega solo: a mano, como siempre
+            if (allByHand(past.filter((r) => r.item_id === it.id))) continue;
             const g = AUTO_GAMES[p.game];
-            const uid = cleanUid(it.details?.uid ?? o.form_data?.uid);
-            const server = serverId(p.game, it.details?.server ?? o.form_data?.server);
+            const { uid, server } = targetOf(p.game, it.details, o.form_data);
             const maxUsd = maxCostUsd({ price: it.price, currency: o.currency, total: o.total, sum, rate: cfg.rate, minMargin: cfg.minMargin, method: o.payment_method });
             const count = units.get(it.product_id);
             const problem = count > MAX_UNITS ? `Son ${count} unidades: por seguridad, más de ${MAX_UNITS} se entregan a mano.`
@@ -293,7 +320,7 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
                                                   max_usd, status, reason, simulated)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                      ON CONFLICT DO NOTHING RETURNING *`,
-                    [o.id, it.id, unit, `KS-${o.order_id}-${it.id}-${unit}-${crypto.randomBytes(5).toString('hex')}`, p.game, it.product_id,
+                    [o.id, it.id, unit, newRef(o.order_id, it.id, unit), p.game, it.product_id,
                      uid, server || null, pack.id, pack.name, maxUsd, problem ? 'held' : 'queued', problem, mode === 'sim']);
                 if (!r.rows[0]) continue;
                 if (problem) held.push(r.rows[0]); else queued += 1;
@@ -302,8 +329,10 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
         if (queued || held.length) return { queued, held, why: undefined };
         return blocked ? { queued: 0, held: 0, why: 'problem', reason: blocked } : { queued: 0, held: 0, why: 'nothing' };
     });
-    // Se confirmó de nuevo un pedido cuya recarga ya había llegado: no se compra nada y pasa a «Entregado».
-    if (out.why === 'nothing' && !retry && arrived) await finishOrder(orderId);
+    // Se confirmó de nuevo un pedido cuya recarga ya había llegado: no se compra nada y pasa a «Entregado» (también en
+    // pausa o sin clave).
+    if (['nothing', 'paused', 'off'].includes(out.why) && !retry && arrived) await finishOrder(orderId);
+    if (oldId) out.oldId = oldId;
     if (Array.isArray(out.held)) {
         for (const row of out.held) await alertRow(row, 'held');
         out.held = out.held.length;
@@ -315,19 +344,20 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
 
 /**
  * Antes de cambiar el estado de un pedido a mano: anula las compras que aún no salieron.
- * @param {{ force?: boolean, from?: string, to?: string }} o  from: estado que vio quien lo cambia · to: el nuevo
+ * @param {{ accept?: ('running'|'queued')[], from?: string, to?: string }} o
+ *   accept: avisos que quien lo cambia ya leyó y aceptó, uno por uno · from: estado que vio · to: el nuevo
  * @returns {Promise<'ok'|'running'|'queued'|'changed'>}
- *   running: hay una compra en curso (con `force` se sigue igual; la compra no se puede deshacer)
- *   queued:  se va a marcar Entregado y falta comprar algo (con `force` se anula)
+ *   running: hay una compra en curso (no se puede deshacer: si se acepta, puede llegar igual)
+ *   queued:  se va a marcar Entregado y falta comprar algo (si se acepta, se anula y el cliente no la recibe)
  *   changed: el pedido ya no está en `from`: no se anuló nada
  */
-export async function releaseAutoDelivery(orderId, { force = false, from, to } = {}) {
+export async function releaseAutoDelivery(orderId, { accept = [], from, to } = {}) {
     return tx(async (c) => {
         const o = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
         if (from && o?.status !== from) return 'changed';
         const live = (await c.query('SELECT status FROM supplier_orders WHERE order_id = $1 AND status = ANY($2)', [orderId, LIVE])).rows;
-        if (!force && live.some((r) => r.status !== 'queued')) return 'running';
-        if (!force && to === 'delivered' && live.length) return 'queued';
+        if (!accept.includes('running') && live.some((r) => r.status !== 'queued')) return 'running';
+        if (!accept.includes('queued') && to === 'delivered' && live.some((r) => r.status === 'queued')) return 'queued';
         await c.query(
             `UPDATE supplier_orders SET status = 'cancelled', reason = 'Se cambió el pedido a mano antes de comprar.', finished_at = NOW(), updated_at = NOW()
               WHERE order_id = $1 AND status = 'queued'`, [orderId]);
@@ -335,13 +365,16 @@ export async function releaseAutoDelivery(orderId, { force = false, from, to } =
     });
 }
 
-/** El equipo ya hizo esa recarga a mano: cuenta como entregada y ningún reintento la vuelve a comprar. */
+/** El equipo ya hizo esa recarga a mano: cuenta como entregada y ningún reintento la vuelve a comprar. Si era lo último
+ *  que faltaba, el pedido pasa a «Entregado». Sin clave nadie consulta lo enviado: también se puede cerrar así. */
 export async function markManual(orderId, rowId) {
     const r = await pool.query(
         `UPDATE supplier_orders s SET status = 'manual', reason = NULL, finished_at = NOW(), updated_at = NOW()
-          WHERE s.id = $1 AND s.order_id = $2 AND s.status = ANY($3) AND ${IS_LAST}`, [rowId, orderId, OPEN]);
-    if (r.rowCount) notifyOrder(orderId);
-    return r.rowCount > 0;
+          WHERE s.id = $1 AND s.order_id = $2 AND s.status = ANY($3) AND ${IS_LAST}`, [rowId, orderId, supplierMode() === 'off' ? [...OPEN, ...SENT] : OPEN]);
+    if (!r.rowCount) return false;
+    notifyOrder(orderId);
+    await finishOrder(orderId);
+    return true;
 }
 
 /* ── Paso a paso de una compra ─────────────────────────────────────────────── */
@@ -364,10 +397,11 @@ async function stop(row, status, reason) {
     if (/saldo/i.test(reason)) { balanceCheckedAt = 0; await warnLowBalance(); }
 }
 
-/** Seguro que no se compró nada: vuelve a la cola (ahí se revisa todo otra vez y aún se puede anular), hasta 15 minutos. */
+/** Seguro que no se compró nada: vuelve a la cola (ahí se revisa todo otra vez y aún se puede anular), hasta 15 minutos.
+ *  Sin `request`: el próximo envío cuenta como el primero, así un rechazo se cierra en vez de quedar en duda. */
 async function later(row, reason, seconds = 45) {
     if (Date.now() - new Date(row.created_at).getTime() > GIVE_UP_MS) return stop(row, 'held', `${reason} Se intentó durante 15 minutos.`);
-    await update(row, { status: 'queued', reason, next_at: inSeconds(seconds) });
+    await update(row, { status: 'queued', reason, request: null, next_at: inSeconds(seconds) });
 }
 
 const sentAge = (row) => Date.now() - new Date(row.sent_at || row.created_at).getTime();
@@ -382,7 +416,7 @@ async function keepWaiting(row, fields = {}) {
 }
 
 async function stepQueued(row) {
-    if (await orderState(row.order_id) !== 'processing') return update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW });
+    if (!(await stillNeeded(row))) return update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW });
     if (Date.now() - new Date(row.created_at).getTime() > STALE_MS) return stop(row, 'held', 'Pasó demasiado tiempo en espera sin poder comprarse.');
 
     // El proveedor no revisa el ID al comprar, y una recarga a un ID equivocado no se puede devolver.
@@ -402,9 +436,16 @@ async function stepQueued(row) {
 
     const sent = await tx(async (c) => {
         await c.query('SELECT pg_advisory_xact_lock($1)', [LOCK_SPEND]);
-        const cur = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0];
+        const needed = await stillNeeded(row, c, 'FOR UPDATE OF o');
         const mine = (await c.query('SELECT status FROM supplier_orders WHERE id = $1 FOR UPDATE', [row.id])).rows[0];
-        if (cur?.status !== 'processing' || mine?.status !== 'queued') return { cancelled: true };
+        if (!needed || mine?.status !== 'queued') return { cancelled: true };
+        // ¿Corrigieron el ID mientras se comprobaba el anterior? Se empieza otra vez con el bueno.
+        const it = (await c.query('SELECT o.order_id, o.form_data, i.details FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.id = $1', [row.item_id])).rows[0];
+        const target = targetOf(row.game, it.details, it.form_data);
+        if (target.uid && (target.uid !== row.user_id || (target.server || '') !== (row.server || ''))) {
+            await retarget(c, it.order_id, row, target);
+            return { fixed: true };
+        }
         const cfg = await loadConfig(c);
         if (cfg.paused) return { hold: 'Las entregas automáticas están en pausa.' };
         if (!cfg.games[row.game].on) return { hold: `Las entregas automáticas de ${AUTO_GAMES[row.game].name} están apagadas.` };
@@ -425,14 +466,14 @@ async function stepQueued(row) {
         return { request };
     });
     if (sent.cancelled) return update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW });
+    if (sent.fixed) return;
     if (sent.hold) return stop(row, 'held', sent.hold);
     if (sent.wait) return later(row, sent.wait, 20);
     notifyOrder(row.order_id);
-    // Si esa referencia ya se había enviado (y volvió a la cola), este no es su primer envío.
-    return send({ ...row, status: 'sending', request: sent.request, sent_at: new Date() }, !row.request);
+    return send({ ...row, status: 'sending', request: sent.request, sent_at: new Date() }, true);
 }
 
-/** Envía la compra. `first` = primer envío de esa referencia (un rechazo entonces sí prueba que no se compró nada). */
+/** Envía la compra. `first` = seguro que aún no hay nada con esa referencia (un rechazo entonces prueba que no se compró). */
 async function send(row, first) {
     const { http, data } = await supplierCall('/store/api/order', row.request);
     if (http === 200) return applyStatus(row, http, data);
@@ -466,11 +507,14 @@ async function stepSent(row) {
     const { http, data } = await supplierCall('/store/api/order/status', { payment_reference: row.reference }, { timeoutMs: 30_000 });
     if (http === 200) return applyStatus(row, http, data);
     if (http === 404 && row.request && !row.supplier_order_id) {
-        // No le quedó registrada. Se repite solo si todavía hace falta: el pedido sigue esperando y no hay pausa.
-        const active = await orderState(row.order_id) === 'processing', cfg = await loadConfig();
-        if (active && !cfg.paused && cfg.games[row.game].on) return send(row, false);
-        if (sentAge(row) > GONE_MS) return stop(row, active ? 'held' : 'cancelled', 'EyadStore nunca registró esta compra.');
-        return keepWaiting(row, { reason: active ? 'En pausa: se enviará cuando las reanudes.' : 'El pedido cambió: no se vuelve a enviar.' });
+        // No le quedó registrada. Se repite solo si todavía hace falta (el pedido sigue esperando y no hay pausa) y no ha
+        // pasado un día: para entonces el equipo ya pudo hacerla a mano.
+        if (sentAge(row) > GONE_MS) {
+            return stop(row, await orderState(row.order_id) === 'processing' ? 'held' : 'cancelled', 'EyadStore nunca registró esta compra.');
+        }
+        const needed = await stillNeeded(row), cfg = await loadConfig();
+        if (needed && !cfg.paused && cfg.games[row.game].on) return send(row, false);
+        return keepWaiting(row, { reason: needed ? 'En pausa: se enviará cuando las reanudes.' : 'El pedido cambió: no se vuelve a enviar.' });
     }
     return keepWaiting(row);
 }
@@ -491,9 +535,9 @@ export async function finishOrder(orderId) {
     const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, delivered_at, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
     if (!o) return;
     const items = (await pool.query('SELECT id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
-    const rows = (await pool.query('SELECT id, item_id, unit, status, announced_at FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const rows = (await pool.query('SELECT id, item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const claim = async () => (await pool.query(
-        "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id, finished_at", [orderId])).rows;
+        "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id, created_at, finished_at", [orderId])).rows;
     if (o.status !== 'processing') {
         // Alguien cambió el pedido con la compra en curso y la recarga llegó igual. (Si lo entregó este mismo motor, la
         // recarga llegó ANTES de la entrega: no hay nada que avisar.)
@@ -507,16 +551,25 @@ export async function finishOrder(orderId) {
         return;
     }
     if (rows.some((r) => LIVE.includes(r.status))) return; // faltan compras en curso: se avisa todo junto
-    const done = (it) => new Set(rows.filter((r) => r.item_id === it.id && DONE.includes(r.status)).map((r) => r.unit)).size >= it.quantity;
+    const done = (it) => {
+        const rs = rows.filter((r) => r.item_id === it.id);
+        return allByHand(rs) || new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit)).size >= it.quantity;
+    };
+    // Se había marcado Entregado con la compra en curso, se reabrió y la recarga llegó igual: pudo recibirla dos veces.
+    const warnTwice = async (claimed) => {
+        const r = claimed.find((x) => o.delivered_at && x.created_at < o.delivered_at && x.finished_at > o.delivered_at);
+        if (r) await alertRow({ order_id: o.id, item_id: r.item_id }, 'late', 'Ya lo habías marcado Entregado antes. Si también la hiciste a mano, el cliente la recibió dos veces.');
+    };
     const missing = items.filter((it) => !done(it));
     if (!missing.length) {
         const applied = await applyOrderStatus({ id: o.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', auto: true });
-        await claim();
+        await warnTwice(await claim());
         applied?.announce();
         if (applied) console.log(`🤖 Pedido #${o.order_id} entregado solo`);
         return;
     }
     const fresh = await claim();
+    await warnTwice(fresh);
     const names = items.filter((it) => done(it) && fresh.some((f) => f.item_id === it.id)).map((it) => it.name);
     if (names.length && o.proof_key) {
         await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: o.lang === 'EN'
@@ -567,6 +620,8 @@ export function kick() {
     })().catch((err) => console.error('❌ Entregas automáticas:', err.message)).finally(() => { running = false; });
 }
 
+const NO_KEY = 'Se quitó la clave con esta compra en curso: ya nadie la consulta. Revisa en EyadStore si llegó antes de hacerla a mano.';
+
 /** Se quitó la clave con compras pendientes: lo que no salió queda para el equipo, y de lo enviado se avisa (una vez al
  *  día) para que lo revise en EyadStore. Así nada se queda esperando en silencio. */
 export async function closeOrphans() {
@@ -574,12 +629,12 @@ export async function closeOrphans() {
         `UPDATE supplier_orders SET status = 'held', reason = 'Se quitó la clave de EyadStore antes de comprarla.', finished_at = NOW(), updated_at = NOW()
           WHERE status = 'queued' AND NOT simulated RETURNING *`);
     const sent = await pool.query(
-        `UPDATE supplier_orders SET alerted_at = NOW()
-          WHERE status = ANY($1) AND NOT simulated AND (alerted_at IS NULL OR alerted_at < NOW() - INTERVAL '24 hours') RETURNING *`, [SENT]);
+        `UPDATE supplier_orders SET alerted_at = NOW(), reason = $2
+          WHERE status = ANY($1) AND NOT simulated
+            AND (reason IS DISTINCT FROM $2 OR alerted_at IS NULL OR alerted_at < NOW() - INTERVAL '24 hours') RETURNING *`, [SENT, NO_KEY]);
     for (const row of [...held.rows, ...sent.rows]) {
         if (await orderState(row.order_id) !== 'processing') continue;
-        await alertRow(row, row.status === 'held' ? 'held' : 'slow', row.status === 'held' ? row.reason
-            : `Se quitó la clave con esta compra en curso. Revisa en EyadStore si llegó antes de hacerla a mano. Referencia ${row.reference}.`);
+        await alertRow(row, row.status === 'held' ? 'held' : 'slow', row.status === 'held' ? row.reason : `${NO_KEY} Referencia ${row.reference}.`);
     }
     return held.rows.length + sent.rows.length;
 }
@@ -587,7 +642,9 @@ export async function closeOrphans() {
 export function startAutoDelivery() {
     const mode = supplierMode();
     if (mode === 'off') {
-        closeOrphans().catch((err) => console.error('❌ Entregas automáticas (sin clave):', err.message));
+        const check = () => closeOrphans().catch((err) => console.error('❌ Entregas automáticas (sin clave):', err.message));
+        check();
+        setInterval(check, 3600_000).unref();
         return;
     }
     console.log(mode === 'sim' ? '🧪 Entregas automáticas SIMULADAS (no se compra nada)' : '🤖 Entregas automáticas listas');
