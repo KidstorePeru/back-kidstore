@@ -4,7 +4,8 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof, deliveryKind, clubCodeOption, directMode, hasShopGift } from '../lib/paymentProof.js';
+import { parseProof, deliveryKind, clubCodeOption, directMode } from '../lib/paymentProof.js';
+import { deliveredExtras } from '../lib/netInvite.js';
 import { trackUrl } from './orders.controller.js';
 import { addMessage, purgeAccess, chatImageKey, FINAL_STATUSES } from '../lib/chat.js';
 import { activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
@@ -341,6 +342,11 @@ export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 
 
 async function notifyStatusChange(order, { shots = 0 } = {}) {
   const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
+  const ids = items.rows.map((i) => i.product_id);
+  // Al entregar: recordarle su código del Club o invitarlo a la web automática. Si falla, el correo sale sin eso.
+  const extras = order.status === 'delivered'
+    ? await deliveredExtras(order.id, ids).catch((err) => { console.error('❌ Correo de entrega sin invitación:', err.message); return {}; })
+    : {};
   const mail = orderStatusEmail({
     orderId: order.order_id,
     name: order.form_data?.name || '',
@@ -351,10 +357,11 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
     trackUrl: order.access_token ? trackUrl(order.access_token) : null,
     proof: !!order.proof_key,
     shot: shots,
-    kind: deliveryKind(items.rows.map((i) => i.product_id)),
-    club: clubCodeOption(items.rows.map((i) => i.product_id)),
-    mode: directMode(items.rows.map((i) => i.product_id)),
-    shopGift: hasShopGift(items.rows.map((i) => i.product_id)),
+    kind: deliveryKind(ids),
+    club: clubCodeOption(ids),
+    mode: directMode(ids),
+    invite: extras.invite,
+    clubCode: extras.clubCode,
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
   });
   if (!mail) return; // "pending": no se avisa

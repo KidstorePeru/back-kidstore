@@ -187,12 +187,21 @@ export function deliveryKind(productIds = []) {
     return 'access';
 }
 
+const FN_GROUPS = ['pavos', 'paquetes', 'club', 'pases', 'fntienda'];
+
 /**
- * ¿Se entrega como regalo y lleva algo de la tienda diaria de Fortnite? Entonces ya es amigo de uno de nuestros bots
- * (los mismos de kidstoreperu.net) y el correo de entrega lo invita a pedir ahí el próximo. Igual en el front.
+ * Al entregar, a qué parte de la web automática (kidstoreperu.net) invita el correo: 'gift' (regalo de la tienda: ya
+ * es amigo de uno de nuestros bots, los mismos de esa web), 'pavos', 'packs', 'club' o null (ninguna: pases solos,
+ * otros juegos o cuentas de región Ucrania). Igual en el front: lib/paymentProof.ts.
  */
-export const hasShopGift = (productIds = []) =>
-    deliveryKind(productIds) === 'gift' && productIds.some((id) => productGroup(id) === 'fntienda');
+export function netInviteKind(productIds = []) {
+    const groups = productIds.map((id) => productGroup(id));
+    if (productIds.some(isUkraineItem) || !groups.every((g) => FN_GROUPS.includes(g))) return null;
+    if (groups.includes('pavos')) return 'pavos';
+    if (groups.includes('paquetes')) return 'packs';
+    if (groups.includes('club')) return 'club';
+    return groups.includes('fntienda') ? 'gift' : null;
+}
 
 /** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'group' | 'key' | 'server'). */
 export function directMode(productIds = []) {

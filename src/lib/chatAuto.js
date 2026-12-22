@@ -376,7 +376,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         shot,
         amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${Number(amount).toFixed(2)}` : '',
         club,
-        clubCode: !!cs?.codeSent && cs.choice !== 'access',
+        clubCode: !!cs?.byCode,
     });
     if (!text) return null;
     if (many && key === 'confirmed') {

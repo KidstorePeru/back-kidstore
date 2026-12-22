@@ -536,7 +536,13 @@ const STATUS_T = {
         shots: '📸 En el chat de tu pedido te dejamos las capturas de la entrega.',
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
-        netInvite: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a pedir otro regalo?</strong> En ${link('KidStorePeru.net')}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins y, con el saldo cargado, un bot te envía el regalo a cualquier hora. Pagando con Yape, Plin o banco peruano cuesta lo mismo que aquí. Si sigues siendo amigo del bot que te envió este regalo, no esperas las 48 h otra vez.`,
+        netInvite: {
+            gift: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a pedir otro regalo?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins y, con el saldo cargado, un bot te envía el regalo a cualquier hora. Pagando con Yape, Plin o banco peruano cuesta lo mismo que aquí. Si sigues siendo amigo del bot que te envió este regalo, no esperas las 48 h otra vez.`,
+            pavos: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a necesitar más pavos?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, los compras a cualquier hora y llegan directo a tu cuenta de Epic. La conectas con un código, sin darnos tu contraseña. Las cantidades y los precios pueden ser distintos a los de aquí.`,
+            packs: (link) => `<strong style="color:#171b2a;">⚡ ¿Quieres otro paquete?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, lo compras a cualquier hora y llega directo a tu cuenta de Epic. La conectas con un código, sin darnos tu contraseña. Cada paquete se puede tener una sola vez por cuenta, y los precios pueden ser distintos a los de aquí.`,
+            club: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a renovar tu Club?</strong> Cuando termine, en ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, lo activas tú mismo a cualquier hora. Conectas tu Epic con un código, sin darnos tu contraseña. <strong style="color:#171b2a;">Espera a que termine el que tienes ahora:</strong> si compras otro antes, pierdes el nuevo y no hay reembolso.`,
+        },
+        clubCode: '🎟️ Tu código del Club está en el chat de tu pedido. Si todavía no lo canjeaste, ábrelo y toca <strong style="color:#171b2a;">«Canjear mi código»</strong>: ya está pagado y vale hasta que se active. Si ahora tienes un Club activo, espera a que termine antes de canjearlo: solo puede haber uno a la vez por cuenta.',
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
     },
@@ -623,23 +629,33 @@ const STATUS_T = {
         shots: '📸 We left the delivery screenshots in your order chat.',
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
-        netInvite: (link) => `<strong style="color:#171b2a;">⚡ Getting another gift?</strong> On ${link('KidStorePeru.net')}, our automatic store, you create a free account and top up KidCoins; once your balance is loaded, a bot sends the gift at any hour. Paying with Yape, Plin or a Peruvian bank, it costs the same as here. If you're still friends with the bot that sent this gift, you won't have to wait 48 h again.`,
+        netInvite: {
+            gift: (link) => `<strong style="color:#171b2a;">⚡ Getting another gift?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins; once your balance is loaded, a bot sends the gift at any hour. Paying with Yape, Plin or a Peruvian bank, it costs the same as here. If you're still friends with the bot that sent this gift, you won't have to wait 48 h again.`,
+            pavos: (link) => `<strong style="color:#171b2a;">⚡ Need more V-Bucks?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you can buy them at any hour and they go straight to your Epic account. You connect it with a code, without giving us your password. Amounts and prices may differ from the ones here.`,
+            packs: (link) => `<strong style="color:#171b2a;">⚡ Want another bundle?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you can buy it at any hour and it goes straight to your Epic account. You connect it with a code, without giving us your password. Each bundle can only be owned once per account, and prices may differ from the ones here.`,
+            club: (link) => `<strong style="color:#171b2a;">⚡ Renewing your Crew?</strong> When it ends, on ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you activate it yourself at any hour. You connect your Epic with a code, without giving us your password. <strong style="color:#171b2a;">Wait until your current one ends:</strong> if you buy another before that, you lose the new one and there's no refund.`,
+        },
+        clubCode: '🎟️ Your Crew code is in your order chat. If you haven\'t redeemed it yet, open it and tap <strong style="color:#171b2a;">“Redeem my code”</strong>: it\'s already paid for and valid until it\'s activated. If you have an active Crew right now, wait until it ends before redeeming it: an account can only have one at a time.',
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
     },
 };
 
-// Web automática (kidstoreperu.net): regalos de la tienda de Fortnite con los mismos bots y al mismo precio.
-// Los datos en los que se basa el texto están en el front: src/lib/netInvite.ts.
-const NET_STORE = 'https://www.kidstoreperu.net/store?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo';
-const netLink = (label) => `<a href="${NET_STORE}" style="color:#6846c5; font-weight:700; text-decoration:underline;">${label}</a>`;
+// Web automática (kidstoreperu.net): a qué página se le invita según lo que compró (lib/paymentProof.js → netInviteKind).
+// Los datos en los que se basan los textos están en el front: src/lib/netInvite.ts.
+const NET_PAGE = { gift: ['store', ''], pavos: ['pavos', '-pavos'], packs: ['packs', '-packs'], club: ['club', '-club'] };
+const netLink = (kind) => {
+    const [page, tag] = NET_PAGE[kind];
+    return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
+};
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, mode = null, shopGift = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, mode = null, invite = null, clubCode = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
     // mode 'key': prueba de Discord Nitro, se entrega con un link de activación.
-    // shopGift: regalo de la tienda de Fortnite; al entregarlo, abajo del todo se le invita a kidstoreperu.net.
+    // invite: 'gift' | 'pavos' | 'packs' | 'club'; al entregar, abajo del todo se le invita a kidstoreperu.net.
+    // clubCode: se entregó con un código del Club; al entregar se le recuerda canjearlo (lib/netInvite.js → deliveredExtras).
     const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (mode === 'key' ? T.processing_key : T.processing_uid)
         : club ? T.processing_club : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
@@ -658,6 +674,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof && kind === 'uid' && mode === 'key' ? LEAD(T.keyLink) : ''}
+        ${status === 'delivered' && proof && clubCode ? LEAD(T.clubCode) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}
       </td></tr>
@@ -687,10 +704,10 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
       <tr><td style="padding:${trackUrl ? '12px' : '26px'} 36px 40px;">
         ${button(waHref, T.cta, 'whatsapp')}
       </td></tr>`}
-      ${status === 'delivered' && shopGift ? `
+      ${status === 'delivered' && NET_PAGE[invite] ? `
       <tr><td style="padding:0px 36px 36px;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border-top:1px solid #e6e9f1;">
-          <tr><td style="padding:18px 0 0;"><p style="margin:0; font-size:13px; line-height:1.65; color:#5e6578;">${T.netInvite(netLink)}</p></td></tr>
+          <tr><td style="padding:18px 0 0;"><p style="margin:0; font-size:13px; line-height:1.65; color:#5e6578;">${T.netInvite[invite](netLink(invite))}</p></td></tr>
         </table>
       </td></tr>` : ''}
     </table>`;

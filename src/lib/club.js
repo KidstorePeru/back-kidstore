@@ -35,6 +35,8 @@ export function clubCodeText(code, lang = 'ES') {
  *  - option:   puede elegir (ver clubCodeOption)
  *  - choice:   lo último que eligió ('code' | 'access' | null)
  *  - codeSent: ya le enviamos al menos un código
+ *  - byCode:   se lo activa él con un código que ya le enviamos (no si DESPUÉS del código eligió que lo activemos nosotros)
+ *  - codePending: byCode, o eligió el código y todavía no se lo enviamos. No se sabe si ya lo canjeó.
  * @param {number} orderId
  * @param {string[]} productIds
  */
@@ -42,16 +44,16 @@ export async function clubState(orderId, productIds, db = pool) {
     if (!productIds.map(String).includes(CLUB_CODE_PRODUCT)) return null;
     const r = await db.query(
         `SELECT
-            (SELECT body FROM order_messages
-              WHERE order_id = $1 AND kind = 'status' AND body = ANY($2::text[])
-              ORDER BY id DESC LIMIT 1) AS choice,
-            EXISTS (SELECT 1 FROM order_messages WHERE order_id = $1 AND meta->>'clubCode' IS NOT NULL) AS code_sent`,
+            c.body AS choice, m.code_id IS NOT NULL AS code_sent, COALESCE(m.code_id > c.id, TRUE) AS code_last
+           FROM (SELECT MAX(id) AS code_id FROM order_messages WHERE order_id = $1 AND meta->>'clubCode' IS NOT NULL) m
+           LEFT JOIN LATERAL (SELECT id, body FROM order_messages
+                               WHERE order_id = $1 AND kind = 'status' AND body = ANY($2::text[])
+                               ORDER BY id DESC LIMIT 1) c ON TRUE`,
         [orderId, Object.values(CLUB_CHOICES)],
     );
     const row = r.rows[0] || {};
-    return {
-        option: clubCodeOption(productIds),
-        choice: row.choice === CLUB_CHOICES.code ? 'code' : row.choice === CLUB_CHOICES.access ? 'access' : null,
-        codeSent: !!row.code_sent,
-    };
+    const choice = row.choice === CLUB_CHOICES.code ? 'code' : row.choice === CLUB_CHOICES.access ? 'access' : null;
+    const codeSent = !!row.code_sent;
+    const byCode = codeSent && (choice !== 'access' || !!row.code_last);
+    return { option: clubCodeOption(productIds), choice, codeSent, byCode, codePending: byCode || choice === 'code' };
 }
