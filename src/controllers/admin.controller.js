@@ -51,6 +51,7 @@ export const getAllOrdersController = async (req, res) => {
             json_agg(
               json_build_object(
                 'id',       oi.product_id,
+                'itemId',   oi.id,
                 'name',     oi.name,
                 'price',    oi.price,
                 'quantity', oi.quantity,
@@ -266,14 +267,18 @@ export const adminUpdateStatusController = async (req, res) => {
       stored.forEach((s) => deleteObject(s.key).catch(() => {}));
       return res.status(409).json({ success: false, code, error });
     };
-    if (before.status !== status && !(await releaseAutoDelivery(id, { force: req.body?.force === true }))) {
-      return conflict('AUTO_IN_PROGRESS', 'Hay una recarga automática en curso en este pedido: espera a que termine (suele tardar menos de 5 minutos). Si lo cambias ahora, el cliente podría recibirla igual.');
+    const CHANGED = 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.';
+    if (before.status !== status) {
+      const auto = await releaseAutoDelivery(id, { force: req.body?.force === true, from: before.status, to: status });
+      if (auto === 'changed') return conflict('ORDER_CHANGED', CHANGED);
+      if (auto === 'running') return conflict('AUTO_IN_PROGRESS', 'Hay una recarga automática en curso en este pedido: espera a que termine (suele tardar menos de 5 minutos). Si lo cambias ahora, el cliente podría recibirla igual.');
+      if (auto === 'queued') return conflict('AUTO_QUEUED', 'Todavía falta comprar sola una recarga de este pedido. Si lo marcas Entregado ahora, esa recarga se anula y el cliente no la recibe.');
     }
 
     // onlyFrom: si justo cambió (otro administrador o una entrega automática), no se pisa ni se avisa dos veces.
     const applied = await applyOrderStatus({
       id, from: before.status, onlyFrom: before.status, status, note, refundAmount, stored, link });
-    if (!applied) return conflict('ORDER_CHANGED', 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.');
+    if (!applied) return conflict('ORDER_CHANGED', CHANGED);
     const { order, changed, announce } = applied;
 
     res.status(200).json({

@@ -3,12 +3,13 @@
 // GET  /admin/auto                 panel: estado, saldo, juegos, paquetes y últimas compras
 // PUT  /admin/auto                 panel: ajustes { paused, rate, minMargin, dailyLimitUsd, lowBalanceUsd }
 // PUT  /admin/auto/games/:game     panel: { on, packs: { 'tokens-80': '<id del paquete>' | null } }
-// POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló; opcional { row, uid, server } = ID corregido
+// POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló. { row } = solo esa; { row, uid, server } = con el ID corregido
+// POST /admin/auto/orders/:id/manual panel: { row } = esa recarga ya la hizo el equipo a mano
 import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
 import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
 import {
-    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, spentToday, checkPlayer, queueAutoDelivery,
+    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, spentToday, checkPlayer, queueAutoDelivery, markManual,
 } from '../lib/autoDelivery.js';
 
 const fail = (res, err, what) => {
@@ -165,26 +166,40 @@ const WHY = {
     off: 'El servidor no tiene la clave de EyadStore.',
     paused: 'Las entregas automáticas están en pausa.',
     status: 'El pedido debe estar en «Pagado · por entregar».',
-    fix: 'Ese ID no es válido (solo números), falta el servidor o esa recarga ya cambió. Revísalo e inténtalo otra vez.',
+    row: 'Esa recarga ya cambió (está en curso, llegó o se hizo a mano). Revisa cómo quedó.',
+    fix: 'Ese ID no es válido (solo números) o falta el servidor. Revísalo e inténtalo otra vez.',
     nothing: 'No hay nada que volver a intentar: ese juego está apagado, o la recarga ya está en curso o completada.',
 };
 export const retryAutoController = async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     const { row, uid, server } = req.body || {};
+    if (row !== undefined && !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: WHY.row });
     let fix = null;
     if (uid !== undefined) {
-        if (!Number.isSafeInteger(row) || typeof uid !== 'string' || uid.length > 60 || (server != null && (typeof server !== 'string' || server.length > 20))) {
+        if (row === undefined || typeof uid !== 'string' || uid.length > 60 || (server != null && (typeof server !== 'string' || server.length > 20))) {
             return res.status(400).json({ success: false, error: WHY.fix });
         }
-        fix = { row, uid, server: server || null };
+        fix = { uid, server: server || null };
     }
     try {
-        const r = await queueAutoDelivery(id, { retry: true, fix });
-        if (r.why) return res.status(409).json({ success: false, error: WHY[r.why] || 'No se pudo reintentar.' });
-        audit('auto.retry', { order: id, ...r, ...(fix ? { fix } : {}) });
+        const r = await queueAutoDelivery(id, { retry: true, row: row ?? null, fix });
+        if (r.why) return res.status(409).json({ success: false, error: r.reason || WHY[r.why] || 'No se pudo reintentar.' });
+        audit('auto.retry', { order: id, ...r, ...(row !== undefined ? { row } : {}), ...(fix ? { fix } : {}) });
         res.json({ success: true, queued: r.queued, held: r.held });
     } catch (err) {
         fail(res, err, 'reintento');
+    }
+};
+
+export const manualAutoController = async (req, res) => {
+    const id = Number(req.params.id), row = req.body?.row;
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
+    try {
+        if (!(await markManual(id, row))) return res.status(409).json({ success: false, error: WHY.row });
+        audit('auto.manual', { order: id, row });
+        res.json({ success: true });
+    } catch (err) {
+        fail(res, err, 'hecha a mano');
     }
 };

@@ -72,12 +72,14 @@ export const samePackage = (product, live, savedName) =>
 /**
  * Lo máximo que se puede pagar al proveedor por una unidad, según lo que pagó el cliente: así un precio alterado en
  * el pedido o una subida del proveedor nunca termina en una venta a pérdida.
- * En dólares el total ya trae su propia conversión: se reparte entre los productos según su precio.
+ * En dólares el total ya trae su propia conversión: se reparte entre los productos según su precio, y con PayPal se
+ * cuenta lo que de verdad queda después de su comisión (5.4 % + $0.30, la misma que cobra la web al pagar).
  */
-export function maxCostUsd({ price, currency, total, sum, rate, minMargin }) {
+export function maxCostUsd({ price, currency, total, sum, rate, minMargin, method = '' }) {
     const p = Number(price), r = Number(rate);
     if (!(p > 0) || !(r > 0)) return 0;
     const pen = p / r;
-    const paid = currency === 'USD' ? Math.min(pen, sum > 0 ? Number(total) * (p / sum) : 0) : pen;
+    const net = String(method).toLowerCase() === 'paypal' ? Number(total) * 0.946 - 0.30 : Number(total);
+    const paid = currency === 'USD' ? Math.min(pen, sum > 0 ? net * (p / sum) : 0) : pen;
     return Math.max(0, Math.floor(paid * (1 - minMargin) * 100) / 100);
 }

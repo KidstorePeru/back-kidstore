@@ -283,13 +283,13 @@ export const initDB = async () => {
                 sent_at           TIMESTAMPTZ,
                 finished_at       TIMESTAMPTZ,
                 announced_at      TIMESTAMPTZ,                   -- ya se le avisó al cliente
-                alerted_at        TIMESTAMPTZ,                   -- ya se avisó al equipo de que tarda
+                alerted_at        TIMESTAMPTZ,                   -- último aviso al equipo de que tarda
                 created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
                 updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
             );
             -- Seguro contra compras dobles: una sola compra viva o completada por unidad de cada producto.
             CREATE UNIQUE INDEX IF NOT EXISTS uq_supplier_orders_live ON supplier_orders(item_id, unit)
-                WHERE status IN ('queued', 'sending', 'processing', 'completed');
+                WHERE status IN ('queued', 'sending', 'processing', 'completed', 'manual');
             CREATE INDEX IF NOT EXISTS idx_supplier_orders_order ON supplier_orders(order_id, id);
             CREATE INDEX IF NOT EXISTS idx_supplier_orders_due ON supplier_orders(next_at) WHERE status IN ('queued', 'sending', 'processing');
             -- Ajustes de las entregas automáticas (aparte de site_config, que es pública).

@@ -76,6 +76,10 @@ test('precio máximo: nunca por encima de lo que pagó el cliente menos la ganan
     // En dólares: lo que de verdad pagó, repartido por precio.
     assert.equal(maxCostUsd({ price: 20, currency: 'USD', total: 6, sum: 40, rate: 3.5, minMargin: 0 }), 3);
     assert.equal(maxCostUsd({ price: 20, currency: 'USD', total: 100, sum: 40, rate: 4, minMargin: 0 }), 5); // nunca más que su precio en soles
+    // PayPal se queda con 5.4 % + $0.30: se cuenta lo que llega.
+    assert.equal(maxCostUsd({ price: 335, currency: 'USD', total: 88, sum: 335, rate: 3.5, minMargin: 0.05, method: 'paypal' }), 78.8);
+    assert.equal(maxCostUsd({ price: 335, currency: 'USD', total: 88, sum: 335, rate: 3.5, minMargin: 0.05, method: 'binance' }), 83.6);
+    assert.equal(maxCostUsd({ price: 1, currency: 'USD', total: 0.2, sum: 1, rate: 3.5, minMargin: 0, method: 'paypal' }), 0);
 });
 
 test('modo: sin clave apagado; la simulación nunca corre en Railway y manda sobre la clave', () => {

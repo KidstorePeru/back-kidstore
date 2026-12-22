@@ -1,7 +1,7 @@
 // Entregas automáticas (ver controllers/auto.controller.js).
 import { Router } from 'express';
 import {
-    playerCheckController, getAutoController, putAutoController, putAutoGameController, retryAutoController,
+    playerCheckController, getAutoController, putAutoController, putAutoGameController, retryAutoController, manualAutoController,
 } from '../controllers/auto.controller.js';
 import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
@@ -13,5 +13,6 @@ router.get('/admin/auto', requireAdmin, getAutoController);
 router.put('/admin/auto', requireAdmin, putAutoController);
 router.put('/admin/auto/games/:game', requireAdmin, putAutoGameController);
 router.post('/admin/auto/orders/:id/retry', requireAdmin, retryAutoController);
+router.post('/admin/auto/orders/:id/manual', requireAdmin, manualAutoController);
 
 export default router;
