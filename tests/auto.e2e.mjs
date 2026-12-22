@@ -1085,6 +1085,26 @@ test('comprobar la cuenta y el Gamepass en la tienda', async () => {
     assert.equal((await pass('https://www.roblox.com/games/123456789')).status, 'format');
 });
 
+test('Roblox: si el proveedor no responde pero Roblox confirma la cuenta, se le muestra al cliente igual', async () => {
+    await A.saveConfig('game:roblox', { on: true, packs: { 'usuario-80-robux': { id: 'x', name: '80 Robux' } } });
+    const real = globalThis.fetch;
+    let exists = true;
+    // Sin red: Roblox responde lo de la prueba y el proveedor está caído.
+    globalThis.fetch = async (url) => {
+        const u = String(url), ok = (b) => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (u.includes('users.roblox.com')) return ok({ data: exists ? [{ id: 7, name: 'Ana_123', displayName: 'Anita' }] : [] });
+        if (u.includes('thumbnails.roblox.com')) return ok({ data: [{ imageUrl: 'https://tr.rbxcdn.com/abc/150/150/Png' }] });
+        return new Response('{}', { status: 504 });
+    };
+    process.env.EYAD_SIMULADO = ''; process.env.EYAD_STORE_KEY = 'prueba';
+    try {
+        assert.deepEqual(await A.checkPlayer({ product: 'usuario-80-robux', uid: 'ana_123' }),
+            { enabled: true, status: 'valid', name: 'Ana_123', display: 'Anita', avatar: 'https://tr.rbxcdn.com/abc/150/150/Png' });
+        exists = false;
+        assert.equal((await A.checkPlayer({ product: 'usuario-80-robux', uid: 'otra_1' })).status, 'unavailable');
+    } finally { globalThis.fetch = real; process.env.EYAD_SIMULADO = '1'; delete process.env.EYAD_STORE_KEY; }
+});
+
 test('comprobar al jugador en la tienda', async () => {
     const hok = { product: 'tokens-240', uid: '123456789' };
     assert.deepEqual(await A.checkPlayer(hok), { enabled: false });

@@ -182,6 +182,8 @@ export async function checkPlayer({ product, uid, server }) {
     const { name, why, now, need } = v;
     const result = v.valid === true ? { enabled: true, status: 'valid', name, ...profile }
         : v.valid === false ? { enabled: true, status: 'invalid', ...(why ? { why, now, need } : {}) }
+        // El proveedor no respondió, pero Roblox confirma que esa cuenta existe: basta para que el cliente vea si es la suya.
+        : profile ? { enabled: true, status: 'valid', ...profile }
         : { enabled: true, status: 'unavailable' };
     // Un Gamepass se corrige en un momento (el precio, ponerlo a la venta): siempre se mira de nuevo.
     if (result.status !== 'unavailable' && !why) checks.set(key, { at: Date.now(), result });
