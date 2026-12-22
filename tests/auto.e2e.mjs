@@ -858,6 +858,29 @@ test('el servidor se reinicia con el catálogo caído: usa la última lista de p
     assert.equal(await status(id), 'delivered');
 });
 
+test('el proveedor responde una lista vacía: cuenta como «no se pudo leer», no borra los precios guardados', async () => {
+    await turnOn();
+    await sleep(100);
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/packages') ? { http: 200, data: { success: true, packages: [] } } : go()) });
+    const real = Date.now;
+    try {
+        Date.now = () => real() + 6 * 60_000;
+        assert.equal(await A.getPacks('hok'), null);
+        const c = A.catalogState('hok');
+        assert.ok(c.packs.length > 5); assert.match(c.error, /no tiene nada disponible/);
+        const id = await order();
+        await A.queueAutoDelivery(id);
+        await run();
+        assert.equal(await status(id), 'delivered'); // con la última lista
+    } finally { Date.now = real; }
+    const saved = (await pool.query("SELECT value FROM supplier_config WHERE key = 'packs:sim:hok'")).rows[0].value;
+    assert.ok(saved.packs.length > 5);
+    await A.saveConfig('packs:sim:hok', { at: 1, packs: [] }); // guardada por una versión anterior
+    A.clearCatalog();
+    await A.restoreCatalog();
+    assert.equal(A.catalogState('hok').packs, null);
+});
+
 test('varias unidades que fallan por lo mismo: un solo aviso al equipo', async () => {
     await turnOn();
     const before = alerts().length;
@@ -891,7 +914,7 @@ test('Roblox: la cuenta no pudo recibirlos → se avisa con qué hacer; se corri
     await run();
     const [r] = await rows(id);
     assert.equal(r.status, 'failed');
-    assert.match(r.reason, /No te cobraron\. Puede ser porque la cuenta .* ofrécele Vía Cuenta/);
+    assert.match(r.reason, /No te cobraron\. Puede ser porque la cuenta .* «Pasar a Vía Cuenta»/);
     assert.match((await A.queueAutoDelivery(id, { retry: true, row: Number(r.id), fix: { uid: 'Ana Pérez' } })).reason, /^Ese usuario de Roblox no es válido/);
     assert.equal((await A.queueAutoDelivery(id, { retry: true, row: Number(r.id), fix: { uid: '@Ana_2' } })).queued, 1);
     await run();
@@ -899,6 +922,61 @@ test('Roblox: la cuenta no pudo recibirlos → se avisa con qué hacer; se corri
     assert.equal(Sim.simOrders().at(-1).body.user_id, 'Ana_2');
     const o = (await pool.query('SELECT o.form_data, i.details FROM orders o JOIN order_items i ON i.order_id = o.id WHERE o.id = $1', [id])).rows[0];
     assert.equal(o.form_data.gameName, 'Ana_2'); assert.deepEqual(o.details, { gameName: 'Ana_2' }); // no aparece un «uid» que nadie usa
+});
+
+test('Roblox: pasar a Vía Cuenta lo que no se pudo enviar', async () => {
+    const { deliveryKind } = await import('../src/lib/paymentProof.js');
+    await turnOn();
+    const ids = async (id) => (await pool.query('SELECT product_id FROM order_items WHERE order_id = $1 ORDER BY id', [id])).rows.map((r) => r.product_id);
+    const id = await order([{ ...RBX, details: { gameName: 'Ana1111' } }, HOK]);
+    await A.queueAutoDelivery(id);
+    await run();
+    assert.equal(await A.moveToAccount(id), 'ok');
+    assert.deepEqual(await ids(id), ['cuenta-1000-robux', 'tokens-240']);
+    assert.equal(deliveryKind(await ids(id)), 'roblox'); // ya puede enviar el acceso con el botón seguro
+    assert.deepEqual((await rows(id)).map((r) => r.status), ['cancelled', 'completed']);
+    const sent = Sim.simOrders().length;
+    await A.queueAutoDelivery(id, { retry: true }); // ya no se compra solo
+    await run(2);
+    assert.equal(Sim.simOrders().length, sent);
+    assert.equal(await A.moveToAccount(id), 'nothing'); // otra pulsación no hace nada
+    // Con la compra ya enviada hay que esperar; con todo entregado o sin pagar, tampoco.
+    Sim.simReset({ delivery: 60_000 });
+    const live = await order([RBX]);
+    await A.queueAutoDelivery(live);
+    await run(2);
+    assert.equal((await rows(live))[0].status, 'processing');
+    assert.equal(await A.moveToAccount(live), 'running');
+    assert.deepEqual(await ids(live), ['usuario-1000-robux']);
+    assert.equal(await A.moveToAccount(await order([RBX], { status: 'payment_review' })), 'status');
+    assert.equal(await A.moveToAccount(await order([HOK])), 'nothing');
+    // Sin haberse pedido nunca (automático apagado) también se puede.
+    const off = await order([RBX]);
+    assert.equal(await A.moveToAccount(off), 'ok');
+});
+
+test('Roblox: corregir solo las mayúsculas del usuario no cuenta como otra cuenta', async () => {
+    await turnOn();
+    const id = await order([{ ...RBX, quantity: 2, details: { gameName: 'ana_123' } }]);
+    Sim.simReset({ delivery: 0, onCall: async (p, b, go) => (p.endsWith('/order') && b.payment_reference.includes('-2-') && b.user_id === 'ana_123' ? { http: 200, data: { success: false, status: 'failed', no_order: true, error: 'x' } } : go()) });
+    await A.queueAutoDelivery(id);
+    await run();
+    const all = await rows(id), bad = all.find((r) => ['held', 'failed'].includes(r.status));
+    assert.deepEqual(all.map((r) => r.status === 'completed'), [true, false]);
+    const out = await A.queueAutoDelivery(id, { retry: true, row: Number(bad.id), fix: { uid: 'Ana_123' } });
+    assert.equal(out.queued, 1); assert.ok(!out.oldId);
+});
+
+test('Gamepass junto a otra entrega a mano: dice que lo compramos, no que los Robux ya están en su cuenta', async () => {
+    await turnOn();
+    const id = await order([PASS, HOK, { product_id: 'pavos-1000', name: '1000 Pavos', price: 30, quantity: 1 }]);
+    await A.queueAutoDelivery(id);
+    await run();
+    assert.equal(await status(id), 'processing');
+    const said = (await chat(id)).map((m) => m.body || '').filter((b) => /Seguimos con el resto/.test(b)).join(' | ');
+    assert.match(said, /Ya compramos tu Gamepass \(1\.000 Robux\).*5 días/);
+    assert.match(said, /Ya está en tu cuenta: 240 Tokens\./);
+    assert.ok(!/en tu cuenta: [^.]*Robux/.test(said));
 });
 
 test('Gamepass: cotiza, comprueba el pase y lo compra al precio cotizado', async () => {

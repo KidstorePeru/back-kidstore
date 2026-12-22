@@ -2,7 +2,7 @@
 // activación por el chat. El panel lo pega al marcar «Entregado» (o solo el link en la caja del chat) y
 // aquí se arma el mensaje. Se guarda como texto con meta.activationLink: el cliente lo ve como tarjeta
 // con el botón «Activar mi Nitro» y los pasos. Mismo formato en el front: src/lib/activationLink.ts.
-import { directMode } from './paymentProof.js';
+import { directModes } from './paymentProof.js';
 
 export const MAX_ACTIVATION_LINK = 500;
 
@@ -20,8 +20,8 @@ export function parseActivationLink(text) {
     }
 }
 
-/** ¿El pedido se entrega con un link de activación? (solo la prueba de Nitro: modo 'key') */
-export const usesActivationLink = (productIds = []) => directMode(productIds) === 'key';
+/** ¿Lleva algo que se entrega con un link de activación? (la prueba de Nitro: modo 'key', sola o con otros productos) */
+export const usesActivationLink = (productIds = []) => directModes(productIds).includes('key');
 
 /** Texto del mensaje (lo que ven el panel, el aviso y el correo; el cliente lo ve como tarjeta). */
 export function activationLinkText(url, lang = 'ES') {

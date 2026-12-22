@@ -1,7 +1,7 @@
 // Comprobante de pago: validación de la imagen y textos de los correos (dic 2026).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, accessGames, orderGroup, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
+import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, directModes, accessGames, orderGroup, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -138,6 +138,11 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     assert.equal(directMode(['discord-nitro-boost-3-meses']), 'key');
     assert.equal(directMode(['discord-mejoras-x14-3-meses']), 'server');
     assert.equal(deliveryKind(['grupo-1000-robux', 'cuenta-500-robux']), 'roblox');
+    // Varias entregas sin acceso: ninguna habla por las demás, y no importa el orden
+    assert.equal(directMode(['tokens-800', 'tokens-80']), 'uid');
+    assert.equal(directMode(['tokens-800', 'discord-nitro-boost-3-meses']), 'mixed');
+    assert.deepEqual(directModes(['discord-nitro-boost-3-meses', 'tokens-800', 'tokens-80']), ['key', 'uid']);
+    assert.deepEqual(directModes(['pavos-800']), []);
     assert.equal(orderGroup(['tokens-80', 'tokens-800']), 'hoktokens');
     // Lo que no es de ningún grupo sigue sin este flujo
     assert.equal(proofFlowKeyFor('pase-mensual'), null);

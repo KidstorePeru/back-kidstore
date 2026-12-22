@@ -50,7 +50,7 @@ export const AUTO_GAMES = {
         name: 'Roblox (solo con el usuario)', api: 'roblox_username', unit: 'robux',
         idLabel: 'usuario de Roblox', idRule: 'debe ser el usuario, no el nombre para mostrar: letras y números, sin espacios',
         field: 'gameName', clean: cleanRobloxUser, missing: 'No existe una cuenta de Roblox con el usuario',
-        failHint: 'Puede ser porque la cuenta es nueva o llegó a su límite para recibir Robux: ofrécele Vía Cuenta.',
+        failHint: 'Puede ser porque la cuenta es nueva o llegó a su límite para recibir Robux: ofrécele cargarlos entrando a su cuenta con «Pasar a Vía Cuenta».',
         products: [80, 500, 1000, 2000, 5000].map((n) => ({ slug: `usuario-${n}-robux`, label: `${n} Robux`, total: n })),
     },
     robloxpass: {

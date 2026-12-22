@@ -4,6 +4,7 @@
 //   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h;
 //               entregas sin acceso —UID, usuario o grupo de Roblox, Gamepass, código o servidor de Discord—: no pide nada)
 //   access    — el cliente envió el acceso
+//   via_account — Robux que no se pudieron enviar con solo el usuario: pasan a «Vía Cuenta» (botón del panel)
 //   club_code / club_access — Club de Fortnite Global: eligió activarlo con un código o con su cuenta
 //   delivered — pedido entregado (el acceso ya se borró)
 //   rejected  — pago no confirmado: cómo corregirlo
@@ -11,7 +12,7 @@
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
-import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, needsAccess, orderGroup } from './paymentProof.js';
+import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup } from './paymentProof.js';
 import { clubState } from './club.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
@@ -109,6 +110,35 @@ const NITRO = {
     },
 };
 
+// Pedidos que mezclan entregas (varias sin contraseña, o alguna junto a productos con acceso): lo que el cliente tiene
+// que saber de cada una, al confirmar el pago y al entregar.
+const EXTRA = {
+    ES: {
+        confirmed: {
+            key: `🔗 Discord Nitro de 3 meses: te dejamos aquí mismo el link para activarlo.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}`,
+            server: '🚀 Mejoras de Discord: mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos.',
+            pass: '🎟️ Gamepass de Roblox: déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días.',
+            group: '👥 Robux desde nuestro grupo: recuerda que debes llevar al menos 14 días en el grupo.',
+        },
+        delivered: {
+            key: `🔗 Discord Nitro de 3 meses: el link para activarlo está arriba en este chat.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}`,
+            pass: '⏳ Gamepass de Roblox: ya lo compramos. Roblox deja esos Robux como pendientes y te los acredita en unos 5 días.',
+        },
+    },
+    EN: {
+        confirmed: {
+            key: `🔗 3-month Discord Nitro: we'll leave the link to activate it right here.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}`,
+            server: '🚀 Discord boosts: keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you.',
+            pass: "🎟️ Roblox Gamepass: keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days.",
+            group: '👥 Robux from our group: remember you must have been in the group for at least 14 days.',
+        },
+        delivered: {
+            key: `🔗 3-month Discord Nitro: the link to activate it is above in this chat.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}`,
+            pass: '⏳ Roblox Gamepass: we bought it. Roblox holds those Robux as pending and credits them in about 5 days.',
+        },
+    },
+};
+
 // A qué cuenta entramos, quién envía el código de verificación y en qué juego no debe entrar,
 // según cómo se entrega (ver lib/paymentProof.js → deliveryKind).
 const ACCOUNT = {
@@ -175,7 +205,10 @@ const T = {
               '🔐 Que lo activemos nosotros: nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
               '👉 Toca la opción que prefieras, arriba de este chat.'
             : kind === 'uid'
-            ? (mode === 'group'
+            ? (mode === 'mixed'
+              ? '✅ ¡Pago confirmado! Ya estamos con tu pedido.\n\n' +
+                'No necesitamos tu contraseña. Te avisamos aquí apenas esté listo.'
+              : mode === 'group'
               ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
               : mode === 'user'
@@ -209,6 +242,11 @@ const T = {
             `🔐 ¡Perfecto! Para activar tu Club de Fortnite necesitamos entrar a ${ACCOUNT.ES.access}.\n\n` +
             '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
             '⚠️ Nunca escribas tu contraseña en un mensaje del chat.',
+        via_account: () =>
+            `🔁 No pudimos enviar los Robux a tu usuario. Los cargamos entrando a ${ACCOUNT.ES.roblox}, al mismo precio.\n\n` +
+            '👉 Toca el botón verde «Enviar acceso de forma segura». Tu contraseña viaja cifrada, solo la ve nuestro equipo y se borra sola al terminar.\n\n' +
+            '⚠️ Nunca escribas tu contraseña en un mensaje del chat.\n\n' +
+            '¿Prefieres que te devolvamos el dinero? Escríbenos aquí mismo.',
         access: ({ kind, games }) =>
             '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
             `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
@@ -247,7 +285,10 @@ const T = {
               '🔐 Let us activate it: send us your Epic Games account access with the secure button.\n\n' +
               '👉 Tap the option you prefer, above this chat.'
             : kind === 'uid'
-            ? (mode === 'group'
+            ? (mode === 'mixed'
+              ? "✅ Payment confirmed! We're working on your order.\n\n" +
+                "We don't need your password. We'll let you know here as soon as it's ready."
+              : mode === 'group'
               ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
               : mode === 'user'
@@ -281,6 +322,11 @@ const T = {
             `🔐 Great! To activate your Fortnite Crew we need to log in to ${ACCOUNT.EN.access}.\n\n` +
             '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
             '⚠️ Never type your password in a chat message.',
+        via_account: () =>
+            `🔁 We couldn't send the Robux to your username. We'll load them by logging in to ${ACCOUNT.EN.roblox}, at the same price.\n\n` +
+            '👉 Tap the green "Send access securely" button. Your password is encrypted, only our team sees it and it\'s deleted automatically when we finish.\n\n' +
+            '⚠️ Never type your password in a chat message.\n\n' +
+            'Would you rather get your money back? Message us right here.',
         access: ({ kind, games }) =>
             "🔒 We received your access securely. We're on it!\n\n" +
             `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
@@ -311,20 +357,24 @@ const T = {
 
 /**
  * Texto de un mensaje automático (exportado para las pruebas).
- * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'user'|'pass'|'group'|'key'|'server'|null,
+ * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'user'|'pass'|'group'|'key'|'server'|'mixed'|null, modes?: string[],
  *           group?: string, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean }} o
+ * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
     const what = WHAT[L][group] || WHAT[L].mixed;
     // El acceso solo se confirma si de verdad lo pedimos (no en regalos ni recargas por UID).
     if (key === 'access' && !needsAccess(kind)) return null;
-    return tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
+    const text = tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
         link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode });
+    // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
+    const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m]).filter(Boolean);
+    return [text, ...extra].join('\n\n');
 }
 
 const DETAIL_LABELS = {
@@ -381,6 +431,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         orderId: o.order_id,
         kind: deliveryKind(o.products),
         mode: directMode(o.products),
+        modes: directModes(o.products),
         games: accessGames(o.products),
         group: orderGroup(o.products),
         epicId: many ? '' : o.epic_id,

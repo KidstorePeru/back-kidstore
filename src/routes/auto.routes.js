@@ -3,6 +3,7 @@ import { Router } from 'express';
 import {
     playerCheckController, getAutoController, putAutoController, putAutoGameController, retryAutoController, manualAutoController,
 } from '../controllers/auto.controller.js';
+import { viaAccountController } from '../controllers/chat.controller.js';
 import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
 import { rateLimit } from '../middlewares/rateLimit.middleware.js';
 
@@ -14,5 +15,6 @@ router.put('/admin/auto', requireAdmin, putAutoController);
 router.put('/admin/auto/games/:game', requireAdmin, putAutoGameController);
 router.post('/admin/auto/orders/:id/retry', requireAdmin, retryAutoController);
 router.post('/admin/auto/orders/:id/manual', requireAdmin, manualAutoController);
+router.post('/admin/auto/orders/:id/via-account', requireAdmin, viaAccountController);
 
 export default router;

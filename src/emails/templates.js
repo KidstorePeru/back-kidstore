@@ -651,14 +651,15 @@ const netLink = (kind) => {
     return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, mode = null, invite = null, clubCode = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
-    // mode 'key': prueba de Discord Nitro, se entrega con un link de activación.
+    // modes (directModes): entregas sin acceso del pedido. 'key': prueba de Discord Nitro, con un link de activación;
+    // 'pass': Robux comprando su Gamepass, que Roblox acredita unos 5 días después.
     // invite: 'gift' | 'pavos' | 'packs' | 'club'; al entregar, abajo del todo se le invita a kidstoreperu.net.
     // clubCode: se entregó con un código del Club; al entregar se le recuerda canjearlo (lib/netInvite.js → deliveredExtras).
-    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (mode === 'key' ? T.processing_key : T.processing_uid)
+    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (modes.length === 1 && modes[0] === 'key' ? T.processing_key : T.processing_uid)
         : club ? T.processing_club : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
@@ -675,8 +676,8 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${LEAD(S.lead(orderId, amount))}
         ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
-        ${status === 'delivered' && proof && kind === 'uid' && mode === 'key' ? LEAD(T.keyLink) : ''}
-        ${status === 'delivered' && kind === 'uid' && mode === 'pass' ? LEAD(T.passWait) : ''}
+        ${status === 'delivered' && proof && modes.includes('key') ? LEAD(T.keyLink) : ''}
+        ${status === 'delivered' && modes.includes('pass') ? LEAD(T.passWait) : ''}
         ${status === 'delivered' && proof && clubCode ? LEAD(T.clubCode) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}

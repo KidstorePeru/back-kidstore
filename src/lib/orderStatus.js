@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { deleteObject } from './storage.js';
-import { deliveryKind, clubCodeOption, directMode } from './paymentProof.js';
+import { deliveryKind, clubCodeOption, directModes } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
 import { trackUrl } from '../controllers/orders.controller.js';
 import { addMessage, purgeAccess, FINAL_STATUSES } from './chat.js';
@@ -37,7 +37,7 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
     shot: shots,
     kind: deliveryKind(ids),
     club: clubCodeOption(ids),
-    mode: directMode(ids),
+    modes: directModes(ids),
     invite: extras.invite,
     clubCode: extras.clubCode,
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',

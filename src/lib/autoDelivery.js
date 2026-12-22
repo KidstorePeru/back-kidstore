@@ -85,6 +85,11 @@ export function getPacks(api, { maxAgeMs = 5 * 60_000 } = {}) {
             const list = data.packages
                 .filter((p) => p && p.id && p.name && Number(p.price_usd) > 0)
                 .map((p) => ({ id: String(p.id), name: String(p.name), price_usd: Number(p.price_usd), available: p.available !== false, fulfillment: String(p.fulfillment || '') }));
+            // Lista vacía = «ahora mismo no hay nada de este juego, prueba luego» (su documentación): se queda la anterior.
+            if (!list.length) {
+                catalog.set(api, { at, packs, error: 'EyadStore no tiene nada disponible de este juego ahora mismo.', errorAt: Date.now() });
+                return null;
+            }
             catalog.set(api, { at: Date.now(), packs: list });
             saveConfig(packsKey(api), { at: Date.now(), packs: list }).catch(() => {});
             return list;
@@ -106,7 +111,7 @@ export async function restoreCatalog() {
     const r = await pool.query('SELECT key, value FROM supplier_config WHERE key = ANY($1)', [Object.values(AUTO_GAMES).map((g) => packsKey(g.api))]);
     for (const { key, value } of r.rows) {
         const api = key.split(':')[2];
-        if (!catalog.has(api) && Array.isArray(value?.packs)) catalog.set(api, { at: value.at, packs: value.packs });
+        if (!catalog.has(api) && value?.packs?.length) catalog.set(api, { at: value.at, packs: value.packs });
     }
 }
 
@@ -267,7 +272,9 @@ const targetOf = (game, details, form) => {
     return { uid: cleanId(game, details?.[f] ?? form?.[f]), server: serverId(game, details?.server ?? form?.server) };
 };
 const newRef = (orderNumber, itemId, unit) => `KS-${orderNumber}-${itemId}-${unit}-${crypto.randomBytes(5).toString('hex')}`;
-const sameTarget = (row, t) => row.user_id === t.uid && (row.server || '') === (t.server || '');
+// Los usuarios de Roblox no distinguen mayúsculas: «Ana_1» y «ana_1» son la misma cuenta.
+const sameTarget = (row, t) => (row.user_id === t.uid || (row.game === 'roblox' && row.user_id?.toLowerCase() === t.uid?.toLowerCase()))
+    && (row.server || '') === (t.server || '');
 /** ¿El ID del pedido ya no es el de esta compra? (lo corrigieron después de pedirla). Devuelve el nuevo, o null. */
 async function newTarget(row, db = pool) {
     const it = (await db.query('SELECT o.order_id, o.form_data, i.details FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.id = $1', [row.item_id])).rows[0];
@@ -304,7 +311,7 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
         const o = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
         if (!o || o.status !== 'processing') return { queued: 0, held: 0, why: 'status' };
         if (!retry && (o.delivered_at || o.refunded_at)) return { queued: 0, held: 0, why: 'delivered' };
-        const past = (await c.query('SELECT id, item_id, unit, status, user_id, server FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const past = (await c.query('SELECT id, item_id, unit, status, game, user_id, server FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         arrived = past.some((r) => r.status === 'completed');
         if (mode === 'off') return { queued: 0, held: 0, why: 'off' };
         const cfg = await loadConfig(c);
@@ -423,6 +430,33 @@ export async function markManual(orderId, rowId) {
     notifyOrder(orderId);
     await finishOrder(orderId);
     return true;
+}
+
+/**
+ * Los Robux con solo el usuario no se pudieron enviar (cuenta de menor, límite de Roblox…): esos productos pasan a «Vía
+ * Cuenta», al mismo precio. Desde ahí el pedido pide el acceso con el botón seguro y se entrega a mano, como siempre.
+ * @returns {Promise<'ok'|'status'|'nothing'|'running'>}
+ */
+export async function moveToAccount(orderId) {
+    const out = await tx(async (c) => {
+        const o = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
+        if (o?.status !== 'processing') return 'status';
+        const items = (await c.query("SELECT id, quantity FROM order_items WHERE order_id = $1 AND product_id ~ '^usuario-[0-9]+-robux$'", [orderId])).rows;
+        const rows = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const left = items.filter((it) => {
+            const rs = rows.filter((r) => r.item_id === it.id);
+            return !allByHand(rs) && new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit)).size < it.quantity;
+        }).map((it) => it.id);
+        if (!left.length) return 'nothing';
+        // Ya enviada al proveedor: puede llegar, así que primero hay que saber cómo termina.
+        if (rows.some((r) => left.includes(r.item_id) && SENT.includes(r.status))) return 'running';
+        await c.query(`UPDATE supplier_orders SET status = 'cancelled', reason = 'Se pasó a Vía Cuenta.', finished_at = NOW(), updated_at = NOW()
+                        WHERE item_id = ANY($1) AND status = ANY($2)`, [left, ['queued', ...OPEN]]);
+        await c.query("UPDATE order_items SET product_id = regexp_replace(product_id, '^usuario-', 'cuenta-') WHERE id = ANY($1)", [left]);
+        return 'ok';
+    });
+    if (out === 'ok') notifyOrder(orderId);
+    return out;
 }
 
 /* ── Paso a paso de una compra ─────────────────────────────────────────────── */
@@ -599,7 +633,7 @@ export async function spentToday(db = pool, { reserve = true } = {}) {
 export async function finishOrder(orderId) {
     const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, delivered_at, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
     if (!o) return;
-    const items = (await pool.query('SELECT id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const items = (await pool.query('SELECT id, product_id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const rows = (await pool.query('SELECT id, item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const claim = async () => (await pool.query(
         "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id, created_at, finished_at", [orderId])).rows;
@@ -635,11 +669,17 @@ export async function finishOrder(orderId) {
     }
     const fresh = await claim();
     await warnTwice(fresh);
-    const names = items.filter((it) => done(it) && fresh.some((f) => f.item_id === it.id)).map((it) => it.name);
-    if (names.length && o.proof_key) {
-        await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: o.lang === 'EN'
-            ? `🎉 Already in your account: ${names.join(', ')}. We're working on the rest of your order and will let you know here.`
-            : `🎉 Ya está en tu cuenta: ${names.join(', ')}. Seguimos con el resto de tu pedido y te avisamos aquí.` });
+    const came = items.filter((it) => done(it) && fresh.some((f) => f.item_id === it.id));
+    if (came.length && o.proof_key) {
+        // Los Robux de un Gamepass comprado todavía no están en su cuenta: Roblox los acredita unos 5 días después.
+        const pass = came.filter((it) => isGamepass(autoProduct(it.product_id)?.game)).map((it) => it.name).join(', ');
+        const here = came.filter((it) => !isGamepass(autoProduct(it.product_id)?.game)).map((it) => it.name).join(', ');
+        const body = o.lang === 'EN'
+            ? [here && `🎉 Already in your account: ${here}.`, pass && `🎟️ We bought your Gamepass (${pass}): Roblox credits those Robux in about 5 days.`,
+               "We're working on the rest of your order and will let you know here."]
+            : [here && `🎉 Ya está en tu cuenta: ${here}.`, pass && `🎟️ Ya compramos tu Gamepass (${pass}): Roblox te acredita esos Robux en unos 5 días.`,
+               'Seguimos con el resto de tu pedido y te avisamos aquí.'];
+        await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: body.filter(Boolean).join(' ') });
     }
     notifyOrder(o.id);
     // Lo que falló ya tuvo su propio aviso; esto es para lo que nunca iba a entregarse solo.

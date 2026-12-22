@@ -21,6 +21,9 @@ test('texto del link y qué pedidos lo usan', () => {
     assert.equal(usesActivationLink(['discord-nitro-boost-3-meses']), true);
     assert.equal(usesActivationLink(['discord-nitro-boost-mensual']), false);
     assert.equal(usesActivationLink(['pavos-1000']), false);
+    // En un pedido con más cosas también hay que mandar el link, vaya donde vaya la prueba de Nitro
+    assert.equal(usesActivationLink(['tokens-800', 'discord-nitro-boost-3-meses']), true);
+    assert.equal(usesActivationLink(['pavos-1000', 'discord-nitro-boost-3-meses']), true);
 });
 
 test('el «Pago confirmado» de la prueba de Nitro trae los pasos para activarlo', async () => {
@@ -28,4 +31,29 @@ test('el «Pago confirmado» de la prueba de Nitro trae los pasos para activarlo
     const es = autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba' });
     for (const t of ['Cómo activarlo', '1️⃣', '2️⃣', '3️⃣', 'inicia sesión con tu cuenta de Discord', 'método de pago activo', '3 meses de Discord Nitro']) assert.ok(es.includes(t), t);
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba', lang: 'EN' }).includes('How to activate it'));
+});
+
+test('pedidos con varias entregas: el aviso no habla solo de una y añade lo que hace falta saber de cada una', async () => {
+    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { orderStatusEmail } = await import('../src/emails/templates.js');
+    const mix = { kind: 'uid', mode: 'mixed', modes: ['uid', 'key', 'pass'], group: 'mixed' };
+    const es = autoText('confirmed', mix), en = autoText('confirmed', { ...mix, lang: 'EN' });
+    assert.ok(es.includes('Ya estamos con tu pedido') && es.includes('Cómo activarlo') && es.includes('déjalo a la venta'));
+    assert.ok(en.includes("We're working on your order") && en.includes('How to activate it') && en.includes('keep it on sale'));
+    assert.ok(autoText('delivered', mix).includes('en unos 5 días'));
+    // Una sola entrega: nada repetido
+    const one = autoText('confirmed', { kind: 'uid', mode: 'key', modes: ['key'], group: 'dcprueba' });
+    assert.equal(one.split('Cómo activarlo').length, 2);
+    // Junto a algo que sí pide el acceso a la cuenta: también se explica el link
+    assert.ok(autoText('confirmed', { kind: 'access', mode: 'key', modes: ['key'], group: 'mixed' }).includes('Discord Nitro de 3 meses'));
+    const mail = orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, kind: 'access', modes: ['key', 'pass'] }).html;
+    assert.ok(mail.includes('5 días') && mail.includes('link'));
+    assert.ok(!orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, kind: 'access', modes: [] }).html.includes('5 días'));
+});
+
+test('pasar a Vía Cuenta: dice qué pasó, cómo enviar el acceso y que no lo escriba en el chat', async () => {
+    const { autoText } = await import('../src/lib/chatAuto.js');
+    const es = autoText('via_account'), en = autoText('via_account', { lang: 'EN' });
+    for (const t of ['No pudimos enviar los Robux', 'Enviar acceso de forma segura', 'Nunca escribas tu contraseña', 'devolvamos el dinero']) assert.ok(es.includes(t), t);
+    for (const t of ["couldn't send the Robux", 'Send access securely', 'Never type your password', 'money back']) assert.ok(en.includes(t), t);
 });

@@ -98,7 +98,7 @@ export const getAutoController = async (req, res) => {
 };
 
 // Límites de los ajustes: un error de tecleo no puede dejar comprar de más.
-const RANGES = { rate: [2.5, 6], minMargin: [0, 0.6], dailyLimitUsd: [1, 500], lowBalanceUsd: [0, 200] };
+const RANGES = { rate: [2.5, 6], minMargin: [0, 0.6], dailyLimitUsd: [0, 500], lowBalanceUsd: [0, 200] };
 const RANGE_NAMES = { rate: 'El tipo de cambio', minMargin: 'La ganancia mínima', dailyLimitUsd: 'El límite por día', lowBalanceUsd: 'El aviso de saldo' };
 
 export const putAutoController = async (req, res) => {

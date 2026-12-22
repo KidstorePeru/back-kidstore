@@ -5,10 +5,11 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, hasOpenProblem, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
-import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, needsAccess, orderGroup } from '../lib/paymentProof.js';
+import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
-import { addAutoMessage } from '../lib/chatAuto.js';
+import { addAutoMessage, autoText } from '../lib/chatAuto.js';
+import { moveToAccount } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { sendEmail } from '../services/email.service.js';
 import { chatMessageEmail } from '../emails/templates.js';
@@ -128,7 +129,7 @@ async function readChat(req, res, load, viewer) {
         const products = await orderProductIds(order.id);
         const kind = deliveryKind(products);
         const base = {
-            success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), group: orderGroup(products),
+            success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), modes: directModes(products), group: orderGroup(products),
             club: await clubState(order.id, products), // Club de Fortnite Global: código o su cuenta (null si no lo lleva)
             ...(await deliveryState(order)),
         };
@@ -397,6 +398,33 @@ export const customerAccessController = async (req, res) => {
     } catch (err) {
         console.error('❌ Chat: acceso no guardado:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar. Inténtalo de nuevo.' });
+    }
+};
+
+const MOVE_WHY = {
+    status: 'El pedido debe estar en «Pagado · por entregar».',
+    nothing: 'Este pedido no tiene Robux con solo el usuario por entregar.',
+    running: 'La recarga ya se envió a EyadStore y puede llegar: espera a que termine antes de cambiarla.',
+};
+/** Panel: los Robux con solo el usuario pasan a «Vía Cuenta» y al cliente le llega cómo enviar su acceso. */
+export const viaAccountController = async (req, res) => {
+    try {
+        const order = await orderById(req.params.id);
+        if (!order) return notFound(res);
+        if (!order.proof_key || !vaultReady()) {
+            return res.status(409).json({ success: false, error: 'Este pedido no puede recibir el acceso por el chat: escríbele por WhatsApp.' });
+        }
+        const r = await moveToAccount(order.id);
+        if (r !== 'ok') return res.status(409).json({ success: false, error: MOVE_WHY[r] });
+        const id = await addAutoMessage(order.id, 'via_account');
+        pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', ['order_via_account', JSON.stringify({ orderId: order.order_id })]).catch(() => {});
+        notifyOrder(order.id);
+        res.json({ success: true, id });
+        const text = autoText('via_account', { lang: order.lang });
+        notifyCustomer(order, { id, text, image: false }).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
+    } catch (err) {
+        console.error('❌ Pasar a Vía Cuenta:', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo cambiar. Inténtalo de nuevo.' });
     }
 };
 

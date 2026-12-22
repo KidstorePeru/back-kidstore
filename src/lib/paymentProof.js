@@ -207,10 +207,13 @@ export function netInviteKind(productIds = []) {
     return groups.includes('fntienda') ? 'gift' : null;
 }
 
-/** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'user' | 'pass' | 'group' | 'key' | 'server'). */
+/** Todas las formas de entrega sin acceso que lleva el pedido, sin repetir (también si además hay productos con acceso). */
+export const directModes = (productIds = []) => [...new Set(productIds.map(modeOf).filter(Boolean))];
+/** En los pedidos sin acceso ('uid'): cómo se entrega ('uid' | 'user' | 'pass' | 'group' | 'key' | 'server'), o 'mixed'
+ *  si lleva varias: ninguna habla por las demás (ver directModes). */
 export function directMode(productIds = []) {
-    const m = productIds.map(String).map(modeOf).filter(Boolean);
-    return m[0] || null;
+    const m = directModes(productIds);
+    return m.length > 1 ? 'mixed' : m[0] || null;
 }
 
 /** ¿Hay que pedirle el acceso a su cuenta? (no en regalos ni en entregas sin acceso) */

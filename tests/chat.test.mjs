@@ -160,11 +160,11 @@ test('correo de pago confirmado de un pase: agregar un bot y regalo, sin contras
 
 test('correos de la prueba de Discord Nitro: link de activación y requisitos', async () => {
     const { orderStatusEmail } = await import('../src/emails/templates.js');
-    const es = orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'key' });
+    const es = orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', modes: ['key'] });
     for (const t of ['link para activar tu prueba de Discord Nitro', 'al menos 1 mes de creada', 'suscripción activa de Nitro', '0.99 US$', 'vale 24 horas', 'una vez por dirección IP']) assert.ok(es.html.includes(t), t);
     assert.ok(!es.html.includes('botón seguro'));
-    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'key', lang: 'EN' }).html.includes('US$0.99'));
-    const done = orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'uid', mode: 'key' }).html;
+    assert.ok(orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', modes: ['key'], lang: 'EN' }).html.includes('US$0.99'));
+    const done = orderStatusEmail({ orderId: 9, status: 'delivered', proof: true, kind: 'uid', modes: ['key'] }).html;
     assert.ok(done.includes('Tu link de activación está en el chat') && done.includes('Vale 24 horas'));
     // Otros pedidos sin acceso (UID) siguen igual
     assert.ok(!orderStatusEmail({ orderId: 9, status: 'processing', proof: true, kind: 'uid', mode: 'uid' }).html.includes('Discord'));
