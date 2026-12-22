@@ -668,6 +668,51 @@ test('corregir el ID también cambia las unidades que esperan en cola, aunque se
     assert.equal(await status(id), 'delivered');
 });
 
+test('«corregir» con el mismo ID mientras se comprueba la otra unidad: la referencia guardada es la que se compró', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id);
+    await pool.query("UPDATE supplier_orders SET status = 'failed' WHERE order_id = $1 AND unit = 1", [id]);
+    let once = false;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => {
+        if (p.endsWith('/validate') && !once) {
+            once = true;
+            const bad = (await rows(id)).find((x) => x.status === 'failed');
+            assert.equal((await A.queueAutoDelivery(id, { retry: true, row: Number(bad.id), fix: { uid: '123 456 789' } })).queued, 1);
+        }
+        return go();
+    } });
+    await run();
+    const done = (await rows(id)).filter((r) => r.status === 'completed');
+    assert.deepEqual(done.map((r) => r.reference).sort(), Sim.simOrders().map((o) => o.body.payment_reference).sort());
+    assert.equal(done.length, 2);
+    assert.equal(await status(id), 'delivered');
+});
+
+test('una unidad se cortó sin llegar y luego se corrige el ID: no se reenvía con el anterior', async () => {
+    await turnOn();
+    let up = false, n = 0;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') && !up ? (n++ === 0 ? { http: 200, data: { status: 'failed' } } : { http: 0, data: {} }) : go()) });
+    const id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id);
+    await run(1);
+    const r = await rows(id), bad = r.find((x) => x.status === 'failed'), cut = r.find((x) => x.status === 'sending');
+    const q = await A.queueAutoDelivery(id, { retry: true, row: Number(bad.id), fix: { uid: '555666777' } });
+    assert.deepEqual([q.queued, q.oldId], [1, 1]);
+    up = true;
+    await run();
+    assert.deepEqual(Sim.simOrders().map((o) => o.body.user_id), ['555666777']);
+    assert.equal(await status(id), 'processing');
+    // Pasado un día queda para el equipo; Reintentar la compra con el ID bueno.
+    await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '25 hours' WHERE id = $1", [cut.id]);
+    await run(1);
+    assert.equal((await rows(id)).find((x) => x.id === cut.id).status, 'held');
+    assert.equal((await A.queueAutoDelivery(id, { retry: true, row: Number(cut.id) })).queued, 1);
+    await run();
+    assert.deepEqual(Sim.simOrders().map((o) => o.body.user_id), ['555666777', '555666777']);
+    assert.equal(await status(id), 'delivered');
+});
+
 test('corregir el ID cuando otra unidad ya salió con el anterior: lo dice', async () => {
     await turnOn();
     let first = true;

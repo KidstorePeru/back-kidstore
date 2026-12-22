@@ -228,6 +228,13 @@ async function stillNeeded(row, db = pool, lock = '') {
 /** ID y servidor del jugador para ese producto. uid null = no es un número · server null = falta o no existe. */
 const targetOf = (game, details, form) => ({ uid: cleanUid(details?.uid ?? form?.uid), server: serverId(game, details?.server ?? form?.server) });
 const newRef = (orderNumber, itemId, unit) => `KS-${orderNumber}-${itemId}-${unit}-${crypto.randomBytes(5).toString('hex')}`;
+const sameTarget = (row, t) => row.user_id === t.uid && (row.server || '') === (t.server || '');
+/** ¿El ID del pedido ya no es el de esta compra? (lo corrigieron después de pedirla). Devuelve el nuevo, o null. */
+async function newTarget(row, db = pool) {
+    const it = (await db.query('SELECT o.order_id, o.form_data, i.details FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.id = $1', [row.item_id])).rows[0];
+    const t = it && targetOf(row.game, it.details, it.form_data);
+    return t?.uid && !sameTarget(row, t) ? { ...t, orderNumber: it.order_id } : null;
+}
 /** Una compra que aún no salió pasa al ID corregido. Con otra referencia: es otra compra para el proveedor. */
 const retarget = (db, orderNumber, w, { uid, server }) => db.query(
     `UPDATE supplier_orders SET user_id = $2, server = $3, reference = $4, request = NULL, player_name = NULL, reason = NULL, next_at = NOW(), updated_at = NOW()
@@ -285,8 +292,9 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
             }
             const target = targetOf(row.game, { ...old, ...next }, o.form_data);
             for (const w of past.filter((r) => r.item_id === row.item_id)) {
+                if (sameTarget(w, target)) continue;
                 if (w.status === 'queued') await retarget(c, o.order_id, w, target);
-                else if ([...SENT, 'completed'].includes(w.status) && (w.user_id !== target.uid || (w.server || '') !== (target.server || ''))) oldId += 1;
+                else if ([...SENT, 'completed'].includes(w.status)) oldId += 1;
             }
         }
         const items = (await c.query('SELECT id, product_id, price, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
@@ -437,13 +445,13 @@ async function stepQueued(row) {
     const sent = await tx(async (c) => {
         await c.query('SELECT pg_advisory_xact_lock($1)', [LOCK_SPEND]);
         const needed = await stillNeeded(row, c, 'FOR UPDATE OF o');
-        const mine = (await c.query('SELECT status FROM supplier_orders WHERE id = $1 FOR UPDATE', [row.id])).rows[0];
+        const mine = (await c.query('SELECT status, reference FROM supplier_orders WHERE id = $1 FOR UPDATE', [row.id])).rows[0];
         if (!needed || mine?.status !== 'queued') return { cancelled: true };
         // ¿Corrigieron el ID mientras se comprobaba el anterior? Se empieza otra vez con el bueno.
-        const it = (await c.query('SELECT o.order_id, o.form_data, i.details FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.id = $1', [row.item_id])).rows[0];
-        const target = targetOf(row.game, it.details, it.form_data);
-        if (target.uid && (target.uid !== row.user_id || (target.server || '') !== (row.server || ''))) {
-            await retarget(c, it.order_id, row, target);
+        if (mine.reference !== row.reference) return { fixed: true };
+        const target = await newTarget(row, c);
+        if (target) {
+            await retarget(c, target.orderNumber, row, target);
             return { fixed: true };
         }
         const cfg = await loadConfig(c);
@@ -512,6 +520,7 @@ async function stepSent(row) {
         if (sentAge(row) > GONE_MS) {
             return stop(row, await orderState(row.order_id) === 'processing' ? 'held' : 'cancelled', 'EyadStore nunca registró esta compra.');
         }
+        if (await newTarget(row)) return keepWaiting(row, { reason: 'Se corrigió el ID: no se vuelve a enviar con el anterior.' });
         const needed = await stillNeeded(row), cfg = await loadConfig();
         if (needed && !cfg.paused && cfg.games[row.game].on) return send(row, false);
         return keepWaiting(row, { reason: needed ? 'En pausa: se enviará cuando las reanudes.' : 'El pedido cambió: no se vuelve a enviar.' });

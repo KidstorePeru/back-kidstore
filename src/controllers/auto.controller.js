@@ -56,7 +56,8 @@ export const getAutoController = async (req, res) => {
                 `SELECT s.id, s.order_id AS db_id, o.order_id, o.status AS order_status, o.form_data->>'name' AS customer, i.name AS product, s.product_id,
                         s.unit, i.quantity, s.user_id, s.server, s.player_name, s.package_name, s.status, s.reason, s.charged_usd, s.max_usd,
                         s.reference, s.supplier_order_id, s.simulated, s.created_at, s.finished_at,
-                        NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id) AS last
+                        NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id) AS last,
+                        COALESCE(GREATEST(o.delivered_at, o.refunded_at) > s.created_at, FALSE) AS closed
                    FROM supplier_orders s JOIN orders o ON o.id = s.order_id JOIN order_items i ON i.id = s.item_id
                   ORDER BY s.id DESC LIMIT 40`),
         ]);
@@ -88,6 +89,7 @@ export const getAutoController = async (req, res) => {
                 pack: r.package_name, status: r.status, reason: r.reason, charged: r.charged_usd == null ? null : Number(r.charged_usd),
                 max: Number(r.max_usd), reference: r.reference, supplierId: r.supplier_order_id, simulated: r.simulated,
                 createdAt: r.created_at, finishedAt: r.finished_at, last: r.last,
+                closed: r.closed, // el pedido se entregó o se reembolsó después de pedirla (aunque luego se reabriera)
             })),
         });
     } catch (err) {
