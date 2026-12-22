@@ -9,7 +9,8 @@
     "test": "node --test \"tests/*.test.mjs\"",
     "test:auto": "node --test --test-timeout=120000 \"tests/auto.e2e.mjs\"",
     "db:local": "node scripts/db-local.mjs",
-    "dev:local": "node --env-file=.env.local src/app.js"
+    "dev:local": "node --env-file=.env.local src/app.js",
+    "dev:eyad": "node scripts/dev-eyad.mjs"
   },
   "keywords": [],
   "author": "",
