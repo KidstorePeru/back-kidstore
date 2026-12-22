@@ -4,12 +4,13 @@
 // PUT  /admin/auto                 panel: ajustes { paused, rate, minMargin, dailyLimitUsd, lowBalanceUsd }
 // PUT  /admin/auto/games/:game     panel: { on, packs: { 'tokens-80': '<id del paquete>' | null } }
 // POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló. { row } = solo esa; { row, uid, server } = con el ID corregido
+// POST /admin/auto/orders/:id/target panel: { item, uid, server } = corregir el ID de un producto que aún no se compró (antes de confirmar el pago)
 // POST /admin/auto/orders/:id/manual panel: { row } = esa recarga ya la hizo el equipo a mano
 import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
 import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
 import {
-    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, spentToday, checkPlayer, queueAutoDelivery, markManual,
+    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, spentToday, checkPlayer, queueAutoDelivery, correctTarget, markManual,
 } from '../lib/autoDelivery.js';
 
 const fail = (res, err, what) => {
@@ -173,6 +174,27 @@ const WHY = {
     fix: 'Ese dato no es válido. Revísalo e inténtalo otra vez.',
     nothing: 'No hay nada que volver a intentar: ese juego está apagado, o la recarga ya está en curso o completada.',
 };
+const oldNote = (n) => (n > 1
+    ? `Ojo: ${n} unidades de este producto ya se habían enviado con el ID anterior. Esas no se pueden cambiar.`
+    : 'Ojo: otra unidad de este producto ya se había enviado con el ID anterior. Esa no se puede cambiar.');
+/** { uid, server } del cuerpo, o null si no tiene forma de dato. */
+const readFix = ({ uid, server }) => (typeof uid !== 'string' || uid.length > 300 || (server != null && (typeof server !== 'string' || server.length > 20))
+    ? null : { uid, server: server || null });
+
+export const targetAutoController = async (req, res) => {
+    const id = Number(req.params.id), { item } = req.body || {}, fix = readFix(req.body || {});
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(item)) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
+    if (!fix) return res.status(400).json({ success: false, error: WHY.fix });
+    try {
+        const r = await correctTarget(id, item, fix);
+        if (r.why) return res.status(409).json({ success: false, error: r.reason || (r.why === 'status' ? 'Ese pedido ya se entregó o se reembolsó.' : r.why === 'nothing' ? 'Ese producto no se entrega solo.' : WHY[r.why]) });
+        audit('auto.target', { order: id, items: r.items, fix });
+        res.json({ success: true, items: r.items, uid: r.uid, server: r.server, ...(r.oldId ? { note: oldNote(r.oldId) } : {}) });
+    } catch (err) {
+        fail(res, err, 'corregir el ID');
+    }
+};
+
 export const retryAutoController = async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
@@ -180,18 +202,14 @@ export const retryAutoController = async (req, res) => {
     if (row !== undefined && !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: WHY.row });
     let fix = null;
     if (uid !== undefined) {
-        if (row === undefined || typeof uid !== 'string' || uid.length > 300 || (server != null && (typeof server !== 'string' || server.length > 20))) {
-            return res.status(400).json({ success: false, error: WHY.fix });
-        }
-        fix = { uid, server: server || null };
+        fix = readFix({ uid, server });
+        if (row === undefined || !fix) return res.status(400).json({ success: false, error: WHY.fix });
     }
     try {
         const r = await queueAutoDelivery(id, { retry: true, row: row ?? null, fix });
         if (r.why) return res.status(409).json({ success: false, error: r.reason || WHY[r.why] || 'No se pudo reintentar.' });
         audit('auto.retry', { order: id, ...r, ...(row !== undefined ? { row } : {}), ...(fix ? { fix } : {}) });
-        res.json({ success: true, queued: r.queued, held: r.held, ...(r.oldId ? { note: r.oldId > 1
-            ? `Ojo: ${r.oldId} unidades de este producto ya se habían enviado con el ID anterior. Esas no se pueden cambiar.`
-            : 'Ojo: otra unidad de este producto ya se había enviado con el ID anterior. Esa no se puede cambiar.' } : {}) });
+        res.json({ success: true, queued: r.queued, held: r.held, ...(r.oldId ? { note: oldNote(r.oldId) } : {}) });
     } catch (err) {
         fail(res, err, 'reintento');
     }

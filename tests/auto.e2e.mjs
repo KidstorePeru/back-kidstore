@@ -1119,3 +1119,161 @@ test('comprobar al jugador en la tienda', async () => {
     await A.saveConfig('main', { paused: true });
     assert.deepEqual(await A.checkPlayer({ ...hok, uid: '123456780' }), { enabled: false });
 });
+
+/* ── Corregir el ID antes de confirmar el pago ─────────────────────────────── */
+
+const target = async (id) => {
+    const o = (await pool.query('SELECT form_data FROM orders WHERE id = $1', [id])).rows[0];
+    const items = (await pool.query('SELECT product_id AS id, id AS "itemId", quantity, details FROM order_items WHERE order_id = $1 ORDER BY order_items.id', [id])).rows;
+    const auto = (await pool.query(`SELECT ${A.AUTO_SUMMARY_SQL} AS a FROM orders o WHERE o.id = $1`, [id])).rows[0].a || [];
+    return (await A.autoTargetsFor())(items, auto, o.form_data);
+};
+test('el cliente corrige su ID por el chat antes de que se confirme el pago: se ve, se cambia y se compra al bueno', async () => {
+    const mixed = [HOK, { ...HOK, product_id: 'tokens-80', name: '80 Tokens', price: 5 }, { ...RBX }, { product_id: 'pavos-1000', name: '1000 Pavos', price: 30, quantity: 1 }];
+    const off = await order(mixed, { status: 'payment_review' });
+    assert.deepEqual(await target(off), [], 'con los juegos apagados no se promete nada');
+    await turnOn();
+    const id = await order(mixed, { status: 'payment_review', form: { uid: '123456789', phone: '999' } });
+    const t = await target(id);
+    assert.deepEqual(t.map((x) => [x.game, x.uid]), [['hok', '123456789'], ['hok', '123456789'], ['roblox', 'Ana_123']]);
+    for (const [item, uid, why] of [[t[0].item, 'hola', 'fix'], [999999, '555666777', 'nothing']]) assert.equal((await A.correctTarget(id, item, { uid })).why, why);
+    assert.deepEqual((await target(id)).map((x) => x.uid), ['123456789', '123456789', 'Ana_123'], 'un dato que no vale no cambia nada');
+    // Los dos de Honor of Kings iban a la misma cuenta: se corrigen juntos. Roblox no se toca.
+    assert.equal((await A.correctTarget(id, t[0].item, { uid: ' 555 666 777 ' })).items.length, 2);
+    assert.deepEqual((await target(id)).map((x) => x.uid), ['555666777', '555666777', 'Ana_123']);
+    assert.deepEqual((await pool.query('SELECT form_data FROM orders WHERE id = $1', [id])).rows[0].form_data, { name: 'Ana', uid: '555666777', phone: '999' });
+    assert.equal((await rows(id)).length, 0, 'corregir no compra');
+    await S.applyOrderStatus({ id, from: 'payment_review', status: 'processing' });
+    await A.queueAutoDelivery(id);
+    assert.equal((await A.correctTarget(id, t[0].item, { uid: '999888777' })).why, 'row', 'ya pedida: se corrige desde la recarga');
+    await run();
+    assert.deepEqual(Sim.simOrders().map((x) => x.body.user_id).sort(), ['555666777', '555666777', 'Ana_123']);
+    assert.deepEqual(await target(id), [], 'lo comprado no se vuelve a ofrecer');
+    await S.applyOrderStatus({ id, from: 'processing', status: 'delivered' });
+    assert.equal((await A.correctTarget(id, t[0].item, { uid: '999888777' })).why, 'status');
+});
+
+test('un ID que no vale se ve antes de confirmar; dos cuentas distintas se corrigen por separado', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, details: { uid: 'mi nombre' } }, { ...HOK, details: { uid: '222333444' } }, { ...HOK, quantity: 1000 }], { status: 'pending' });
+    let t = await target(id);
+    assert.deepEqual(t.map((x) => [x.uid, x.raw]), [[null, 'mi nombre'], ['222333444', '222333444'], ['123456789', '123456789']]);
+    assert.equal((await A.correctTarget(id, t[0].item, { uid: '777666555' })).items.length, 1);
+    t = await target(id);
+    assert.deepEqual(t.map((x) => x.uid), ['777666555', '222333444', '123456789']);
+});
+
+test('pagado con el juego apagado y encendido después: también se corrige antes de «Comprar ahora»', async () => {
+    const id = await order();
+    await A.queueAutoDelivery(id);
+    await turnOn();
+    const [t] = await target(id);
+    assert.equal((await A.correctTarget(id, t.item, { uid: '555666777' })).items.length, 1);
+    assert.equal((await A.queueAutoDelivery(id, { retry: true })).queued, 1);
+    await run();
+    assert.equal(Sim.simOrders()[0].body.user_id, '555666777');
+});
+
+test('corregir una recarga con el juego apagado: dice que no se guardó, y es verdad', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, details: { uid: '777700000' } }]);
+    await A.queueAutoDelivery(id); await run(2);
+    const [bad] = await rows(id);
+    assert.equal(bad.status, 'held');
+    const { hok } = (await A.loadConfig()).games;
+    await A.saveConfig('game:hok', { ...hok, on: false });
+    const r = await A.queueAutoDelivery(id, { retry: true, row: Number(bad.id), fix: { uid: '555666777' } });
+    assert.equal(r.why, 'fix'); assert.match(r.reason, /No se guardó/);
+    assert.equal((await pool.query('SELECT details FROM order_items WHERE order_id = $1', [id])).rows[0].details.uid, '777700000');
+});
+
+test('marcado Entregado con la recarga en curso y al final no llegó: se avisa una vez', async () => {
+    for (const how of ['failed', 'no_order']) {
+        await turnOn();
+        for (const f of readdirSync(MAIL)) rmSync(join(MAIL, f));
+        let stock = how === 'failed';
+        Sim.simReset({ delivery: 1e9, onCall: async (path, _b, go) => {
+            if (path.endsWith('/order') && how === 'no_order' && !stock) { stock = true; return { http: 0, data: {} }; }
+            if (path.endsWith('/order') && how === 'no_order') return NO_STOCK;
+            return go();
+        } });
+        const id = await order();
+        await A.queueAutoDelivery(id); await run(1);
+        assert.ok(['sending', 'processing'].includes((await rows(id))[0].status), how);
+        assert.equal(await A.releaseAutoDelivery(id, { accept: ['running'], from: 'processing', to: 'delivered' }), 'ok');
+        if (how === 'no_order') { await run(1); await pool.query("UPDATE supplier_orders SET status = 'queued' WHERE order_id = $1", [id]); }
+        await S.applyOrderStatus({ id, from: 'processing', status: 'delivered' });
+        if (how === 'failed') Object.assign(Sim.simOrders()[0], { status: 'failed', fail: true, at: -1e12 });
+        await run(3);
+        await sleep(80);
+        assert.equal(await status(id), 'delivered', how);
+        assert.ok(['failed', 'cancelled'].includes((await rows(id))[0].status), `${how}: ${(await rows(id))[0].status}`);
+        assert.equal(alerts().filter((a) => /recarga automática falló/.test(a)).length, 1, how);
+    }
+});
+
+test('una recarga más cara que todo el límite del día lo dice claro, y con el juego apagado no se dice «en pausa»', async () => {
+    await turnOn({ dailyLimitUsd: 1 });
+    let id = await order(); await A.queueAutoDelivery(id); await run(2);
+    assert.match((await rows(id))[0].reason, /^Cuesta \$2\.42 y tu gasto máximo por día es \$1\.00/);
+    await turnOn();
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') ? { http: 0, data: {} } : go()) });
+    id = await order(); await A.queueAutoDelivery(id); await run(1);
+    const { hok } = (await A.loadConfig()).games;
+    await A.saveConfig('game:hok', { ...hok, on: false });
+    await run(2);
+    assert.match((await rows(id))[0].reason, /Honor of Kings está apagado: se enviará cuando lo enciendas/);
+});
+
+test('dos datos que no valen, de dos cuentas: corregir uno no toca el otro', async () => {
+    await turnOn();
+    const id = await order([{ ...RBX, details: { gameName: 'Ana Pérez' } }, { ...RBX, product_id: 'usuario-500-robux', details: { gameName: 'Luis Gómez' } }], { status: 'payment_review', form: { gameName: 'Ana Pérez' } });
+    const [ana] = await target(id);
+    const r = await A.correctTarget(id, ana.item, { uid: '@Ana_123' });
+    assert.deepEqual([r.items, r.uid, r.oldId], [[ana.item], 'Ana_123', 0]);
+    assert.deepEqual((await target(id)).map((t) => [t.uid, t.raw]), [['Ana_123', 'Ana_123'], [null, 'Luis Gómez']]);
+});
+
+test('llegó una unidad, se canceló y se corrige el ID: la que falta sale al bueno y se avisa de la que ya salió', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id);
+    const [one, two] = await rows(id);
+    await pool.query("UPDATE supplier_orders SET status = 'completed', finished_at = NOW(), announced_at = NOW() WHERE id = $1", [one.id]);
+    await pool.query("UPDATE supplier_orders SET next_at = NOW() + INTERVAL '1 hour' WHERE id = $1", [two.id]);
+    assert.equal(await A.releaseAutoDelivery(id, { from: 'processing', to: 'cancelled' }), 'ok');
+    await S.applyOrderStatus({ id, from: 'processing', status: 'cancelled' });
+    const [t] = await target(id);
+    const r = await A.correctTarget(id, t.item, { uid: '555666777' });
+    assert.deepEqual([r.items, r.oldId], [[t.item], 1]);
+    await S.applyOrderStatus({ id, from: 'cancelled', status: 'processing' });
+    assert.equal((await A.queueAutoDelivery(id)).queued, 1);
+    await run();
+    assert.deepEqual(Sim.simOrders().map((x) => x.body.user_id), ['555666777']);
+    assert.equal(await status(id), 'delivered');
+});
+
+test('más de 5 unidades: se ve que va a mano, y corregir el ID desde la recarga no deja nada a medias', async () => {
+    await turnOn();
+    const id = await order([{ ...HOK, quantity: 3 }, { ...HOK, quantity: 3 }], { status: 'payment_review' });
+    assert.deepEqual((await target(id)).map((t) => t.many), [true, true]);
+    await S.applyOrderStatus({ id, from: 'payment_review', status: 'processing' });
+    await A.queueAutoDelivery(id);
+    const r = await A.queueAutoDelivery(id, { retry: true, row: Number((await rows(id))[0].id), fix: { uid: '555666777' } });
+    assert.match(r.reason, /^No se guardó: son 6 unidades/);
+    assert.ok((await pool.query('SELECT details FROM order_items WHERE order_id = $1', [id])).rows.every((x) => x.details.uid === '123456789'));
+});
+
+test('una unidad falló antes de marcar Entregado y otra después: se avisa de las dos', async () => {
+    await turnOn();
+    Sim.simReset({ delivery: 1e9 });
+    const id = await order([{ ...HOK, quantity: 2 }]);
+    await A.queueAutoDelivery(id); await run(2);
+    const fell = () => alerts().filter((a) => /recarga automática falló/.test(a)).length;
+    Object.assign(Sim.simOrders()[0], { status: 'failed' }); await run(1); await sleep(80);
+    assert.equal(fell(), 1);
+    assert.equal(await A.releaseAutoDelivery(id, { accept: ['running'], from: 'processing', to: 'delivered' }), 'ok');
+    await S.applyOrderStatus({ id, from: 'processing', status: 'delivered' });
+    Object.assign(Sim.simOrders()[1], { status: 'failed' }); await run(1); await sleep(80);
+    assert.equal(fell(), 2);
+});

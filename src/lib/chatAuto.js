@@ -212,8 +212,8 @@ const T = {
               ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
               : mode === 'user'
-              ? `✅ ¡Pago confirmado! Ya estamos enviando ${what} a tu usuario de Roblox${epicId ? ` «${epicId}»` : ''}.\n\n` +
-                'No necesitamos tu contraseña: no tienes que hacer nada más. Normalmente llegan en pocos minutos; te avisamos aquí apenas estén en tu cuenta.'
+              ? `✅ ¡Pago confirmado! Ya estamos con tu pedido: enviaremos ${what} a tu usuario de Roblox${epicId ? ` «${epicId}»` : ''}.\n\n` +
+                'No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas estén en tu cuenta.'
               : mode === 'pass'
               ? '✅ ¡Pago confirmado! Ya estamos comprando tu Gamepass de Roblox.\n\n' +
                 'Déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días. No necesitamos tu contraseña.'
@@ -294,8 +294,8 @@ const T = {
               ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
               : mode === 'user'
-              ? `✅ Payment confirmed! We're sending ${what} to your Roblox username${epicId ? ` "${epicId}"` : ''}.\n\n` +
-                "We don't need your password: you don't have to do anything else. They usually arrive within minutes; we'll let you know here as soon as they're in your account."
+              ? `✅ Payment confirmed! We're on your order: we'll send ${what} to your Roblox username${epicId ? ` "${epicId}"` : ''}.\n\n` +
+                "We don't need your password: you don't have to do anything else. We'll let you know here as soon as they're in your account."
               : mode === 'pass'
               ? "✅ Payment confirmed! We're buying your Roblox Gamepass.\n\n" +
                 "Keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days. We don't need your password."

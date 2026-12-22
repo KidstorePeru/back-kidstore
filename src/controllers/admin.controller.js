@@ -8,7 +8,7 @@ import { chatImageKey } from '../lib/chat.js';
 import { parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
-import { queueAutoDelivery, releaseAutoDelivery, autoReadyFor, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
+import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
 import { supplierMode } from '../lib/eyad.js';
 
 /* ══════════════════════════════════════════
@@ -68,8 +68,13 @@ export const getAllOrdersController = async (req, res) => {
        ORDER BY o.created_at DESC`
     );
 
-    const ready = await autoReadyFor().catch(() => () => false); // nunca deja al panel sin pedidos
+    const targets = await autoTargetsFor().catch(() => () => []); // nunca deja al panel sin pedidos
     const autoOff = supplierMode() === 'off';
+    // Productos que se comprarán solos al confirmar el pago (cuántos, y a qué ID iría cada uno).
+    const autoInfo = (row) => {
+      const autoTargets = targets(row.items, row.auto || [], row.form_data);
+      return { autoReady: autoTargets.length, autoTargets };
+    };
     const orders = result.rows.map(row => ({
       id:            String(row.id),          // PK interna — clave estable para cambiar estado
       orderId:       row.order_id,            // número de pedido visible al cliente
@@ -97,7 +102,7 @@ export const getAllOrdersController = async (req, res) => {
       clubCodeSent:  row.club_code_sent,
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
       autoOff,                                  // sin clave: nadie consulta las recargas que quedaron en curso
-      autoReady:     row.items.filter((i) => ready(i.id)).length, // productos que se comprarán solos al confirmar el pago
+      ...autoInfo(row),
       items:         row.items,
     }));
 

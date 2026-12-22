@@ -211,14 +211,20 @@ async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
     return unknown({ http, data });
 }
 
-/** ¿Qué productos se comprarían solos al confirmar el pago? Devuelve una función para usar en la lista del panel. */
-export async function autoReadyFor() {
-    if (supplierMode() === 'off') return () => false;
-    const cfg = await loadConfig();
-    return (productId) => {
-        const p = autoProduct(productId);
-        return !!p && !cfg.paused && cfg.games[p.game].on && !!cfg.games[p.game].packs[p.slug];
-    };
+/** ¿Qué productos de un pedido se comprarían solos al confirmar el pago, y a qué ID irían? Devuelve una función para usar
+ *  en la lista del panel: (productos, recargas ya pedidas, form_data) → [{ item, game, uid, server, raw }].
+ *  uid null = lo que escribió el cliente (`raw`) no es válido: no se compraría · many = demasiadas unidades: va a mano. */
+export async function autoTargetsFor() {
+    const cfg = supplierMode() === 'off' ? null : await loadConfig();
+    if (!cfg || cfg.paused) return () => [];
+    return (items, rows, form) => items.flatMap((it) => {
+        const p = autoProduct(it.id);
+        if (!p || !cfg.games[p.game].on || !cfg.games[p.game].packs[p.slug]) return [];
+        if (!wouldBuy(rows.filter((r) => r.item === it.itemId), it.quantity)) return [];
+        const { uid, server } = targetOf(p.game, it.details, form);
+        const many = items.reduce((a, x) => a + (x.id === it.id ? x.quantity : 0), 0) > MAX_UNITS;
+        return [{ item: it.itemId, game: p.game, uid, server: server || null, raw: rawId(p.game, it.details, form).slice(0, 300), ...(many ? { many } : {}) }];
+    });
 }
 
 /* ── Base de datos ─────────────────────────────────────────────────────────── */
@@ -275,6 +281,8 @@ const targetOf = (game, details, form) => {
     const f = idField(game);
     return { uid: cleanId(game, details?.[f] ?? form?.[f]), server: serverId(game, details?.server ?? form?.server) };
 };
+/** Lo que escribió el cliente, tal cual. */
+const rawId = (game, details, form) => String(details?.[idField(game)] ?? form?.[idField(game)] ?? '');
 const newRef = (orderNumber, itemId, unit) => `KS-${orderNumber}-${itemId}-${unit}-${crypto.randomBytes(5).toString('hex')}`;
 // Los usuarios de Roblox no distinguen mayúsculas: «Ana_1» y «ana_1» son la misma cuenta.
 const sameTarget = (row, t) => (row.user_id === t.uid || (row.game === 'roblox' && row.user_id?.toLowerCase() === t.uid?.toLowerCase()))
@@ -285,6 +293,24 @@ async function newTarget(row, db = pool) {
     const t = it && targetOf(row.game, it.details, it.form_data);
     return t?.uid && !sameTarget(row, t) ? { ...t, orderNumber: it.order_id } : null;
 }
+/** Guarda el ID corregido (y el servidor) de un producto del pedido, ya bloqueado. Devuelve { target } o, si el dato no
+ *  vale, { reason } sin tocar nada. */
+async function saveTarget(c, o, itemId, game, fix) {
+    const uid = cleanId(game, fix.uid), f = idField(game);
+    if (!uid) return { reason: `Ese ${badId(game)}` };
+    if (fix.server && !serverId(game, fix.server)) return { reason: 'Ese servidor no existe: elígelo de la lista.' };
+    // Un enlace se guarda como lo pegaron (así se puede abrir); lo demás, ya limpio.
+    const next = { [f]: f === 'link' ? String(fix.uid).trim() : uid, ...(fix.server ? { server: fix.server } : {}) };
+    const old = (await c.query('SELECT details FROM order_items WHERE id = $1', [itemId])).rows[0]?.details || {};
+    await c.query("UPDATE order_items SET details = COALESCE(details, '{}'::jsonb) || $2::jsonb WHERE id = $1", [itemId, JSON.stringify(next)]);
+    // Los datos generales del pedido repiten el ID del primer producto: si era el mismo, también se corrige.
+    const form = o.form_data || {};
+    if (form[f] && form[f] === (old[f] ?? form[f])) {
+        o.form_data = { ...form, ...next };
+        await c.query('UPDATE orders SET form_data = $2 WHERE id = $1', [o.id, JSON.stringify(o.form_data)]);
+    }
+    return { target: targetOf(game, { ...old, ...next }, o.form_data) };
+}
 /** Una compra que aún no salió pasa al ID corregido. Con otra referencia: es otra compra para el proveedor. */
 const retarget = (db, orderNumber, w, { uid, server }) => db.query(
     `UPDATE supplier_orders SET user_id = $2, server = $3, reference = $4, request = NULL, player_name = NULL, reason = NULL, next_at = NOW(), updated_at = NOW()
@@ -292,6 +318,13 @@ const retarget = (db, orderNumber, w, { uid, server }) => db.query(
 /** Un problema de toda la línea (ID no válido, demasiadas unidades…) deja una sola fila, la de la unidad 1, que vale por
  *  todas: si el equipo la hizo a mano, la línea entera está hecha. `rs`: filas de esa línea, de la más vieja a la última. */
 const allByHand = (rs) => rs.length > 0 && rs.every((r) => r.unit === 1) && rs.at(-1).status === 'manual';
+
+/** ¿Queda algo de esa línea que se compraría al confirmar el pago? (igual que queueAutoDelivery): lo que ya llegó, está en
+ *  curso o quedó para el equipo no se vuelve a pedir solo. `rs`: sus filas, de la más vieja a la última. */
+const wouldBuy = (rs, quantity) => {
+    const last = new Map(rs.map((r) => [r.unit, r.status]));
+    return !allByHand(rs) && Array.from({ length: quantity > MAX_UNITS ? 1 : quantity }, (_, i) => last.get(i + 1)).some((s) => !s || s === 'cancelled');
+};
 
 /** Condición: es el último intento de esa unidad (de `s`). */
 const IS_LAST = 'NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id)';
@@ -323,26 +356,23 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
         let only = null; // { item_id, unit }: solo esa recarga
         if (rowId != null || fix) {
             // Solo una que no salió y que es la última de su unidad (nunca una en curso o ya entregada).
-            only = (await c.query(`SELECT s.item_id, s.unit, s.game FROM supplier_orders s
+            only = (await c.query(`SELECT s.item_id, s.unit, s.game, s.product_id FROM supplier_orders s
                                     WHERE s.id = $1 AND s.order_id = $2 AND s.status = ANY($3) AND ${IS_LAST}`, [rowId, orderId, OPEN])).rows[0];
             if (!only) return { queued: 0, held: 0, why: 'row' };
         }
         if (fix) {
-            const row = only, uid = cleanId(row.game, fix.uid), f = idField(row.game);
-            if (!uid) return { queued: 0, held: 0, why: 'fix', reason: `Ese ${badId(row.game)}` };
-            if (fix.server && !serverId(row.game, fix.server)) return { queued: 0, held: 0, why: 'fix', reason: 'Ese servidor no existe: elígelo de la lista.' };
-            only = { item_id: row.item_id };
-            // Un enlace se guarda como lo pegaron (así se puede abrir); lo demás, ya limpio.
-            const next = { [f]: f === 'link' ? String(fix.uid).trim() : uid, ...(fix.server ? { server: fix.server } : {}) };
-            const old = (await c.query('SELECT details FROM order_items WHERE id = $1', [row.item_id])).rows[0]?.details || {};
-            await c.query("UPDATE order_items SET details = COALESCE(details, '{}'::jsonb) || $2::jsonb WHERE id = $1", [row.item_id, JSON.stringify(next)]);
-            // Los datos generales del pedido repiten el ID del primer producto: si era el mismo, también se corrige.
-            const form = o.form_data || {};
-            if (form[f] && form[f] === (old[f] ?? form[f])) {
-                o.form_data = { ...form, ...next };
-                await c.query('UPDATE orders SET form_data = $2 WHERE id = $1', [o.id, JSON.stringify(o.form_data)]);
+            const row = only, g = cfg.games[row.game];
+            // Si no se va a comprar, tampoco se guarda: la recarga seguiría mostrando el ID anterior.
+            if (!g?.on || !g.packs[row.product_id]) {
+                return { queued: 0, held: 0, why: 'fix', reason: 'No se guardó: ese producto no se compra solo ahora mismo. Enciéndelo en «Entregas automáticas» y corrígelo otra vez, o haz la recarga a mano con el dato correcto.' };
             }
-            const target = targetOf(row.game, { ...old, ...next }, o.form_data);
+            const units = (await c.query('SELECT SUM(quantity)::int AS n FROM order_items WHERE order_id = $1 AND product_id = $2', [orderId, row.product_id])).rows[0].n;
+            if (units > MAX_UNITS) {
+                return { queued: 0, held: 0, why: 'fix', reason: `No se guardó: son ${units} unidades y más de ${MAX_UNITS} se entregan a mano. Haz la recarga con el dato correcto.` };
+            }
+            only = { item_id: row.item_id };
+            const { target, reason } = await saveTarget(c, o, row.item_id, row.game, fix);
+            if (reason) return { queued: 0, held: 0, why: 'fix', reason };
             for (const w of past.filter((r) => r.item_id === row.item_id)) {
                 if (sameTarget(w, target)) continue;
                 if (w.status === 'queued') await retarget(c, o.order_id, w, target);
@@ -398,6 +428,42 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
     }
     if (out.queued || out.held) notifyOrder(orderId);
     if (out.queued) kick();
+    return out;
+}
+
+/**
+ * El cliente dio otro ID por el chat y todavía no se compró nada con el anterior: se corrige antes de confirmar el pago.
+ * Vale para todos los productos del pedido que iban a esa misma cuenta.
+ * @returns {Promise<{ why: 'status'|'row'|'nothing'|'fix', reason?: string } | { items: number[], uid: string, server: string|null, oldId: number }>}
+ *   items: productos corregidos · oldId: unidades de esos productos que ya se habían enviado con el ID anterior
+ */
+export async function correctTarget(orderId, itemId, fix) {
+    const out = await tx(async (c) => {
+        const o = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
+        if (!o || ['delivered', 'refunded'].includes(o.status)) return { why: 'status' };
+        const items = (await c.query('SELECT id, product_id, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const it = items.find((i) => i.id === itemId), p = it && autoProduct(it.product_id);
+        if (!p) return { why: 'nothing' };
+        const rows = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const mine = (i) => rows.filter((r) => r.item_id === i.id);
+        // Con el pedido pagado, lo que ya se pidió se corrige desde esa recarga, que sabe con qué ID salió.
+        const taken = (i) => (o.status === 'processing' ? mine(i).length > 0 : !wouldBuy(mine(i), i.quantity));
+        if (taken(it)) return { why: 'row' };
+        // Dos datos que no valen NO son la misma cuenta: se comparan tal como los escribió el cliente (igual que el panel).
+        const keyOf = (i) => { const t = targetOf(p.game, i.details, o.form_data); return JSON.stringify(t.uid ? t : { ...t, raw: rawId(p.game, i.details, o.form_data) }); };
+        const before = keyOf(it);
+        // Se decide antes de guardar: corregir el primero cambia también los datos generales del pedido.
+        const same = items.filter((i) => autoProduct(i.product_id)?.game === p.game && !taken(i) && keyOf(i) === before);
+        let target;
+        for (const i of same) {
+            const saved = await saveTarget(c, o, i.id, p.game, fix);
+            if (saved.reason) return { why: 'fix', reason: saved.reason };
+            target = saved.target;
+        }
+        return { items: same.map((i) => i.id), uid: target.uid, server: target.server || null,
+            oldId: same.flatMap(mine).filter((r) => [...SENT, 'completed'].includes(r.status)).length };
+    });
+    if (out.items) notifyOrder(orderId);
     return out;
 }
 
@@ -496,19 +562,31 @@ async function alertRow(row, kind, reason = row.reason) {
     if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason }));
 }
 
-/** ¿Otra unidad pedida a la vez, de la misma línea, ya terminó por lo mismo? Basta un aviso (el pedido las muestra todas). */
-const twinTold = async (id) => (await pool.query(
-    `SELECT 1 FROM supplier_orders a JOIN supplier_orders b ON b.id = $1
-      WHERE a.item_id = b.item_id AND a.created_at = b.created_at AND a.status = b.status AND a.reason = b.reason
+/** ¿Otra unidad pedida a la vez, de la misma línea, ya terminó por lo mismo? Basta un aviso (el pedido las muestra todas).
+ *  `closed`: solo cuenta si terminó DESPUÉS de marcar el pedido Entregado (el aviso de antes decía otra cosa). */
+const twinTold = async (id, closed = false) => (await pool.query(
+    `SELECT 1 FROM supplier_orders a JOIN supplier_orders b ON b.id = $1 JOIN orders o ON o.id = a.order_id
+      WHERE ${closed ? 'a.finished_at > o.delivered_at AND ' : ''}a.item_id = b.item_id AND a.created_at = b.created_at AND a.status = b.status AND a.reason = b.reason
         AND (a.finished_at, a.id) < (b.finished_at, b.id) LIMIT 1`, [id])).rowCount > 0;
+
+/** Lo marcaron Entregado con la compra ya enviada, y al final no llegó: el cliente podría no tenerla. */
+async function warnNeverCame(row) {
+    if (!row.sent_at || await orderState(row.order_id) !== 'delivered' || await twinTold(row.id, true)) return;
+    await alertRow(row, 'failed', 'Ya lo marcaste Entregado, pero esta recarga no llegó y no se cobró: si no la hiciste a mano, el cliente no la tiene.');
+}
+/** El pedido cambió antes de comprar: se anula. */
+async function cancelRow(row) {
+    if (await update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW })) await warnNeverCame(row);
+}
 
 /** Termina sin comprar ('held') o porque el proveedor no pudo entregar y devolvió el dinero ('failed'). */
 async function stop(row, status, reason) {
     const changed = await update(row, { status, reason: reason.slice(0, 300), finished_at: NOW, ...(status === 'failed' ? { charged_usd: 0 } : {}) });
     if (!changed) return; // mientras tanto se anuló
     notifyOrder(row.order_id);
-    // Si el pedido ya se canceló, se devolvió o se entregó a mano, el equipo no tiene nada que hacer.
-    if (await orderState(row.order_id) === 'processing' && !(await twinTold(row.id))) await alertRow(row, status, reason);
+    // Si el pedido ya se canceló o se devolvió, el equipo no tiene nada que hacer.
+    if (await orderState(row.order_id) === 'processing') { if (!(await twinTold(row.id))) await alertRow(row, status, reason); }
+    else await warnNeverCame(row);
     if (/saldo/i.test(reason)) { balanceCheckedAt = 0; await warnLowBalance(); }
 }
 
@@ -533,7 +611,7 @@ async function keepWaiting(row, fields = {}) {
 }
 
 async function stepQueued(row) {
-    if (!(await stillNeeded(row))) return update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW });
+    if (!(await stillNeeded(row))) return cancelRow(row);
     if (Date.now() - new Date(row.created_at).getTime() > STALE_MS) return stop(row, 'held', 'Pasó demasiado tiempo en espera sin poder comprarse.');
 
     // El proveedor no revisa el ID al comprar, y una recarga a un ID equivocado no se puede devolver.
@@ -570,6 +648,10 @@ async function stepQueued(row) {
         const cfg = await loadConfig(c);
         if (cfg.paused) return { hold: 'Las entregas automáticas están en pausa.' };
         if (!cfg.games[row.game].on) return { hold: `Las entregas automáticas de ${g.name} están apagadas.` };
+        // No cabe ni con el día en cero: esperar a mañana no serviría de nada.
+        if (pack.price_usd > cfg.dailyLimitUsd + 1e-6) {
+            return { hold: `Cuesta ${usd(pack.price_usd)} y tu gasto máximo por día es ${usd(cfg.dailyLimitUsd)}: súbelo en «Entregas automáticas» y pulsa Reintentar, o hazla a mano.` };
+        }
         const room = cfg.dailyLimitUsd - await spentToday(c);
         if (pack.price_usd > room + 1e-6) {
             // Las compras en curso apartan su precio máximo: si al terminar podría caber, se espera un momento.
@@ -588,7 +670,7 @@ async function stepQueued(row) {
         await update(row, { status: 'sending', request, player_name: v.name || null, reason: null, sent_at: new Date(), next_at: inSeconds(LEASE_S) }, c);
         return { request };
     });
-    if (sent.cancelled) return update(row, { status: 'cancelled', reason: 'El pedido cambió antes de comprar.', finished_at: NOW });
+    if (sent.cancelled) return cancelRow(row);
     if (sent.fixed) return;
     if (sent.hold) return stop(row, 'held', sent.hold);
     if (sent.wait) return later(row, sent.wait, 20);
@@ -640,7 +722,9 @@ async function stepSent(row) {
         if (await newTarget(row)) return keepWaiting(row, { reason: 'Se corrigió el ID: no se vuelve a enviar con el anterior.' });
         const needed = await stillNeeded(row), cfg = await loadConfig();
         if (needed && !cfg.paused && cfg.games[row.game].on) return send(row, false);
-        return keepWaiting(row, { reason: needed ? 'En pausa: se enviará cuando las reanudes.' : 'El pedido cambió: no se vuelve a enviar.' });
+        return keepWaiting(row, { reason: !needed ? 'El pedido cambió: no se vuelve a enviar.'
+            : cfg.paused ? 'En pausa: se enviará cuando las reanudes.'
+            : `EyadStore no la tiene registrada y ${AUTO_GAMES[row.game].name} está apagado: se enviará cuando lo enciendas.` });
     }
     return keepWaiting(row);
 }
