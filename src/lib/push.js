@@ -213,6 +213,22 @@ export const adminTexts = {
         url: '/admin?tab=auto',
         tag: 'auto-balance',
     }),
+    /** Libro de Reclamaciones: hay 15 días hábiles para responder por escrito. */
+    complaint: ({ id, code, kind, name, due }) => ({
+        title: `📕 ${kind === 'queja' ? 'Queja' : 'Reclamo'} N.º ${code} · Libro de Reclamaciones`,
+        body: `${clip(name || 'Un cliente', 40)} registró ${kind === 'queja' ? 'una queja' : 'un reclamo'}. Respóndele desde el panel a más tardar el ${due}.`,
+        url: '/admin?tab=reclamos',
+        tag: `complaint-${id}`,
+        urgent: true, // tiene plazo legal: siempre se muestra
+    }),
+    /** list: hojas sin responder que vencen pronto; left = días hábiles que quedan (negativo = ya venció). */
+    complaintsDue: ({ list, day }) => ({
+        title: list.some((c) => c.left < 0) ? '🚨 Reclamos fuera de plazo' : '⏰ Reclamos por vencer',
+        body: clip(list.map((c) => `N.º ${c.code}: ${c.left < 0 ? 'plazo vencido' : c.left === 0 ? 'vence hoy' : c.left === 1 ? 'queda 1 día hábil' : `quedan ${c.left} días hábiles`}`).join(' · '), 200),
+        url: '/admin?tab=reclamos',
+        tag: `complaints-due-${day}`,
+        urgent: true,
+    }),
     /** status: 'pending' (retenida) | 'private' (no quiso publicarla) | 'approved' (publicada). */
     review: ({ dbId, orderId, rating, comment, status }) => {
         const held = status === 'pending';

@@ -8,6 +8,7 @@
     "start": "node src/app.js",
     "test": "node --test \"tests/*.test.mjs\"",
     "test:auto": "node --test --test-timeout=120000 \"tests/auto.e2e.mjs\"",
+    "test:reclamos": "node --test --test-timeout=120000 \"tests/complaints.e2e.mjs\"",
     "db:local": "node scripts/db-local.mjs",
     "dev:local": "node --env-file=.env.local src/app.js",
     "dev:eyad": "node scripts/dev-eyad.mjs"

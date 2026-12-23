@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { supplierCall, supplierMode } from './eyad.js';
-import { AUTO_GAMES, autoProduct, badId, cleanId, idField, serverId, samePackage, maxCostUsd } from './autoProducts.js';
+import { AUTO_GAMES, autoProduct, badId, cleanId, idField, serverField, serverId, samePackage, maxCostUsd } from './autoProducts.js';
 import { GAMEPASS_API, checkGamepass, gamepassPackages, gamepassStatus, orderGamepass } from './eyadGamepass.js';
 import { robloxProfile } from './robloxUser.js';
 import { applyOrderStatus } from './orderStatus.js';
@@ -128,6 +128,7 @@ function supplierError(http, data = {}) {
     if (/max_charge/i.test(text) || data.code === 'PRICE_CAP_EXCEEDED') return 'El precio subió por encima de lo permitido.';
     if (/gamepass_paused/i.test(JSON.stringify(data))) return 'EyadStore tiene en pausa los Robux por Gamepass.';
     if (/unavailable|cannot be filled/i.test(text) || data.code === 'SOURCE_UNAVAILABLE') return 'El paquete no está disponible ahora mismo.';
+    if (/zone_id/i.test(text)) return 'El proveedor no aceptó el Zone ID del jugador.';
     if (/invalid (player|account)|user_id|server/i.test(text)) return 'El proveedor no aceptó el ID o el servidor del jugador.';
     return text ? `EyadStore respondió: ${text.slice(0, 160)}` : `EyadStore respondió con un error (${http}).`;
 }
@@ -157,10 +158,11 @@ const CHECKS_PER_MIN = 20; // el proveedor limita las llamadas por minuto: se re
 
 /**
  * @returns {Promise<{ enabled: false } | { enabled: true, status: 'valid'|'invalid'|'format'|'unavailable', name?: string,
- *   display?: string, avatar?: string|null, why?: 'missing'|'sale'|'price', now?: number, need?: number }>}
+ *   display?: string, avatar?: string|null, why?: 'missing'|'sale'|'price'|'region', now?: number, need?: number }>}
  *   enabled: false = ese producto no se entrega solo: la tienda funciona como siempre.
  *   Roblox: display y avatar = cómo se ve esa cuenta.
  *   Gamepass: why = por qué no se puede comprar (cuesta `now` Robux y debe costar `need`).
+ *   why 'region' = esa cuenta es de otra región: la recarga no le sirve.
  */
 export async function checkPlayer({ product, uid, server }) {
     const p = autoProduct(product);
@@ -169,6 +171,7 @@ export async function checkPlayer({ product, uid, server }) {
     if (cfg.paused || !cfg.games[p.game].on || !cfg.games[p.game].packs[p.slug]) return { enabled: false };
     const id = cleanId(p.game, uid), srv = serverId(p.game, server);
     if (!id || srv === null) return { enabled: true, status: 'format' };
+    if (AUTO_GAMES[p.game].noCheck) return { enabled: false }; // el proveedor no puede comprobar ese ID
     const pass = isGamepass(p.game);
     const key = `${pass ? p.slug : p.game}|${id}|${srv || ''}`;
     const hit = checks.get(key);
@@ -186,7 +189,7 @@ export async function checkPlayer({ product, uid, server }) {
         : profile ? { enabled: true, status: 'valid', ...profile }
         : { enabled: true, status: 'unavailable' };
     // Un Gamepass se corrige en un momento (el precio, ponerlo a la venta): siempre se mira de nuevo.
-    if (result.status !== 'unavailable' && !why) checks.set(key, { at: Date.now(), result });
+    if (result.status !== 'unavailable' && (!why || why === 'region')) checks.set(key, { at: Date.now(), result });
     if (checks.size > 2000) for (const k of [...checks.keys()].slice(0, 1000)) checks.delete(k);
     return result;
 }
@@ -203,9 +206,13 @@ async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
             : c.why === 'price' ? `El Gamepass cuesta ${c.now} Robux y debe costar ${c.need}: pídele que lo cambie y pulsa Reintentar.`
             : 'No se encontró el Gamepass: su juego debe ser público, o que envíe el enlace del pase en el Creator Dashboard.' };
     }
-    const { http, data } = await supplierCall('/store/api/validate', { game: g.api, user_id: userId, ...(server ? { server } : {}) }, { timeoutMs });
+    if (g.noCheck) return { valid: true, name: '' };
+    const { http, data } = await supplierCall('/store/api/validate', { game: g.api, user_id: userId, ...serverField(game, server) }, { timeoutMs });
     // Roblox: con `valid: true` añade «has reached its receive limit», pero en TODAS las cuentas (7 de 7, dic 2026): no dice nada.
     if (http === 200 && data.valid === true) return { valid: true, name: String(data.name || '').trim().slice(0, 80) };
+    // Existe, pero este paquete no es para su región (Mobile Legends «Global», dic 2026). Con un ID inventado también sale.
+    if (http === 200 && data.valid === false && data.status === 'wrong_region') return { valid: false, why: 'region',
+        reason: `El proveedor dice que la cuenta ${userId}${server ? ` (${server})` : ''} es de otra región${data.region ? ` (${String(data.region).slice(0, 20)})` : ''} y esta recarga no le sirve. Confirma el ID con el cliente; si está bien, devuélvele su dinero.` };
     if (http === 200 && data.valid === false) return { valid: false };
     if (http === 400) return { valid: false, reason: supplierError(http, data) };
     return unknown({ http, data });
@@ -213,7 +220,8 @@ async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
 
 /** ¿Qué productos de un pedido se comprarían solos al confirmar el pago, y a qué ID irían? Devuelve una función para usar
  *  en la lista del panel: (productos, recargas ya pedidas, form_data) → [{ item, game, uid, server, raw }].
- *  uid null = lo que escribió el cliente (`raw`) no es válido: no se compraría · many = demasiadas unidades: va a mano. */
+ *  uid null = lo que escribió el cliente (`raw`) no es válido: no se compraría · noServer = falta su servidor o Zone ID (o
+ *  no vale): tampoco · many = demasiadas unidades: va a mano. */
 export async function autoTargetsFor() {
     const cfg = supplierMode() === 'off' ? null : await loadConfig();
     if (!cfg || cfg.paused) return () => [];
@@ -223,7 +231,8 @@ export async function autoTargetsFor() {
         if (!wouldBuy(rows.filter((r) => r.item === it.itemId), it.quantity)) return [];
         const { uid, server } = targetOf(p.game, it.details, form);
         const many = items.reduce((a, x) => a + (x.id === it.id ? x.quantity : 0), 0) > MAX_UNITS;
-        return [{ item: it.itemId, game: p.game, uid, server: server || null, raw: rawId(p.game, it.details, form).slice(0, 300), ...(many ? { many } : {}) }];
+        return [{ item: it.itemId, game: p.game, uid, server: server || null, raw: rawId(p.game, it.details, form).slice(0, 300),
+            ...(server === null ? { noServer: true } : {}), ...(many ? { many } : {}) }];
     });
 }
 
@@ -299,9 +308,9 @@ async function newTarget(row, db = pool) {
 async function saveTarget(c, o, itemId, game, fix) {
     const uid = cleanId(game, fix.uid), f = idField(game);
     if (!uid) return { reason: `Ese ${badId(game)}` };
-    if (fix.server && !serverId(game, fix.server)) return { reason: 'Ese servidor no existe: elígelo de la lista.' };
+    if (fix.server && !serverId(game, fix.server)) return { reason: AUTO_GAMES[game].zone ? 'Ese Zone ID no es válido: es el número entre paréntesis junto al ID.' : 'Ese servidor no existe: elígelo de la lista.' };
     // Un enlace se guarda como lo pegaron (así se puede abrir); lo demás, ya limpio.
-    const next = { [f]: f === 'link' ? String(fix.uid).trim() : uid, ...(fix.server ? { server: fix.server } : {}) };
+    const next = { [f]: f === 'link' ? String(fix.uid).trim() : uid, ...(fix.server ? { server: AUTO_GAMES[game].zone ? serverId(game, fix.server) : fix.server } : {}) };
     const old = (await c.query('SELECT details FROM order_items WHERE id = $1', [itemId])).rows[0]?.details || {};
     await c.query("UPDATE order_items SET details = COALESCE(details, '{}'::jsonb) || $2::jsonb WHERE id = $1", [itemId, JSON.stringify(next)]);
     // Los datos generales del pedido repiten el ID del primer producto: si era el mismo, también se corrige.
@@ -398,7 +407,8 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
             const count = units.get(it.product_id);
             const problem = count > MAX_UNITS ? `Son ${count} unidades: por seguridad, más de ${MAX_UNITS} se entregan a mano.`
                 : !uid ? `El ${badId(p.game)} Pídeselo al cliente por el chat.`
-                : server === null ? 'Falta el servidor del cliente (o no lo tiene el proveedor): pregúntaselo por el chat.'
+                : server === null ? (AUTO_GAMES[p.game].zone ? 'Falta el Zone ID del cliente (el número entre paréntesis junto a su ID): pregúntaselo por el chat.'
+                    : 'Falta el servidor del cliente (o no lo tiene el proveedor): pregúntaselo por el chat.')
                 : null;
             for (let unit = 1; unit <= (problem ? 1 : it.quantity); unit++) {
                 const before = last.get(`${it.id}:${unit}`);
@@ -633,7 +643,7 @@ async function stepQueued(row) {
     // El proveedor no revisa el ID al comprar, y una recarga a un ID equivocado no se puede devolver.
     const g = AUTO_GAMES[row.game], product = autoProduct(row.product_id);
     const v = await validatePlayer(product, row.user_id, row.server);
-    if (v.valid === false) return stop(row, 'held', v.reason || `${g.missing || 'No existe un jugador con el ID'} ${row.user_id}${row.server ? ' en ese servidor' : ''}: confírmalo con el cliente.`);
+    if (v.valid === false) return stop(row, 'held', v.reason || `${g.missing || 'No existe un jugador con el ID'} ${row.user_id}${!row.server ? '' : g.zone ? ` y Zone ID ${row.server}` : ' en ese servidor'}: confírmalo con el cliente.`);
     if (v.fatal) return stop(row, 'held', v.reason);
     if (v.valid !== true) return later(row, `No se pudo comprobar el ${g.idLabel}.`);
 
@@ -680,7 +690,7 @@ async function stepQueued(row) {
         const request = v.tokens ? {
             payment_reference: row.reference, mode: 'receives', amount: product.total, gamepass_link: row.user_id, ...v.tokens, // cobra justo lo cotizado
         } : {
-            game: g.api, package_id: row.package_id, user_id: row.user_id, ...(row.server ? { server: row.server } : {}),
+            game: g.api, package_id: row.package_id, user_id: row.user_id, ...serverField(row.game, row.server),
             payment_reference: row.reference, max_charge_usd: cap, allow_fallback: false, fallback_max_pct: 30,
         };
         await update(row, { status: 'sending', request, player_name: v.name || null, reason: null, sent_at: new Date(), next_at: inSeconds(LEASE_S) }, c);

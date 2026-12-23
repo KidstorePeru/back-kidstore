@@ -43,8 +43,8 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     const off = { when: 'mañana a las 9:00 a. m.', joke: 'El admin está AFK… 👀', hours: 'Lun–Vie …' };
     const r = autoText('received', { name: 'Ana María López', orderId: 123, off });
     assert.ok(r.startsWith('¡Hola, Ana!'));
-    assert.ok(r.includes('#123') && r.includes('fuera de horario') && r.includes('mañana a las 9:00 a. m.') && r.includes('AFK'));
-    assert.ok(!autoText('received', { off: null }).includes('fuera de horario'));
+    assert.ok(r.includes('#123') && r.includes('Ahora estamos cerrados: lo revisamos mañana a las 9:00 a. m.') && r.includes('AFK') && !r.includes('Lun–Vie'));
+    assert.ok(!autoText('received', { off: null }).includes('cerrados'));
     assert.ok(autoText('confirmed', {}).includes('tus V-Bucks') && autoText('confirmed', {}).includes('Epic Games'));
     assert.ok(autoText('confirmed', { group: 'paquetes' }).includes('tu paquete'));
     assert.ok(autoText('confirmed', { kind: 'xbox', group: 'club' }).includes('cuenta de Xbox'));
@@ -52,7 +52,7 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     const gift = autoText('confirmed', { kind: 'gift', group: 'pases', epicId: 'Jugador123' });
     assert.ok(gift.includes('«Jugador123»') && gift.includes('48 h') && gift.includes('KIDSTORE0001') && !gift.includes('Enviar acceso'));
     assert.ok(!gift.includes('solicitud de amistad'));
-    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('como regalo'));
+    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('Ya te enviamos tu pase. Acepta el regalo en Fortnite.'));
     assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
     assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
     // Wild Rift: su cuenta (no la de Epic), LAN/LAS y no entrar a Wild Rift mientras tanto
@@ -181,6 +181,13 @@ test('textos automáticos del resto de juegos', async () => {
     assert.ok(autoText('access', { kind: 'roblox' }).includes('Si Roblox te envía un código'));
     assert.ok(autoText('confirmed', { kind: 'rocketleague', group: 'rlcreditos' }).includes('cuenta de Epic Games (la que usas en Rocket League)'));
     assert.ok(autoText('confirmed', { kind: 'uid', group: 'hoktokens', uid: '777' }).includes('ID de jugador «777»'));
+    for (const [group, es, en, id] of [['ffdiamantes', 'tus Diamantes de Free Fire', 'your Free Fire Diamonds', 'ID de jugador'], ['bsoro', 'tu Oro de Blood Strike', 'your Blood Strike Gold', 'ID de jugador'],
+        ['mldiamantes', 'tus Diamantes de Mobile Legends', 'your Mobile Legends Diamonds', 'ID de usuario'], ['mlsemanal', 'tu Pase Semanal de Diamantes', 'your Weekly Diamond Pass', 'ID de usuario'],
+        ['sggemas', 'tus Gemas de Stumble Guys', 'your Stumble Guys Gems', 'ID de usuario']]) {
+        assert.ok(autoText('confirmed', { kind: 'uid', group, uid: '777' }).includes(`${es} a tu ${id} «777»`), group);
+        assert.ok(autoText('confirmed', { kind: 'uid', group, uid: '777', lang: 'EN' }).includes(en), group);
+        assert.ok(!/undefined/.test(autoText('delivered', { kind: 'uid', mode: 'uid', group })), group);
+    }
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'group', group: 'rbxgrupo', epicId: 'Pepe' }).includes('14 días'));
     // Prueba de Discord Nitro: link de activación + requisitos (cuenta de 1 mes, sin Nitro antes, cobro temporal de 1 US$)
     const key = autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba' });
@@ -219,4 +226,14 @@ test('correo al admin: datos de cada producto cuando van a cuentas distintas', a
     assert.ok(two.includes('Inicia sesión con: Xbox') && two.includes('Usuario: OtroJugador'));
     const one = orderAdminEmail({ ...base, items: [a] }).html;
     assert.ok(!one.includes('Inicia sesión con: Xbox')); // un solo producto: ya sale en "Datos del pedido"
+    // Mobile Legends: su Zone ID va en `server`, pero no se llama «Servidor»; en los demás juegos, sí
+    const ml = { id: 'ml-257-diamantes', name: '257 Diamantes', price: 14.5, quantity: 1, details: { uid: '123456789', server: '2345' } };
+    const ww = { id: 'lunita-60-uid', name: '60 Lunita', price: 5, quantity: 1, details: { uid: '900000001', server: 'América' } };
+    assert.equal(itemDetailsLine(ml.details, ml.id), 'UID / ID: 123456789 · Zone ID: 2345');
+    const { orderClientEmail } = await import('../src/emails/templates.js');
+    for (const mail of [orderAdminEmail, orderClientEmail]) {
+        const zone = mail({ ...base, items: [ml], formData: ml.details }).html;
+        assert.ok(zone.includes('Zone ID') && zone.includes('2345') && !zone.includes('Servidor'));
+        assert.ok(mail({ ...base, items: [ww], formData: ww.details }).html.includes('Servidor'));
+    }
 });

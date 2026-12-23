@@ -64,6 +64,10 @@ export const GAMES = {
     zzz: 'Zenless Zone Zero',
     wuwa: 'Wuthering Waves',
     hok: 'Honor of Kings',
+    freefire: 'Free Fire',
+    bloodstrike: 'Blood Strike',
+    mlbb: 'Mobile Legends',
+    stumbleguys: 'Stumble Guys',
     tft: 'Teamfight Tactics',
     rocketleague: 'Rocket League',
     roblox: 'Roblox',
@@ -106,6 +110,11 @@ const GROUPS = [
     { id: 'wwlunitauid', game: 'wuwa', test: /^lunita-\d+-uid$/, mode: 'uid' },
     { id: 'wwpaseuid', game: 'wuwa', list: ['pase-mensual-uid'], mode: 'uid' },
     { id: 'hoktokens', game: 'hok', test: /^tokens-\d+$/, mode: 'uid' },
+    { id: 'ffdiamantes', game: 'freefire', test: /^ff-\d+-diamantes$/, mode: 'uid' },
+    { id: 'bsoro', game: 'bloodstrike', test: /^bs-\d+-oro$/, mode: 'uid' },
+    { id: 'mldiamantes', game: 'mlbb', test: /^ml-\d+-diamantes$/, mode: 'uid' },
+    { id: 'mlsemanal', game: 'mlbb', list: ['ml-pase-semanal'], mode: 'uid' },
+    { id: 'sggemas', game: 'stumbleguys', test: /^sg-\d+-gemas$/, mode: 'uid' },
     { id: 'tftcoins', game: 'tft', test: /^tft-coins-\d+$/ },
     { id: 'rlcreditos', game: 'rocketleague', test: /^creditos-\d+$/ },
     { id: 'rbxusuario', game: 'roblox', test: /^usuario-\d+-robux$/, mode: 'user' },
@@ -160,6 +169,8 @@ export const mixedRegions = (items) => new Set(items.map((i) => fnRegion(i.id)).
 const groupOf = (id) => BY_ID[productGroup(id)];
 /** Juego del producto fuera de Fortnite (clave de GAMES) o undefined. */
 export const gameOf = (id) => groupOf(id)?.game;
+/** Mobile Legends pide además su Zone ID, que se guarda en el dato `server`: en los avisos no se llama «Servidor». Igual en el front. */
+export const usesZone = (id) => gameOf(id) === 'mlbb';
 /** Cómo se entrega sin acceso ('uid' | 'user' | 'pass' | 'group' | 'key' | 'server') o undefined si entramos a su cuenta. */
 const modeOf = (id) => groupOf(id)?.mode;
 

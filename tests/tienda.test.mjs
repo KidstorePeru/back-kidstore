@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { productGroup, proofFlowKeyFor, deliveryKind, netInviteKind, orderGroup, needsAccess } from '../src/lib/paymentProof.js';
-import { autoText } from '../src/lib/chatAuto.js';
+import { addAutoMessage, autoText } from '../src/lib/chatAuto.js';
 import { itemGame } from '../src/lib/reviewGames.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 import { deliveredExtras } from '../src/lib/netInvite.js';
@@ -26,13 +26,83 @@ test('se entrega como regalo (sin contraseña), igual que los pases', () => {
 
 test('los mensajes del chat no le llaman "pase" a un regalo de la tienda', () => {
     const shop = autoText('confirmed', { kind: 'gift', group: 'fntienda', epicId: 'JugadorX' });
-    assert.match(shop, /Lo que elegiste de la tienda se entrega como regalo/);
-    assert.match(shop, /«JugadorX»/);
-    assert.doesNotMatch(shop, /Tu pase/);
-    assert.match(autoText('confirmed', { kind: 'gift', group: 'pases' }), /Tu pase se entrega como regalo/);
-    assert.match(autoText('confirmed', { kind: 'gift', group: 'mixed' }), /Tu pedido se entrega como regalo/);
-    assert.match(autoText('confirmed', { kind: 'gift', group: 'fntienda', lang: 'EN' }), /What you picked from the shop is delivered/);
-    assert.match(autoText('delivered', { kind: 'gift', group: 'fntienda' }), /tu regalo de la tienda como regalo|Te enviamos tu regalo de la tienda/);
+    assert.match(shop, /Te enviaremos lo que elegiste de la tienda como regalo a tu Epic ID «JugadorX»/);
+    assert.doesNotMatch(shop, /pase\b/);
+    assert.match(autoText('confirmed', { kind: 'gift', group: 'pases' }), /Te enviaremos tu pase como regalo dentro de Fortnite/);
+    assert.match(autoText('confirmed', { kind: 'gift', group: 'mixed' }), /Te enviaremos tu pedido como regalo/);
+    assert.match(autoText('confirmed', { kind: 'gift', group: 'fntienda', lang: 'EN' }), /We'll send what you picked from the shop as a gift/);
+    assert.match(autoText('delivered', { kind: 'gift', group: 'fntienda' }), /Ya te enviamos tu regalo\. Acepta el regalo en Fortnite\./);
+});
+
+test('regalos: el chat nombra lo que compró; con 3 o más, repetidos o nombres larguísimos, dice cuántos', () => {
+    const say = (key, items, lang) => autoText(key, { kind: 'gift', group: 'fntienda', epicId: 'JugadorX', items, lang });
+    assert.match(say('confirmed', ['Kim K  festiva']), /Te enviaremos Kim K festiva como regalo a tu Epic ID «JugadorX»/);
+    assert.match(say('confirmed', ['Kim K festiva', 'Santabrina']), /Te enviaremos Kim K festiva y Santabrina como regalo/);
+    assert.match(say('confirmed', ['A', 'B', 'C']), /lo que elegiste \(3 productos\)/);
+    assert.match(say('confirmed', ['A', 'A']), /lo que elegiste \(2 productos\)/);
+    assert.match(say('confirmed', ['x'.repeat(61)]), /lo que elegiste de la tienda/);
+    assert.match(say('confirmed', ['A', 'B'], 'EN'), /We'll send A and B as a gift to your Epic ID "JugadorX"/);
+    assert.match(say('delivered', ['Kim K festiva']), /Ya te enviamos Kim K festiva\. Acepta el regalo en Fortnite\./);
+    assert.match(say('delivered', ['A', 'B', 'C']), /Ya te enviamos tus 3 regalos\. Acepta los regalos en Fortnite\./);
+    assert.match(say('delivered', ['A', 'B', 'C'], 'EN'), /We sent you your 3 gifts\. Accept the gifts/);
+});
+
+// Pedido completo con una base simulada: devuelve el texto que se guarda en el chat.
+async function chatText(key, ids, { codeSent = false, lang = 'ES' } = {}) {
+    let body = null;
+    await addAutoMessage(1, key, { query: async (sql, params) => {
+        if (/FROM orders o/.test(sql)) return { rows: [{ order_id: 9, lang, name: 'Ana', epic_id: 'JugadorX', uid: '', link: '', products: ids, details: [], names: ids.map((id) => ({ id, name: `«${id === OFFER ? 'Kim K festiva' : id}»`, qty: 1 })) }] };
+        if (/code_sent/.test(sql)) return { rows: [{ choice: codeSent ? 'club_code' : null, code_sent: codeSent, code_last: true }] };
+        if (/AS trouble/.test(sql)) return { rows: [{ trouble: false }] };
+        if (/INSERT INTO order_messages/.test(sql)) body = params.find((x) => typeof x === 'string' && x.length > 60);
+        return { rows: [{ id: 1, created_at: new Date() }] };
+    } }, { shot: 1 });
+    return body;
+}
+
+test('regalo junto a productos de otros juegos: solo se llama regalo a lo que va como regalo', async () => {
+    const mix = [OFFER, 'usuario-400-robux'];
+    const paid = await chatText('confirmed', mix), done = await chatText('delivered', mix), en = await chatText('delivered', mix, { lang: 'EN' });
+    assert.match(paid, /Te enviaremos «Kim K festiva» como regalo/);
+    assert.match(paid, /Lo demás de tu pedido va aparte: te avisamos aquí\./);
+    assert.match(done, /Ya te enviamos «Kim K festiva»\. Acepta el regalo en Fortnite; arriba/);
+    assert.match(done, /Lo demás de tu pedido también está entregado\./);
+    assert.match(en, /The rest of your order was delivered too\./);
+    for (const t of [paid, done, en]) assert.doesNotMatch(t, /robux/i);
+    assert.doesNotMatch(await chatText('delivered', [OFFER]), /Lo demás/);
+});
+
+test('Club entregado con código junto a otros productos: dice que todo llegó y recuerda el código', async () => {
+    const both = await chatText('delivered', ['pavos-800', 'club-turquia'], { codeSent: true });
+    assert.match(both, /Tu pedido ya fue entregado/);
+    assert.match(both, /Ya borramos el acceso/);
+    assert.match(both, /Tu código del Club está arriba en este chat: canjéalo en kidstoreperu\.net\/club/);
+    assert.doesNotMatch(both, /⚡/); // con el código por canjear no se le invita a comprar otro
+    const alone = await chatText('delivered', ['club-turquia', 'lattices-100'], { codeSent: true });
+    assert.match(alone, /Tu código del Club de Fortnite está arriba/);
+    assert.doesNotMatch(alone, /borramos el acceso/); // nunca nos dio su cuenta
+});
+
+test('mensaje de entrega: invita a la web automática con lo que toca, sin prometer precios, y los mensajes son cortos', () => {
+    const PAGE = { gift: 'store', pavos: 'pavos', packs: 'packs', club: 'club' };
+    const KIND = { gift: ['gift', 'fntienda'], pavos: ['access', 'pavos'], packs: ['access', 'paquetes'], club: ['access', 'club'] };
+    for (const [invite, page] of Object.entries(PAGE)) for (const lang of ['ES', 'EN']) {
+        const [kind, group] = KIND[invite];
+        const o = { kind, group, name: 'Ana', items: ['Kim K festiva'], shot: 1, lang };
+        const t = autoText('delivered', { ...o, invite });
+        assert.ok(t.includes(`kidstoreperu.net/${page}`), `${invite} ${lang}`);
+        assert.match(t, lang === 'EN' ? /Thanks for shopping at KidStore! 💜$/ : /¡Gracias por comprar en KidStore! 💜$/); // las gracias, al final
+        assert.doesNotMatch(t, /al instante|más barato|lo mismo que|instantly|cheaper|same price|undefined|null/);
+        assert.ok(t.split(/\s+/).length <= 65, `${invite} ${lang}: ${t.split(/\s+/).length} palabras`);
+        assert.doesNotMatch(autoText('delivered', o), /kidstoreperu\.net/); // sin invitación no se le manda a ningún lado
+        assert.doesNotMatch(autoText('confirmed', { ...o, invite }), /kidstoreperu\.net/);
+    }
+    assert.match(autoText('delivered', { kind: 'access', group: 'club', invite: 'club' }), /No compres otro antes: perderías el nuevo/);
+    const code = autoText('delivered', { kind: 'access', group: 'club', clubCode: true, invite: 'club' });
+    assert.doesNotMatch(code, /renuévalo/); // con código pendiente nunca se le invita a comprar otro
+    const gift = autoText('confirmed', { kind: 'gift', group: 'fntienda', epicId: 'JugadorX', items: ['Kim K festiva'] });
+    for (const x of ['KIDSTORE0001 al KIDSTORE0020', '48 h', '«Recibir regalos»']) assert.ok(gift.includes(x), x);
+    assert.ok(gift.split(/\s+/).length <= 52, `${gift.split(/\s+/).length} palabras`);
 });
 
 test('la reseña de un regalo de la tienda cuenta para Fortnite', () => {

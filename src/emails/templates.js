@@ -2,7 +2,7 @@
 // Cada función devuelve { subject, html }.
 
 import { renderEmail, esc, currencySymbol, BRAND } from './shell.js';
-import { nameWithRegion } from '../lib/paymentProof.js';
+import { nameWithRegion, usesZone } from '../lib/paymentProof.js';
 
 /* ─────────────────────────────────────────────────────────────
    Bloques reutilizables
@@ -144,7 +144,9 @@ const FORM_LABELS = {
     },
 };
 
-const formLabel = (lang, k) =>
+/** `items`: con ellos se sabe si ese «servidor» es en realidad el Zone ID de Mobile Legends. */
+const formLabel = (lang, k, v, items = []) =>
+    (k === 'server' && items.some((i) => usesZone(i.id) && i.details?.server === v) ? 'Zone ID' : null) ||
     (FORM_LABELS[lang] || FORM_LABELS.ES)[k] ||
     k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
 
@@ -168,9 +170,9 @@ const thumbUrl = (u) => {
 const DETAIL_LABELS = {
     uid: 'UID / ID', gameName: 'Usuario', server: 'Servidor', link: 'Enlace', platform: 'Inicia sesión con', user: 'Cuenta / enlace',
 };
-export const itemDetailsLine = (details) => Object.entries(details || {})
+export const itemDetailsLine = (details, id) => Object.entries(details || {})
     .filter(([, v]) => typeof v === 'string' && v.trim())
-    .map(([k, v]) => `${DETAIL_LABELS[k] || k}: ${v}`)
+    .map(([k, v]) => `${k === 'server' && usesZone(id) ? 'Zone ID' : DETAIL_LABELS[k] || k}: ${v}`)
     .join(' · ');
 export const differentAccounts = (items = []) =>
     new Set(items.map((i) => JSON.stringify(i.details ?? {}))).size > 1
@@ -187,17 +189,17 @@ const itemRows = (items, sym, withDetails = false) => items.map((it, i) => {
     return `
     <tr>
       <td width="64" valign="middle" style="padding:12px 0 12px 18px; ${border}">${thumb}</td>
-      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${withDetails && itemDetailsLine(it.details) ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(itemDetailsLine(it.details))}</span>` : ''}</td>
+      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${withDetails && itemDetailsLine(it.details, it.id) ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(itemDetailsLine(it.details, it.id))}</span>` : ''}</td>
       <td valign="middle" align="right" style="padding:12px 18px 12px 0; font-size:14px; font-weight:700; color:#171b2a; white-space:nowrap; ${border}">${sym} ${(Number(it.price) * Number(it.quantity)).toFixed(2)}</td>
     </tr>`;
 }).join('');
 
-const formDataBlock = (formData, lang, title) => {
+const formDataBlock = (formData, lang, title, items) => {
     const rows = Object.entries(formData || {})
         .filter(([k, v]) => !['notes', 'name', 'phone', 'email'].includes(k) && v)
         .map(([k, v]) => `
           <tr>
-            <td style="padding:7px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${esc(formLabel(lang, k))}</td>
+            <td style="padding:7px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${esc(formLabel(lang, k, v, items))}</td>
             <td style="padding:7px 0 7px 18px; font-size:13px; font-weight:600; color:#171b2a;">${esc(v)}</td>
           </tr>`).join('');
     if (!rows) return '';
@@ -317,7 +319,7 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
         ${L.payLabel}: <strong style="color:#6846c5; text-transform:capitalize;">${esc(paymentMethod || '—')}</strong>
       </td></tr>
 
-      ${formDataBlock(formData, lang, L.deliveryTitle)}
+      ${formDataBlock(formData, lang, L.deliveryTitle, items)}
 
       ${notes ? `
       <tr><td style="padding:14px 36px 0;">
@@ -365,7 +367,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
 
     const formRows = Object.entries(formData || {})
         .filter(([k, v]) => !['notes', 'name', 'phone', 'email'].includes(k) && v)
-        .map(([k, v]) => infoRow(formLabel('ES', k), esc(v)))
+        .map(([k, v]) => infoRow(formLabel('ES', k, v, items), esc(v)))
         .join('');
 
     const content = `
@@ -948,3 +950,6 @@ export function adminAlertEmail({ title, body = '', url }) {
     </table>`;
     return { subject: `${title} — KidStore`, html: renderEmail({ preheader: body || title, content, lang: 'ES' }) };
 }
+
+// Piezas comunes para otras plantillas (emails/complaints.js).
+export { H1, EYEBROW, LEAD, MUTED, button };

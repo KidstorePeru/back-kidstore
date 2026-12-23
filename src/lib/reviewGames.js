@@ -13,6 +13,10 @@ export const REVIEW_GAMES = {
     'honkai-star-rail': 'Honkai: Star Rail',
     'wuthering-waves': 'Wuthering Waves',
     'honor-of-kings': 'Honor of Kings',
+    'free-fire': 'Free Fire',
+    'blood-strike': 'Blood Strike',
+    'mobile-legends': 'Mobile Legends',
+    'stumble-guys': 'Stumble Guys',
     'team-fight-tactics': 'Teamfight Tactics',
     discord: 'Discord',
     'rocket-league': 'Rocket League',
@@ -22,6 +26,7 @@ export const REVIEW_GAMES = {
 const KEY_TO_SLUG = {
     wildrift: 'wild-rift', marvelrivals: 'marvel-rivals', pokemongo: 'pokemon-go', genshin: 'genshin-impact',
     hsr: 'honkai-star-rail', zzz: 'zenless-zone-zero', wuwa: 'wuthering-waves', hok: 'honor-of-kings',
+    freefire: 'free-fire', bloodstrike: 'blood-strike', mlbb: 'mobile-legends', stumbleguys: 'stumble-guys',
     tft: 'team-fight-tactics', rocketleague: 'rocket-league', roblox: 'roblox', discord: 'discord',
 };
 // Carpeta de la imagen del producto (/wildrift/…) → slug, para productos fuera del flujo de comprobante.

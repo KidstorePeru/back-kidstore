@@ -19,7 +19,8 @@ test('entrega con varias capturas: singular o plural en el chat y en el correo',
     const { orderStatusEmail } = await import('../src/emails/templates.js');
     assert.ok(autoText('delivered', { shot: 1 }).includes('la captura de la entrega'));
     assert.ok(autoText('delivered', { shot: 3 }).includes('las capturas de la entrega'));
-    assert.ok(autoText('delivered', { shot: 3, kind: 'gift', what: 'el pase' }).includes('las capturas del envío'));
+    assert.ok(autoText('delivered', { shot: 3, kind: 'gift' }).includes('arriba tienes las capturas'));
+    assert.ok(autoText('delivered', { shot: 1, kind: 'gift' }).includes('arriba tienes la captura'));
     assert.ok(autoText('delivered', { lang: 'EN', shot: 2 }).includes('delivery screenshots'));
     assert.ok(!autoText('delivered', { shot: 0 }).includes('captura'));
     assert.ok(orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, shot: 2 }).html.includes('las capturas de la entrega'));

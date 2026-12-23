@@ -1194,6 +1194,60 @@ test('el cliente corrige su ID por el chat antes de que se confirme el pago: se 
     assert.equal((await A.correctTarget(id, t[0].item, { uid: '999888777' })).why, 'status');
 });
 
+const ML = { product_id: 'ml-257-diamantes', name: '257 Diamantes', price: 14.5, quantity: 1, details: { uid: '123456789', server: '2345' } };
+test('Mobile Legends: el Zone ID se manda como zone_id; sin él no se compra y se corrige en el pedido', async () => {
+    await turnOn();
+    const check = { product: 'ml-257-diamantes', uid: '123456789' };
+    assert.deepEqual(await A.checkPlayer({ ...check, server: '2345' }), { enabled: true, status: 'valid', name: 'Jugador6789' });
+    assert.equal((await A.checkPlayer(check)).status, 'format');
+    assert.equal((await A.checkPlayer({ ...check, server: 'América' })).status, 'format');
+    // Una cuenta de otra región existe, pero la recarga no le sirve: se dice claro y no se compra.
+    assert.deepEqual(await A.checkPlayer({ ...check, uid: '100004444', server: '2345' }), { enabled: true, status: 'invalid', why: 'region', now: undefined, need: undefined });
+    const far = await order([{ ...ML, details: { uid: '100004444', server: '2345' } }]);
+    await A.queueAutoDelivery(far); await run(1);
+    assert.equal((await rows(far))[0].status, 'held');
+    assert.match((await rows(far))[0].reason, /100004444 \(2345\) es de otra región \(NA\)/);
+    assert.equal(Sim.simOrders().length, 0);
+    let id = await order([ML, { ...ML, product_id: 'ml-pase-semanal', name: 'Pase Semanal', price: 6.2 }]);
+    await A.queueAutoDelivery(id); await run();
+    assert.equal(await status(id), 'delivered');
+    for (const { body } of Sim.simOrders()) assert.deepEqual([body.game, body.user_id, body.zone_id, 'server' in body], ['mlbb', '123456789', '2345', false]);
+    assert.equal(Sim.simOrders().length, 2);
+    // Sin Zone ID (pedido viejo o alterado): se ve antes de confirmar y queda para el equipo.
+    id = await order([{ ...ML, details: { uid: '123456789' } }], { status: 'payment_review' });
+    const [t] = await target(id);
+    assert.deepEqual([t.uid, t.server, t.noServer], ['123456789', null, true]);
+    assert.match((await A.correctTarget(id, t.item, { uid: '123456789', server: 'América' })).reason, /Zone ID no es válido/);
+    assert.equal((await A.correctTarget(id, t.item, { uid: '123456789', server: ' (6789) ' })).server, '6789');
+    assert.equal((await target(id))[0].noServer, undefined);
+    await S.applyOrderStatus({ id, from: 'payment_review', status: 'processing' });
+    await A.queueAutoDelivery(id); await run();
+    assert.equal(Sim.simOrders().at(-1).body.zone_id, '6789');
+    id = await order([{ ...ML, details: { uid: '123456789' } }]);
+    await A.queueAutoDelivery(id); await run(1);
+    const [r] = await rows(id);
+    assert.deepEqual([r.status, Sim.simOrders().length], ['held', 3]);
+    assert.match(r.reason, /Falta el Zone ID/);
+});
+
+test('Stumble Guys: su ID no se puede comprobar, así que se compra sin esperar esa comprobación; Free Fire, siempre LATAM', async () => {
+    await turnOn();
+    const asked = [];
+    Sim.simReset({ delivery: 0, onCall: async (path, body, go) => { if (path.endsWith('/validate')) asked.push(body.game); return go(); } });
+    assert.deepEqual(await A.checkPlayer({ product: 'sg-800-gemas', uid: 'A1b2C3d4' }), { enabled: false });
+    assert.equal((await A.checkPlayer({ product: 'sg-800-gemas', uid: 'mi nombre' })).status, 'format');
+    const id = await order([
+        { product_id: 'sg-1600-gemas', name: '1.600 Gemas + 75 Fichas', price: 12.9, quantity: 1, details: { uid: 'A1b2C3d4' } },
+        { product_id: 'ff-110-diamantes', name: '110 Diamantes', price: 3.3, quantity: 1, details: { uid: '987654321' } },
+        { product_id: 'bs-540-oro', name: '540 de Oro', price: 14.9, quantity: 1, details: { uid: '583000111222' } },
+    ]);
+    await A.queueAutoDelivery(id); await run();
+    assert.equal(await status(id), 'delivered');
+    const sent = Object.fromEntries(Sim.simOrders().map(({ body }) => [body.game, body.user_id]));
+    assert.deepEqual(sent, { stumble_guys: 'A1b2C3d4', freefire_latam: '987654321', bloodstrike: '583000111222' });
+    assert.ok(!asked.includes('stumble_guys') && asked.includes('freefire_latam'), String(asked));
+});
+
 test('un ID que no vale se ve antes de confirmar; dos cuentas distintas se corrigen por separado', async () => {
     await turnOn();
     const id = await order([{ ...HOK, details: { uid: 'mi nombre' } }, { ...HOK, details: { uid: '222333444' } }, { ...HOK, quantity: 1000 }], { status: 'pending' });

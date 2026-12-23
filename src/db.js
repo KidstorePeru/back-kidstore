@@ -298,6 +298,39 @@ export const initDB = async () => {
                 value      JSONB       NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+
+            -- Libro de Reclamaciones (dic 2026, ver lib/complaints.js). Las hojas no se borran ni se editan: la ley pide
+            -- conservarlas al menos 2 años. supplier = los datos del negocio tal como estaban ese día.
+            CREATE TABLE IF NOT EXISTS complaints (
+                id             BIGSERIAL    PRIMARY KEY,
+                number         INTEGER      NOT NULL UNIQUE,         -- correlativo, sin huecos
+                code           VARCHAR(20)  NOT NULL UNIQUE,         -- 000001-2026
+                request_id     VARCHAR(64)  NOT NULL UNIQUE,         -- un reintento del mismo envío no crea otra hoja
+                kind           VARCHAR(8)   NOT NULL,                -- reclamo | queja
+                lang           VARCHAR(2)   NOT NULL DEFAULT 'ES',
+                email          VARCHAR(120) NOT NULL,
+                sheet          JSONB        NOT NULL,
+                supplier       JSONB        NOT NULL DEFAULT '{}',
+                due_on         DATE         NOT NULL,                -- 15 días hábiles
+                copy_sent_at   TIMESTAMPTZ,                          -- copia enviada al cliente
+                reply          TEXT,
+                replied_at     TIMESTAMPTZ,
+                reply_sent_at  TIMESTAMPTZ,                          -- constancia: cuándo salió la respuesta por correo
+                reply_mail_id  VARCHAR(80),
+                letter_sent_at TIMESTAMPTZ,                          -- solo si pidió la respuesta por carta
+                reminded_on    DATE,
+                created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_complaints_email ON complaints(email, created_at);
+            ALTER TABLE complaints ADD COLUMN IF NOT EXISTS copy_missed  TEXT;        -- correos a los que no les salió la copia
+            ALTER TABLE complaints ADD COLUMN IF NOT EXISTS reply_missed TEXT;        -- ídem con la respuesta
+            ALTER TABLE complaints ADD COLUMN IF NOT EXISTS reply_via    VARCHAR(10); -- mail | whatsapp | letter | email (otro correo)
+            -- Datos del negocio que se editan en el panel (razón social, RUC y dirección de la hoja).
+            CREATE TABLE IF NOT EXISTS shop_settings (
+                key        VARCHAR(40) PRIMARY KEY,
+                value      JSONB       NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
         `);
         await backfillReviewGames(client);
         console.log('✅ Base de datos inicializada correctamente');

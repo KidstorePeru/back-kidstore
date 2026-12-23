@@ -1,13 +1,13 @@
 // Entregas automáticas: qué producto corresponde a qué paquete del proveedor y cuánto se puede pagar.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTO_GAMES, autoProduct, cleanGamepass, cleanRobloxUser, cleanUid, serverId, suggestPackage, samePackage, maxCostUsd } from '../src/lib/autoProducts.js';
+import { AUTO_GAMES, autoProduct, cleanGamepass, cleanLooseId, cleanRobloxUser, cleanUid, cleanZone, serverField, serverId, suggestPackage, samePackage, maxCostUsd } from '../src/lib/autoProducts.js';
 import { supplierMode } from '../src/lib/eyad.js';
 import { simCall, simReset } from '../src/lib/eyadSim.js';
 import { GAMEPASS_API, gamepassPackages } from '../src/lib/eyadGamepass.js';
 
 test('los juegos que el dueño no quiere tocar siguen a mano', () => {
-    assert.deepEqual(Object.keys(AUTO_GAMES), ['marvelrivals', 'hok', 'roblox', 'robloxpass']);
+    assert.deepEqual(Object.keys(AUTO_GAMES), ['marvelrivals', 'hok', 'freefire', 'bloodstrike', 'mlbb', 'stumbleguys', 'roblox', 'robloxpass']);
     for (const no of ['lunita-300-uid', 'pase-mensual-uid', 'cristales-300', 'esquirla-980', 'fotogramas-60', 'wild-cores-425', 'pokecoins-550', 'tft-coins-575',
         'pavos-1000', 'cuenta-1000-robux', 'grupo-1000-robux', 'roblox-plus', 'usuario-10000-robux']) assert.equal(autoProduct(no), null, no);
 });
@@ -39,7 +39,7 @@ test('el catálogo simulado cubre todos los productos y cada uno cae en su canti
             assert.ok(s, `${p.slug} sin paquete`);
             assert.ok(!seen.has(s.id), `${p.slug} repite paquete`);
             seen.add(s.id);
-            if (p.total) assert.equal(Number(s.name.replace(/\D/g, '')), p.total);
+            if (p.total && !p.named) assert.equal(Number(s.name.replace(/\D/g, '')), p.total);
         }
     }
 });
@@ -94,6 +94,37 @@ test('servidor: etiqueta de la tienda → proveedor', () => {
     assert.equal(serverId('wuwa', ''), null);
     assert.equal(serverId('wuwa', 'HMT'), null);
     assert.equal(serverId('hok', 'América'), undefined); // no lo pide
+});
+
+test('Free Fire, Blood Strike, Mobile Legends y Stumble Guys: cada producto encuentra su paquete, y solo el suyo', async () => {
+    for (const game of ['freefire', 'bloodstrike', 'mlbb', 'stumbleguys']) {
+        const { packages } = (await simCall('/store/api/packages', { game: AUTO_GAMES[game].api })).data;
+        const found = AUTO_GAMES[game].products.map((p) => suggestPackage({ game, ...p }, packages)?.name);
+        assert.ok(found.every(Boolean), `${game}: ${found}`);
+        assert.equal(new Set(found).size, found.length, `${game}: dos productos con el mismo paquete`);
+    }
+    const s = (slug, ...names) => suggestPackage(autoProduct(slug), names.map((n) => P(n)))?.name;
+    assert.equal(s('ff-110-diamantes', '100 Diamonds', '210 Diamonds'), '100 Diamonds'); // al cotizarlo dice «110 Diamonds»
+    assert.equal(s('ff-110-diamantes', '110 Diamonds'), '110 Diamonds');
+    assert.equal(s('ff-341-diamantes', '310 Diamonds'), undefined);
+    assert.equal(s('ml-86-diamantes', '86 Diamonds (First purchase only)', '85 Diamonds'), undefined);
+    assert.equal(s('ml-2195-diamantes', '2,195 Diamonds'), '2,195 Diamonds');
+    assert.equal(s('ml-pase-semanal', 'Weekly Diamond Pass x2', 'One Time Weekly Diamond', 'Weekly Diamonds'), undefined);
+    assert.equal(s('sg-1600-gemas', '1600 Gems', '1600 Gems + 75 Tokens'), '1600 Gems + 75 Tokens');
+    for (const no of ['ff-100-diamantes', 'ff-210-diamantes', 'bs-100-oro', 'ml-55-diamantes', 'sg-120-gemas']) assert.equal(autoProduct(no), null, no);
+});
+
+test('Zone ID de Mobile Legends y ID de Stumble Guys', () => {
+    assert.equal(cleanZone(' (2345) '), '2345');
+    for (const no of ['', '1', '1234567', '23a5', 'América', null]) assert.equal(cleanZone(no), null, String(no));
+    assert.equal(serverId('mlbb', '(2345)'), '2345');
+    assert.equal(serverId('mlbb', ''), null);
+    assert.deepEqual(serverField('mlbb', '2345'), { zone_id: '2345' });
+    assert.deepEqual(serverField('wuwa', 'america'), { server: 'america' });
+    assert.deepEqual(serverField('hok', null), {});
+    assert.equal(cleanLooseId(' 52618341 '), '52618341');
+    assert.equal(cleanLooseId('A1b2C3d4'), 'A1b2C3d4');
+    for (const no of ['Juan Pérez', 'abc', 'a-b-c-d', '', null]) assert.equal(cleanLooseId(no), null, String(no));
 });
 
 test('precio máximo: nunca por encima de lo que pagó el cliente menos la ganancia mínima', () => {

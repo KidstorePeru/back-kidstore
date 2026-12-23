@@ -15,6 +15,8 @@ test('cada producto va a su juego (una reseña de pavos no sale en Pokémon GO)'
     assert.deepEqual(orderGames([{ product_id: 'tokens-800' }, { product_id: 'pavos-1000' }, { product_id: 'tokens-1200' }]),
         ['honor-of-kings', 'fortnite']);
     assert.ok(isReviewGame('genshin-impact'));
+    assert.deepEqual(orderGames([{ product_id: 'ff-341-diamantes' }, { product_id: 'bs-540-oro' }, { product_id: 'ml-pase-semanal' }, { product_id: 'sg-800-gemas' }]),
+        ['free-fire', 'blood-strike', 'mobile-legends', 'stumble-guys']);
     assert.ok(!isReviewGame('__proto__'));
 });
 
@@ -29,4 +31,9 @@ test('pago confirmado: lista los datos de cada producto solo si son distintos', 
     assert.deepEqual(perItemLines([{ name: 'a', details: { uid: '1' } }]), []);
     assert.ok(perItemLines(two.map((_, i) => ({ name: `p${i}`, details: { uid: String(i) } })), 'EN')[0].includes('ID 0'));
     assert.ok(typeof autoText('confirmed', { kind: 'uid', group: 'hoktokens' }) === 'string');
+    // Mobile Legends guarda su Zone ID en `server`: no se llama «Servidor»
+    assert.deepEqual(perItemLines([
+        { id: 'ml-257-diamantes', name: '257 Diamantes', details: { uid: '123456789', server: '2345' } },
+        { id: 'ff-341-diamantes', name: '341 Diamantes', details: { uid: '555' } },
+    ], 'ES'), ['• 257 Diamantes → ID 123456789 · Zone ID 2345', '• 341 Diamantes → ID 555']);
 });
