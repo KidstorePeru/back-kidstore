@@ -3,6 +3,7 @@
 //  - Clientes: el dispositivo donde tocaron "Avísame" en la página de su pedido (audience 'customer').
 // Sin VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY no se envía nada y la web funciona igual (quedan los correos).
 // Claves nuevas: `npx web-push generate-vapid-keys` (si se cambian, cada dispositivo debe activar de nuevo).
+import crypto from 'node:crypto';
 import webpush from 'web-push';
 import pool from '../db.js';
 import { cleanLine } from './cleanText.js';
@@ -51,21 +52,21 @@ const MAX_ORDER_DEVICES = 5;
 /** Guarda (o renueva) un dispositivo; true = no estaba. `orderId` = id interno del pedido (solo clientes). */
 export async function saveSubscription(sub, { audience, orderId = null, lang = null, label = null }) {
     const saved = await pool.query(
-        `INSERT INTO push_subscriptions (audience, order_id, endpoint, p256dh, auth, lang, label)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO push_subscriptions (audience, order_id, endpoint, p256dh, auth, lang, label, seen_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
          ON CONFLICT (audience, endpoint, (COALESCE(order_id, 0)))
          DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, lang = EXCLUDED.lang,
-                       label = COALESCE(EXCLUDED.label, push_subscriptions.label), fails = 0, created_at = NOW()
+                       label = COALESCE(EXCLUDED.label, push_subscriptions.label), fails = 0, seen_at = NOW()
          RETURNING (xmax = 0) AS added`,
         [audience, orderId, sub.endpoint, sub.p256dh, sub.auth, lang, cleanLine(label, 60) || null],
     );
-    // Tope de dispositivos: se quitan los más antiguos.
+    // Tope de dispositivos: se quitan los que hace más tiempo que no se usan.
     const max = audience === 'admin' ? MAX_ADMIN_DEVICES : MAX_ORDER_DEVICES;
     await pool.query(
         `DELETE FROM push_subscriptions WHERE id IN (
             SELECT id FROM push_subscriptions
              WHERE audience = $1 AND COALESCE(order_id, 0) = COALESCE($2::int, 0)
-             ORDER BY created_at DESC OFFSET $3)`,
+             ORDER BY COALESCE(seen_at, created_at) DESC OFFSET $3)`,
         [audience, orderId, max],
     );
     return saved.rows[0]?.added === true;
@@ -144,12 +145,15 @@ export async function pushToOrder(orderDbId, payload, opts) {
     }
 }
 
-/** Equipos del equipo que reciben avisos. Nunca sale su dirección de avisos: con ella se le podría escribir. */
-export async function adminDevices() {
+/** Equipos del equipo que reciben avisos. Nunca sale su dirección de avisos: con ella se le podría escribir. `me`: huella
+ *  SHA-256 (hex) de la dirección del equipo que pregunta; el suyo sale con `current: true`. */
+export async function adminDevices(me = '') {
     const r = await pool.query(
-        `SELECT id, label, created_at AS "createdAt", last_ok_at AS "lastOkAt" FROM push_subscriptions
+        `SELECT id, label, endpoint, created_at AS "createdAt", COALESCE(seen_at, created_at) AS "seenAt", last_ok_at AS "lastOkAt" FROM push_subscriptions
           WHERE audience = 'admin' ORDER BY COALESCE(last_ok_at, created_at) DESC, id DESC`);
-    return r.rows;
+    const want = /^[0-9a-f]{64}$/i.test(me) ? me.toLowerCase() : null;
+    return r.rows.map(({ endpoint, ...d }) =>
+        (want && crypto.createHash('sha256').update(endpoint).digest('hex') === want ? { ...d, current: true } : d));
 }
 /** Quita un equipo por su id, o todos ('all'). Devuelve los nombres de los que quitó. */
 export async function removeAdminDevice(id) {

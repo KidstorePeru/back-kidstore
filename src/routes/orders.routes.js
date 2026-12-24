@@ -6,7 +6,7 @@ import {
     customerClubChoiceController,
 } from '../controllers/chat.controller.js';
 import { requireUser } from '../lib/session.js';
-import { perOrder, rateLimit } from '../middlewares/rateLimit.middleware.js';
+import { perOrder, rateLimit, TOO_MANY } from '../middlewares/rateLimit.middleware.js';
 import { safeBody } from '../lib/cleanText.js';
 
 const router = Router();
@@ -40,7 +40,7 @@ router.get(
 // Límite bajo: cada intento manda un correo.
 router.post(
     '/orders/track/resend',
-    rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Demasiados intentos. Espera unos minutos.' }),
+    rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: { ES: 'Demasiados intentos. Espera unos minutos.', EN: TOO_MANY.EN } }),
     resendTrackLinksController,
 );
 

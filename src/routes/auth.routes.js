@@ -9,17 +9,16 @@ import {
     checkAvailabilityController,
 } from '../controllers/auth.controller.js';
 import { requireUser } from '../lib/session.js';
-import { rateLimit } from '../middlewares/rateLimit.middleware.js';
+import { rateLimit, TOO_MANY } from '../middlewares/rateLimit.middleware.js';
 
 const router = Router();
 
-const tooMany = 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.';
 // Solo cuentan los fallos: en las redes de celular muchos clientes entran por la misma IP. El freno por cuenta está en
 // lib/loginGuard.js.
-const loginLimit   = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: tooMany, onlyFailures: true });
-const resetLimit   = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: tooMany });
-const profileLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, message: tooMany });
-const accountLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: tooMany });
+const loginLimit   = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: TOO_MANY, onlyFailures: true });
+const resetLimit   = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, message: TOO_MANY });
+const profileLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, message: TOO_MANY });
+const accountLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, message: TOO_MANY });
 
 router.post('/auth/check-availability', accountLimit, checkAvailabilityController);
 router.post('/auth/register',           accountLimit, registerController);

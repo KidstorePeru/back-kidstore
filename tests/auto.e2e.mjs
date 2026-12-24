@@ -1,6 +1,6 @@
 // Entregas automáticas de punta a punta, con un Postgres temporal propio y el proveedor simulado (no compra nada).
 // Uso:  npm run test:auto   (tarda ~20 s; no toca .localdb ni ninguna base real)
-import { test, before, after, beforeEach } from 'node:test';
+import { test, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -297,6 +297,34 @@ test('pedido mixto: avisa de lo que ya llegó y deja el resto al equipo', async 
     await sleep(60);
     assert.equal(alerts().filter((a) => /Falta una parte/.test(a)).length, 1);
     assert.ok(readdirSync(MAIL).some((f) => f.includes('equipo.prueba') && readFileSync(join(MAIL, f), 'utf8').includes('1000 Pavos · Global')));
+});
+
+test('pago confirmado con la tienda cerrada: dice cuándo, salvo que todo el pedido se entregue solo', async () => {
+    const { adminUpdateStatusController } = await import('../src/controllers/admin.controller.js');
+    await turnOn();
+    const confirm = async (items, lang) => {
+        const id = await order(items, { status: 'payment_review', lang }), res = { status(c) { this.code = c; return this; }, json(b) { this.body = b; } };
+        const before = customerMails();
+        await adminUpdateStatusController({ body: { id: String(id), status: 'processing', from: 'payment_review' } }, res);
+        assert.equal(res.code, 200, res.body.error);
+        for (let i = 0; i < 40 && customerMails() === before; i++) await sleep(25);
+        const mail = readFileSync(join(MAIL, readdirSync(MAIL).filter((f) => f.includes('cliente@example.com')).sort().at(-1)), 'utf8');
+        return { chat: (await chat(id)).find((m) => /confirmado|confirmed/.test(m.body)).body, mail };
+    };
+    mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-21T04:00:00Z') }); // domingo, 11:00 p. m. en Lima
+    try {
+        const alone = await confirm([HOK]);
+        assert.ok(/Ya estamos cargando/.test(alone.chat) && /Ya estamos preparando/.test(alone.mail), alone.chat);
+        for (const items of [[HOK, { ...HOK, product_id: 'grupo-1000-robux', name: '1.000 Robux' }], [{ ...HOK, details: { uid: 'abc' } }], [{ ...HOK, quantity: 6 }]]) {
+            const o = await confirm(items);
+            assert.ok(!/Ya estamos/.test(o.chat + o.mail) && o.mail.includes('mañana a las 9:00 a. m.'), o.chat);
+        }
+        await A.saveConfig('main', { dailyLimitUsd: 500, paused: true });
+        const paused = await confirm([HOK], 'EN');
+        assert.ok(paused.chat.includes('tomorrow at 9:00 AM, as soon as we open') && paused.mail.includes('tomorrow at 9:00 AM'), paused.chat);
+        mock.timers.setTime(Date.parse('2026-12-21T14:00:00Z')); // lunes, 9:00 a. m.
+        assert.match((await confirm([HOK])).chat, /Ya estamos cargando/);
+    } finally { mock.timers.reset(); }
 });
 
 test('mientras se compra no se puede entregar a mano; si se fuerza y luego llega, avisa y no cambia el estado', async () => {

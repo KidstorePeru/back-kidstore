@@ -8,8 +8,15 @@ const clientIp = (req) => network(req.ip || req.socket?.remoteAddress) || 'unkno
 // Cada pedido con su propia cuenta: en las redes de celular muchos clientes salen por la misma IP.
 const byIpAndToken = (req) => `${clientIp(req)}|${String(req.params?.token || '').slice(0, 64)}`;
 
+/** Idioma de quien pide, si lo dice en el cuerpo. */
+const isEN = (req) => typeof req.body?.lang === 'string' && req.body.lang.toUpperCase() === 'EN';
+export const TOO_MANY = {
+    ES: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.',
+    EN: 'Too many attempts. Wait a few minutes and try again.',
+};
+
 /**
- * @param {{ windowMs: number, max: number, message: string, key?: (req) => string, onlyFailures?: boolean }} o
+ * @param {{ windowMs: number, max: number, message: string | { ES: string, EN: string }, key?: (req) => string, onlyFailures?: boolean }} o
  *   key: a quién se le cuenta (por defecto, su IP) · onlyFailures: si la petición sale bien, no cuenta.
  */
 export const rateLimit = ({ windowMs, max, message, key = clientIp, onlyFailures = false }) => {
@@ -28,8 +35,9 @@ export const rateLimit = ({ windowMs, max, message, key = clientIp, onlyFailures
         entry.count += 1;
         if (entry.count > max) {
             if (onlyFailures) entry.count -= 1;
-            res.setHeader('Retry-After', Math.ceil((entry.resetAt - now) / 1000));
-            return res.status(429).json({ success: false, code: 'TOO_MANY', error: message });
+            const retryAfter = Math.ceil((entry.resetAt - now) / 1000);
+            res.setHeader('Retry-After', retryAfter);
+            return res.status(429).json({ success: false, code: 'TOO_MANY', retryAfter, error: message.ES ? message[isEN(req) ? 'EN' : 'ES'] : message });
         }
         // Se cuenta antes de atenderla y se devuelve al final: si no, mil a la vez pasarían todas.
         if (onlyFailures) res.once('finish', () => { if (res.statusCode < 400) entry.count -= 1; });

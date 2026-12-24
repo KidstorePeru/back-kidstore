@@ -11,22 +11,29 @@ import { cleanBlock } from '../lib/cleanText.js';
 import { parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { changedSince, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
-import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
+import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, deliversAlone, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
+import { isOpenNow } from '../lib/hours.js';
 import { supplierMode } from '../lib/eyad.js';
 
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
 ══════════════════════════════════════════ */
-/** Pedidos que siguen pidiendo algo al equipo: siempre se cargan, aunque sean viejos. */
-const ACTIVE = `(o.status IN ('pending', 'payment_review', 'processing') OR o.new_proof_at IS NOT NULL
-                 OR (o.status = 'delivered' AND o.chat_state = 'open' AND o.received_at IS NULL))`;
+/** Mensajes del cliente sin leer. La captura con la que hizo el pedido no es uno: quien confirma el pago desde la lista, sin
+ *  abrir el chat, dejaba ese pedido «con un mensaje sin leer» para siempre. */
+const UNREAD = `order_messages m WHERE m.order_id = o.id AND m.id > o.admin_seen_msg AND m.sender = 'customer' AND m.meta->>'proof' IS NULL`;
+/** Pedidos que siguen pidiendo algo al equipo (en curso, otra captura, un problema, mensajes sin leer, una reseña por
+ *  revisar): siempre se cargan, aunque sean viejos. */
+const ACTIVE = `o.status IN ('pending', 'payment_review', 'processing') OR o.new_proof_at IS NOT NULL
+                 OR (o.status = 'delivered' AND o.chat_state = 'open' AND o.received_at IS NULL)
+                 OR EXISTS (SELECT 1 FROM ${UNREAD})
+                 OR o.id IN (SELECT rv.order_id FROM order_reviews rv WHERE rv.status = 'pending')`;
 /** % y _ del texto buscado no son comodines. */
 const like = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 
 /**
  * Filtros opcionales (sin ninguno, vuelven todos, como siempre):
  *   ?ids=1,2      solo esos pedidos (id interno), para refrescar los que cambiaron
- *   ?days=30      los que siguen en curso y los de los últimos 30 días
+ *   ?days=30      los que siguen en curso y los de los últimos 30 días (creados o reembolsados: las cuentas de Ventas)
  *   ?q=texto      número de pedido, correo, nombre, teléfono, usuario o ID
  *   ?before=<id>  los anteriores a ese · ?limit=100 cuántos como mucho (con q o before, 100 si no se dice)
  */
@@ -38,7 +45,8 @@ export function orderFilters(query = {}) {
   }
   const days = Number(query.days);
   if (Number.isInteger(days) && days > 0) {
-    where.push(`(o.created_at > NOW() - make_interval(days => ${arg(Math.min(days, 3650))}) OR ${ACTIVE})`);
+    const since = `NOW() - make_interval(days => ${arg(Math.min(days, 3650))})`;
+    where.push(`(o.created_at > ${since} OR o.refunded_at > ${since} OR ${ACTIVE})`);
   }
   const q = cleanBlock(query.q, 100);
   if (q) {
@@ -101,8 +109,7 @@ export const getAllOrdersController = async (req, res) => {
           (o.proof_key IS NOT NULL) AS has_proof,
           o.access_token,
           -- Chat: mensajes del cliente sin leer y fecha del último mensaje.
-          (SELECT COUNT(*) FROM order_messages m
-            WHERE m.order_id = o.id AND m.sender = 'customer' AND m.id > o.admin_seen_msg)::int AS chat_unread,
+          (SELECT COUNT(*) FROM ${UNREAD})::int AS chat_unread,
           (SELECT MAX(m.created_at) FROM order_messages m WHERE m.order_id = o.id) AS chat_last_at,
           (SELECT rv.status FROM order_reviews rv WHERE rv.order_id = o.id) AS review_status,
           -- Club de Fortnite Global: qué eligió el cliente (código o su cuenta) y si ya le enviamos el código.
@@ -284,7 +291,7 @@ export const adminUpdateStatusController = async (req, res) => {
   }
 
   try {
-    const prev = await pool.query('SELECT status, proof_key, total, currency, refunded_at, refund_amount FROM orders WHERE id = $1', [id]);
+    const prev = await pool.query('SELECT status, proof_key, total, currency, refunded_at, refund_amount, new_proof_at FROM orders WHERE id = $1', [id]);
     if (prev.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
     }
@@ -391,11 +398,15 @@ export const adminUpdateStatusController = async (req, res) => {
       if (auto === 'queued') return conflict('AUTO_QUEUED', 'Todavía falta comprar sola una recarga de este pedido. Si lo marcas Entregado ahora, esa recarga se anula y el cliente no la recibe.');
     }
 
+    // Con la tienda cerrada los avisos dicen «apenas abramos», salvo que todo el pedido se entregue solo (a cualquier hora).
+    const alone = status === 'processing' && !isOpenNow() && await deliversAlone(id).catch(() => false);
     // onlyFrom: si justo cambió (otro administrador o una entrega automática), no se pisa ni se avisa dos veces.
     const applied = await applyOrderStatus({
       id, from: before.status, onlyFrom: before.status, onlyRefundAt: before.refunded_at, status, note, refundAmount, stored, link,
       // Cancelar sin avisar. De un pago confirmado, una entrega, un rechazo o un reembolso el cliente se entera siempre.
-      quiet: status === 'cancelled' && req.body?.notify === false });
+      quiet: status === 'cancelled' && req.body?.notify === false, alone,
+      // Rechazado, mandó otra captura y tampoco vale: se rechaza otra vez en un solo paso.
+      again: status === 'rejected' && before.status === 'rejected' && !!before.new_proof_at });
     if (!applied) return await raced();
     const { order, changed, announce } = applied;
     announce();

@@ -68,8 +68,11 @@ export const sendVerificationController = async (req, res) => {
     cleanupExpired();
 
     const existing = pendingVerifications.get(key);
-    if (existing && Date.now() - existing.sentAt < RESEND_WAIT) {
-        return res.status(429).json({ success: false, error: T.wait });
+    const wait = existing ? existing.sentAt + RESEND_WAIT - Date.now() : 0;
+    if (wait > 0) {
+        const retryAfter = Math.ceil(wait / 1000);
+        res.setHeader('Retry-After', retryAfter);
+        return res.status(429).json({ success: false, code: 'WAIT', retryAfter, error: T.wait });
     }
 
     // Saludo: en el registro, el usuario elegido (si tiene formato válido); al restablecer, el de

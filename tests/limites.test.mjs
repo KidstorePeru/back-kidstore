@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { perOrder, rateLimit } from '../src/middlewares/rateLimit.middleware.js';
+import { perOrder, rateLimit, TOO_MANY } from '../src/middlewares/rateLimit.middleware.js';
 import { closeGently } from '../src/lib/shutdown.js';
 import { deviceToken } from '../src/lib/loginGuard.js';
 import { network } from '../src/lib/network.js';
@@ -32,6 +32,15 @@ test('solo fallos: lo que sale bien no gasta intentos', () => {
     const limit = rateLimit({ windowMs: 60_000, max: 2, message: 'x', onlyFailures: true });
     for (let i = 0; i < 20; i++) assert.equal(hit(limit), 200);
     assert.deepEqual([401, 401, 429], [1, 2, 3].map(() => hit(limit, { status: 401 })));
+});
+
+test('«demasiados intentos» sale en el idioma de la web, y dice cuánto esperar', () => {
+    const limit = rateLimit({ windowMs: 60_000, max: 0, message: TOO_MANY }), plain = rateLimit({ windowMs: 60_000, max: 0, message: 'Solo español.' });
+    const say = (mw, body) => { let out; mw({ ip: '1.1.1.1', body, headers: {} }, { setHeader() {}, status() { return this; }, json(b) { out = b; } }, () => {}); return out; };
+    assert.deepEqual([say(limit, {}).error, say(limit).error, say(limit, { lang: { EN: 1 } }).error], Array(3).fill('Demasiados intentos. Espera unos minutos e inténtalo de nuevo.'));
+    assert.deepEqual([say(limit, { lang: 'EN' }).error, say(limit, { lang: 'EN' }).code], ['Too many attempts. Wait a few minutes and try again.', 'TOO_MANY']);
+    assert.equal(say(plain, { lang: 'EN' }).error, 'Solo español.');
+    assert.equal(say(limit, {}).retryAfter, 60);
 });
 
 test('red de casa: la IPv4 entera; de la IPv6, su mitad fija', () => {

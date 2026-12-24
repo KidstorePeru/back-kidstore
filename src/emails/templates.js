@@ -491,7 +491,7 @@ const STATUS_T = {
             pre: (id) => `Verificamos tu pago y estamos procesando tu pedido #${id}.`,
             eyebrow: 'Pago confirmado', // el nombre del estado en la web (front: src/lib/orderStatus.ts)
             h1: 'Estamos procesando tu pedido',
-            lead: (id) => `Verificamos tu pago y ya estamos trabajando en tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te avisaremos por este medio en cuanto esté entregado.`,
+            lead: (id, _, off) => `Verificamos tu pago ${off ? `y empezaremos con tu pedido <strong style="color:#171b2a;">#${id}</strong> ${off.when}, apenas abramos` : `y ya estamos trabajando en tu pedido <strong style="color:#171b2a;">#${id}</strong>`}. Te avisaremos por este medio en cuanto esté entregado.`,
         },
         // Pedido con comprobante: el cliente nos envía el acceso desde el chat del pedido.
         processing_proof: {
@@ -512,25 +512,25 @@ const STATUS_T = {
         // Prueba de Discord Nitro (3 meses): le enviamos un link de activación por el chat.
         processing_key: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
-            pre: (id) => `Confirmamos tu pago del pedido #${id}. En breve te dejamos el link de activación en el chat.`,
+            pre: (id, off) => `Confirmamos tu pago del pedido #${id}. ${off ? `Te dejamos el link de activación en el chat ${off.when}.` : 'En breve te dejamos el link de activación en el chat.'}`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. En breve te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido una suscripción activa de Nitro</strong>. Para activarlo necesitas un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato. El link <strong style="color:#171b2a;">vale 24 horas</strong> y solo se puede activar una vez por dirección IP o método de pago.`,
+            lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. ${off ? `Ahora estamos fuera de horario: ${off.when}, apenas abramos,` : 'En breve'} te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido una suscripción activa de Nitro</strong>. Para activarlo necesitas un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato. El link <strong style="color:#171b2a;">vale 24 horas</strong> y solo se puede activar una vez por dirección IP o método de pago.`,
         },
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_uid: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
-            pre: (id) => `Confirmamos tu pago del pedido #${id}. Ya estamos preparando tu entrega.`,
+            pre: (id, off) => `Confirmamos tu pago del pedido #${id}. ${off ? `Preparamos tu entrega ${off.when}, apenas abramos.` : 'Ya estamos preparando tu entrega.'}`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Ya estamos preparando tu entrega con los datos que nos diste: no necesitamos tu contraseña ni ningún acceso. Te avisamos en el chat de tu pedido apenas esté lista.`,
+            lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. ${off ? `Ahora estamos fuera de horario: preparamos tu entrega ${off.when}, apenas abramos,` : 'Ya estamos preparando tu entrega'} con los datos que nos diste: no necesitamos tu contraseña ni ningún acceso. Te avisamos en el chat de tu pedido apenas esté lista.`,
         },
         processing_gift: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
             pre: (id) => `Confirmamos tu pago del pedido #${id}. Si aún no lo hiciste, agrega a uno de nuestros bots en Fortnite.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pedido se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del KIDSTORE0001 al KIDSTORE0020). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, te llega hoy). Todo te lo contamos en el chat de tu pedido.`,
+            lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pedido se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del KIDSTORE0001 al KIDSTORE0020). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, ${off ? `te lo enviamos ${off.when}, apenas abramos` : 'te llega hoy'}). Todo te lo contamos en el chat de tu pedido.`,
         },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
@@ -589,7 +589,7 @@ const STATUS_T = {
             pre: (id) => `We verified your payment and are processing order #${id}.`,
             eyebrow: 'Payment confirmed',
             h1: "We're processing your order",
-            lead: (id) => `We verified your payment and are working on your order <strong style="color:#171b2a;">#${id}</strong>. We'll let you know here as soon as it's delivered.`,
+            lead: (id, _, off) => `We verified your payment and ${off ? `will start on your order <strong style="color:#171b2a;">#${id}</strong> ${off.when}, as soon as we open` : `are working on your order <strong style="color:#171b2a;">#${id}</strong>`}. We'll let you know here as soon as it's delivered.`,
         },
         processing_proof: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
@@ -607,24 +607,24 @@ const STATUS_T = {
         },
         processing_key: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
-            pre: (id) => `We confirmed your payment for order #${id}. We'll leave your activation link in the chat shortly.`,
+            pre: (id, off) => `We confirmed your payment for order #${id}. We'll leave your activation link in the chat ${off ? off.when : 'shortly'}.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We'll shortly leave in your order chat the <strong style="color:#171b2a;">link to activate your 3-month Discord Nitro trial</strong>; we don't need your account or your password.<br><br>Remember: your Discord account must be <strong style="color:#171b2a;">at least 1 month old</strong> and must <strong style="color:#171b2a;">never have had an active Nitro subscription</strong>. You need an active payment method to activate it: Discord charges US$0.99 and refunds it right away. The link is <strong style="color:#171b2a;">valid for 24 hours</strong> and can only be activated once per IP address or payment method.`,
+            lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. ${off ? `We're closed right now: ${off.when}, as soon as we open, we'll leave` : "We'll shortly leave"} in your order chat the <strong style="color:#171b2a;">link to activate your 3-month Discord Nitro trial</strong>; we don't need your account or your password.<br><br>Remember: your Discord account must be <strong style="color:#171b2a;">at least 1 month old</strong> and must <strong style="color:#171b2a;">never have had an active Nitro subscription</strong>. You need an active payment method to activate it: Discord charges US$0.99 and refunds it right away. The link is <strong style="color:#171b2a;">valid for 24 hours</strong> and can only be activated once per IP address or payment method.`,
         },
         processing_uid: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
-            pre: (id) => `We confirmed your payment for order #${id}. We're preparing your delivery.`,
+            pre: (id, off) => `We confirmed your payment for order #${id}. ${off ? `We'll prepare your delivery ${off.when}, as soon as we open.` : "We're preparing your delivery."}`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. We're preparing your delivery with the details you gave us: we don't need your password or any access. We'll let you know in your order chat as soon as it's ready.`,
+            lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. ${off ? `We're closed right now: we'll prepare your delivery ${off.when}, as soon as we open,` : "We're preparing your delivery"} with the details you gave us: we don't need your password or any access. We'll let you know in your order chat as soon as it's ready.`,
         },
         processing_gift: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
             pre: (id) => `We confirmed your payment for order #${id}. If you haven't yet, add one of our bots in Fortnite.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your order is delivered as an in-game gift in Fortnite: if you haven't yet, add one of our bots as a friend (KIDSTORE0001 to KIDSTORE0020). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, you'll get it today). We'll keep you posted in your order chat.`,
+            lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your order is delivered as an in-game gift in Fortnite: if you haven't yet, add one of our bots as a friend (KIDSTORE0001 to KIDSTORE0020). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, ${off ? `we'll send it ${off.when}, as soon as we open` : "you'll get it today"}). We'll keep you posted in your order chat.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,
@@ -683,12 +683,13 @@ const netLink = (kind) => {
     return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, off = null }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
     // modes (directModes): entregas sin acceso del pedido. 'key': prueba de Discord Nitro, con un link de activación;
     // 'pass': Robux comprando su Gamepass, que Roblox acredita unos 5 días después.
+    // off: pago confirmado con la tienda cerrada (lib/hours.js → offHoursInfo): el correo dice cuándo lo atendemos.
     // invite: 'gift' | 'pavos' | 'packs' | 'club'; al entregar, abajo del todo se le invita a kidstoreperu.net.
     // clubCode: se entregó con un código del Club; al entregar se le recuerda canjearlo (lib/netInvite.js → deliveredExtras).
     const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (modes.length === 1 && modes[0] === 'key' ? T.processing_key : T.processing_uid)
@@ -705,7 +706,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${EYEBROW(S.eyebrow)}
         ${H1(S.h1)}
         ${LEAD(T.greeting(mailName(name)))}
-        ${LEAD(S.lead(orderId, amount))}
+        ${LEAD(S.lead(orderId, amount, off))}
         ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof && modes.includes('key') ? LEAD(T.keyLink) : ''}
@@ -750,7 +751,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
 
     return {
         subject: S.subject(orderId),
-        html: renderEmail({ preheader: S.pre(orderId), content, lang }),
+        html: renderEmail({ preheader: S.pre(orderId, off), content, lang }),
     };
 }
 
@@ -1015,9 +1016,30 @@ export function emailChangedEmail({ name = '', to = '', lang = 'ES' }) {
    Entradas al panel (siempre en español)
    ───────────────────────────────────────────────────────────── */
 
-/** kind: 'login' (alguien entró) | 'blocked' (se bloqueó por contraseñas equivocadas). */
+/** kind: 'login' (alguien entró) | 'blocked' (se bloqueó por contraseñas equivocadas) | 'stolen' (la contraseña era la
+ *  correcta y falló el código de 6 cifras). */
 export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() }) {
-    const blocked = kind === 'blocked';
+    const T = {
+        login: {
+            subject: '🔐 Entraron a tu panel desde un equipo nuevo — KidStore', h1: 'Entraron a tu panel desde un equipo nuevo',
+            lead: 'Alguien entró con la contraseña del panel desde un equipo que no conocíamos (o que borró sus datos de navegación).',
+            todo: 'Si fuiste tú o alguien de tu equipo, no tienes que hacer nada. <strong style="color:#171b2a;">Si no lo reconoces, cambia la contraseña del panel ahora mismo.</strong>',
+        },
+        blocked: {
+            subject: '🚨 Alguien está probando contraseñas en tu panel — KidStore', h1: 'Alguien está probando contraseñas en tu panel',
+            lead: 'Hubo varios intentos seguidos con la contraseña equivocada, así que bloqueamos ese equipo un rato. Nadie entró.',
+            todo: 'Si fuiste tú, espera unos minutos y vuelve a intentarlo. Si no, no tienes que hacer nada: solo asegúrate de que tu contraseña sea larga y no la uses en otra web.',
+        },
+        stolen: {
+            subject: '🚨 Alguien sabe tu contraseña del panel: cámbiala ya — KidStore', h1: 'Alguien sabe la contraseña de tu panel',
+            lead: 'Escribió bien tu correo y tu contraseña, y falló el código de 6 cifras varias veces. <strong style="color:#171b2a;">No entró: solo lo detuvo ese código.</strong>',
+            todo: `<strong style="color:#171b2a;">Si no fuiste tú, hazlo ahora:</strong><br>
+              1. En Railway, cambia <strong style="color:#171b2a;">ADMIN_PASSWORD</strong> por una contraseña nueva y larga. Se cierran todas las sesiones del panel.<br>
+              2. Si usas la contraseña vieja en otro sitio (tu correo, Railway…), cámbiala ahí también.<br>
+              3. No le des el código de 6 cifras a nadie, aunque diga ser de KidStore.<br><br>
+              Si fuiste tú, pon la hora de tu celular en automático: con la hora mal, el código sale distinto.`,
+        },
+    }[kind];
     const when = new Date(at).toLocaleString('es-PE', { dateStyle: 'full', timeStyle: 'short', timeZone: 'America/Lima' });
     const row = (label, value) => `
           <tr>
@@ -1028,9 +1050,8 @@ export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() })
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
       <tr><td style="padding:34px 36px 0;">
         ${EYEBROW('Seguridad del panel')}
-        ${H1(blocked ? 'Alguien está probando contraseñas en tu panel' : 'Entraron a tu panel desde un equipo nuevo')}
-        ${LEAD(blocked ? 'Hubo varios intentos seguidos con la contraseña equivocada, así que bloqueamos ese equipo un rato. Nadie entró.'
-            : 'Alguien entró con la contraseña del panel desde un equipo que no conocíamos (o que borró sus datos de navegación).')}
+        ${H1(T.h1)}
+        ${LEAD(T.lead)}
       </td></tr>
       <tr><td style="padding:16px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
@@ -1042,13 +1063,12 @@ export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() })
         </table>
       </td></tr>
       <tr><td style="padding:16px 36px 0;">
-        ${LEAD(blocked ? 'Si fuiste tú, espera unos minutos y vuelve a intentarlo. Si no, no tienes que hacer nada: solo asegúrate de que tu contraseña sea larga y no la uses en otra web.'
-            : 'Si fuiste tú o alguien de tu equipo, no tienes que hacer nada. <strong style="color:#171b2a;">Si no lo reconoces, cambia la contraseña del panel ahora mismo.</strong>')}
+        ${LEAD(T.todo)}
       </td></tr>
       <tr><td style="padding:14px 36px 40px;">${button(`${SITE}/admin`, 'Abrir el panel')}</td></tr>
     </table>`;
     return {
-        subject: blocked ? '🚨 Alguien está probando contraseñas en tu panel — KidStore' : '🔐 Entraron a tu panel desde un equipo nuevo — KidStore',
+        subject: T.subject,
         html: renderEmail({ preheader: `${breakLinks(device || 'Equipo desconocido')} · ${ip || 'sin IP'} · ${when}`, content, lang: 'ES' }),
     };
 }

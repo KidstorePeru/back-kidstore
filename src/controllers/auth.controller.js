@@ -154,7 +154,11 @@ export const updateUserController = async (req, res) => {
         // El correo es la llave de la cuenta (ahí llegan los códigos): con una sesión abierta en un equipo ajeno no basta.
         // Va antes que el código del correo nuevo, que es de un solo uso.
         if (typeof currentPassword !== 'string' || !currentPassword) {
-            return res.status(400).json({ code: 'PASSWORD_REQUIRED', error: EN ? 'Enter your current password to change your email.' : 'Escribe tu contraseña actual para cambiar tu correo.' });
+            // Sin ese dato siquiera: es una página abierta de antes de que lo pidiéramos y no tiene dónde escribirla.
+            const old = currentPassword === undefined;
+            return res.status(400).json({ code: 'PASSWORD_REQUIRED', error: EN
+                ? (old ? 'To change your email we now ask for your current password too. Reload the page and try again.' : 'Enter your current password to change your email.')
+                : (old ? 'Para cambiar tu correo ahora pedimos también tu contraseña actual. Recarga la página e inténtalo de nuevo.' : 'Escribe tu contraseña actual para cambiar tu correo.') });
         }
         const tries = `pw:${req.user.id}`;
         if (isLocked(tries)) return res.status(429).json({ code: 'LOCKED', error: LOCKED[EN ? 'EN' : 'ES'] });

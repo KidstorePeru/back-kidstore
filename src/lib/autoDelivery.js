@@ -18,6 +18,7 @@ import { robloxProfile } from './robloxUser.js';
 import { applyOrderStatus } from './orderStatus.js';
 import { addMessage } from './chat.js';
 import { autoText } from './chatAuto.js';
+import { offHoursInfo } from './hours.js';
 import { accessGames, clubCodeOption, nameWithRegion } from './paymentProof.js';
 import { notifyOrder } from './chatBus.js';
 import { alertAdmins } from './adminAlert.js';
@@ -308,6 +309,18 @@ export async function autoTargetsFor() {
         return [{ item: it.itemId, game: p.game, uid, server: server || null, raw: rawId(p.game, it.details, form).slice(0, 300),
             ...(server === null ? { noServer: true } : {}), ...(many ? { many } : {}) }];
     });
+}
+
+/** ¿Se comprará solo TODO el pedido al confirmar el pago? Entonces llega a cualquier hora, también con la tienda cerrada. */
+export async function deliversAlone(orderId) {
+    const r = await pool.query(
+        `SELECT o.form_data, ${AUTO_SUMMARY_SQL} AS auto,
+                (SELECT json_agg(json_build_object('id', oi.product_id, 'itemId', oi.id, 'quantity', oi.quantity, 'details', oi.details)) FROM order_items oi WHERE oi.order_id = o.id) AS items
+           FROM orders o WHERE o.id = $1`, [orderId]);
+    const { form_data: form, auto, items } = r.rows[0] || {};
+    if (!items?.length) return false;
+    const found = (await autoTargetsFor())(items, auto || [], form);
+    return items.every((it) => found.some((t) => t.item === it.itemId && t.uid && !t.noServer && !t.many));
 }
 
 /* ── Base de datos ─────────────────────────────────────────────────────────── */
@@ -896,11 +909,12 @@ export async function finishOrder(orderId) {
         // Los Robux de un Gamepass comprado todavía no están en su cuenta: Roblox los acredita unos 5 días después.
         const pass = came.filter((it) => isGamepass(autoProduct(it.product_id)?.game)).map((it) => it.name).join(', ');
         const here = came.filter((it) => !isGamepass(autoProduct(it.product_id)?.game)).map((it) => it.name).join(', ');
+        const off = offHoursInfo(o.lang); // lo que falta lo hace una persona
         const body = o.lang === 'EN'
             ? [here && `🎉 Already in your account: ${here}.`, pass && `🎟️ We bought your Gamepass (${pass}): Roblox credits those Robux in about 5 days.`,
-               "We're working on the rest of your order and will let you know here."]
+               off ? `We'll get back to the rest of your order ${off.when}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
             : [here && `🎉 Ya está en tu cuenta: ${here}.`, pass && `🎟️ Ya compramos tu Gamepass (${pass}): Roblox te acredita esos Robux en unos 5 días.`,
-               'Seguimos con el resto de tu pedido y te avisamos aquí.'];
+               off ? `Seguimos con el resto de tu pedido ${off.when}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
         await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: body.filter(Boolean).join(' ') });
     }
     notifyOrder(o.id);

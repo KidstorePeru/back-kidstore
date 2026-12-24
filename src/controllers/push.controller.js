@@ -70,7 +70,7 @@ export const adminPushTestController = async (req, res) => {
 export const adminPushDevicesController = async (req, res) => {
     try {
         res.set('Cache-Control', 'no-store');
-        res.json({ success: true, devices: await adminDevices() });
+        res.json({ success: true, devices: await adminDevices(String(req.query.me || '')) });
     } catch (err) {
         console.error('❌ Avisos (panel) equipos:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo cargar la lista de equipos.' });

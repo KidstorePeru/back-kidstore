@@ -275,42 +275,48 @@ const NET_LINE = {
 const bye = (lang, invite) => (NET_LINE[lang][invite] ? `\n\n${NET_LINE[lang][invite]}` : '')
     + (lang === 'EN' ? '\n\nThanks for shopping at KidStore! 💜' : '\n\n¡Gracias por comprar en KidStore! 💜');
 
+// Con la tienda cerrada no se dice «ya estamos» ni «hoy mismo»: se dice cuándo (`off`: lib/hours.js → offHoursInfo).
+const say = {
+    ES: (off, now, later, rest = '') => (off ? `🌙 Ahora estamos fuera de horario: ${later}${rest} ${off.when}, apenas abramos.` : `${now}${rest}.`),
+    EN: (off, now, later, rest = '') => (off ? `🌙 We're closed right now: ${later}${rest} ${off.when}, as soon as we open.` : `${now}${rest}.`),
+};
+
 const T = {
     ES: {
         received: ({ name, orderId, off }) =>
             `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
             (off ? `🌙 Ahora estamos cerrados: lo revisamos ${off.when} y te avisamos aquí mismo.\n\n${off.joke}`
                 : 'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.'),
-        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club }) => club
+        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off }) => club
             ? '✅ ¡Pago confirmado! Ahora elige cómo quieres activar tu Club de Fortnite:\n\n' +
               '🎟️ Activarlo tú mismo: te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
               '🔐 Que lo activemos nosotros: nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
               '👉 Toca la opción que prefieras en esta página.'
             : kind === 'uid'
             ? (mode === 'mixed'
-              ? '✅ ¡Pago confirmado! Ya estamos con tu pedido.\n\n' +
+              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos con tu pedido', 'lo entregamos')}\n\n` +
                 'No necesitamos tu contraseña. Te avisamos aquí apenas esté listo.'
               : mode === 'group'
-              ? `✅ ¡Pago confirmado! Te enviamos ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}.\n\n` +
+              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Te enviamos', 'te enviamos', ` ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}`)}\n\n` +
                 'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
               : mode === 'user'
-              ? `✅ ¡Pago confirmado! Ya estamos con tu pedido: enviaremos ${what} a tu usuario de Roblox${epicId ? ` «${epicId}»` : ''}.\n\n` +
+              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos con tu pedido: enviaremos', 'enviaremos', ` ${what} a tu usuario de Roblox${epicId ? ` «${epicId}»` : ''}`)}\n\n` +
                 'No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas estén en tu cuenta.'
               : mode === 'pass'
-              ? '✅ ¡Pago confirmado! Ya estamos comprando tu Gamepass de Roblox.\n\n' +
+              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos comprando', 'compramos', ' tu Gamepass de Roblox')}\n\n` +
                 'Déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días. No necesitamos tu contraseña.'
               : mode === 'key'
-              ? `✅ ¡Pago confirmado! En breve te dejamos aquí mismo el link para activar ${what} de 3 meses.\n\n` +
+              ? `✅ ¡Pago confirmado! ${say.ES(off, 'En breve te dejamos', 'te dejamos', ` aquí mismo el link ${off ? `de ${what}` : `para activar ${what} de 3 meses`}`)}\n\n` +
                 `${NITRO.ES.steps}\n\n${NITRO.ES.rules}\n\nNo necesitamos tu cuenta ni tu contraseña.`
               : mode === 'server'
-              ? `✅ ¡Pago confirmado! Ya estamos aplicando ${what}${link ? ` a tu servidor (${link})` : ' a tu servidor'}.\n\n` +
+              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos aplicando', 'aplicamos', ` ${what} a tu servidor${link ? ` (${link})` : ''}`)}\n\n` +
                 'Mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos. No necesitamos tu contraseña.'
-              : `✅ ¡Pago confirmado! Ya estamos cargando ${what}${uid ? ` a tu ${idName(group, 0)} «${uid}»` : ` a tu ${idName(group, 0)}`}.\n\n` +
+              : `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos cargando', 'cargamos', ` ${what} a tu ${idName(group, 0)}${uid ? ` «${uid}»` : ''}`)}\n\n` +
                 'No necesitamos tu contraseña ni ningún acceso: no tienes que hacer nada más. Te avisamos aquí apenas esté listo.')
             : kind === 'gift'
             ? `🎁 Te enviaremos ${GIFT.ES.will(items, group)} como regalo ${epicId ? `a tu Epic ID «${epicId}»` : 'dentro de Fortnite'}.\n\n` +
               '👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: KIDSTORE0001 al KIDSTORE0020.\n\n' +
-              'Epic pide 48 h de amistad. Si ya pasaron, te llega hoy mismo: ten activado «Recibir regalos» en Fortnite.' +
+              `Epic pide 48 h de amistad. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${off.when}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\nLo demás de tu pedido va aparte: te avisamos aquí.' : '')
             : `Para cargar ${what} necesitamos entrar a ${pick(ACCOUNT.ES, kind, games.map(epic))}.\n\n${SAFE.ES}`,
         club_code: ({ off }) =>
@@ -325,8 +331,8 @@ const T = {
             (already ? 'Si ya nos enviaste el acceso a esa cuenta, no tienes que hacer nada más. Si aún no:\n\n' : '') +
             `${SAFE.ES}\n\n` +
             (some ? '¿Prefieres que te devolvamos el dinero de lo que falta?' : '¿Prefieres que te devolvamos el dinero?') + ' Escríbenos aquí mismo.',
-        access: ({ kind, games }) =>
-            '🔒 Recibimos tu acceso de forma segura. ¡Ya estamos con tu pedido!\n\n' +
+        access: ({ kind, games, off }) =>
+            `🔒 Recibimos tu acceso de forma segura. ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}\n\n` +
             `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
             `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`,
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
@@ -361,36 +367,36 @@ const T = {
             `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
             (off ? `🌙 We're closed right now: we'll check it ${off.when} and let you know right here.\n\n${off.joke}`
                 : "We're checking it and will let you know right here. You don't need to do anything else for now."),
-        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club }) => club
+        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off }) => club
             ? '✅ Payment confirmed! Now choose how you want to activate your Fortnite Crew:\n\n' +
               "🎟️ Activate it yourself: we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
               '🔐 Let us activate it: send us your Epic Games account access with the secure button.\n\n' +
               '👉 Tap the option you prefer on this page.'
             : kind === 'uid'
             ? (mode === 'mixed'
-              ? "✅ Payment confirmed! We're working on your order.\n\n" +
+              ? `✅ Payment confirmed! ${say.EN(off, "We're working on your order", "we'll deliver it")}\n\n` +
                 "We don't need your password. We'll let you know here as soon as it's ready."
               : mode === 'group'
-              ? `✅ Payment confirmed! We'll send ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}.\n\n` +
+              ? `✅ Payment confirmed! ${say.EN(off, "We'll send", "we'll send", ` ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}`)}\n\n` +
                 "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
               : mode === 'user'
-              ? `✅ Payment confirmed! We're on your order: we'll send ${what} to your Roblox username${epicId ? ` "${epicId}"` : ''}.\n\n` +
+              ? `✅ Payment confirmed! ${say.EN(off, "We're on your order: we'll send", "we'll send", ` ${what} to your Roblox username${epicId ? ` "${epicId}"` : ''}`)}\n\n` +
                 "We don't need your password: you don't have to do anything else. We'll let you know here as soon as they're in your account."
               : mode === 'pass'
-              ? "✅ Payment confirmed! We're buying your Roblox Gamepass.\n\n" +
+              ? `✅ Payment confirmed! ${say.EN(off, "We're buying", "we'll buy", ' your Roblox Gamepass')}\n\n` +
                 "Keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days. We don't need your password."
               : mode === 'key'
-              ? `✅ Payment confirmed! We'll leave the link to activate ${what} (3 months) right here shortly.\n\n` +
+              ? `✅ Payment confirmed! ${say.EN(off, "We'll leave", "we'll leave", ` the link ${off ? `for ${what} right here` : `to activate ${what} (3 months) right here shortly`}`)}\n\n` +
                 `${NITRO.EN.steps}\n\n${NITRO.EN.rules}\n\nWe don't need your account or your password.`
               : mode === 'server'
-              ? `✅ Payment confirmed! We're applying ${what}${link ? ` to your server (${link})` : ' to your server'}.\n\n` +
+              ? `✅ Payment confirmed! ${say.EN(off, "We're applying", "we'll apply", ` ${what} to your server${link ? ` (${link})` : ''}`)}\n\n` +
                 "Keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you. We don't need your password."
-              : `✅ Payment confirmed! We're loading ${what}${uid ? ` to your ${idName(group, 1)} "${uid}"` : ` to your ${idName(group, 1)}`}.\n\n` +
+              : `✅ Payment confirmed! ${say.EN(off, "We're loading", "we'll load", ` ${what} to your ${idName(group, 1)}${uid ? ` "${uid}"` : ''}`)}\n\n` +
                 "We don't need your password or any access: you don't have to do anything else. We'll let you know here as soon as it's done.")
             : kind === 'gift'
             ? `🎁 We'll send ${GIFT.EN.will(items, group)} as a gift ${epicId ? `to your Epic ID "${epicId}"` : 'in Fortnite'}.\n\n` +
               '👉 Not friends with us yet? Add one of our bots: KIDSTORE0001 to KIDSTORE0020.\n\n' +
-              'Epic requires 48 h of friendship. If they have passed, you\'ll get it today: keep "Receive gifts" turned on in Fortnite.' +
+              `Epic requires 48 h of friendship. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${off.when}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
               (rest ? "\n\nThe rest of your order goes separately: we'll let you know here." : '')
             : `To load ${what} we need to log in to ${pick(ACCOUNT.EN, kind, games.map(epic))}.\n\n${SAFE.EN}`,
         club_code: ({ off }) =>
@@ -405,8 +411,8 @@ const T = {
             (already ? "If you already sent us the access to that account, you don't need to do anything else. If not yet:\n\n" : '') +
             `${SAFE.EN}\n\n` +
             (some ? 'Would you rather get your money back for what\'s missing?' : 'Would you rather get your money back?') + ' Message us right here.',
-        access: ({ kind, games }) =>
-            "🔒 We received your access securely. We're on it!\n\n" +
+        access: ({ kind, games, off }) =>
+            `🔒 We received your access securely. ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}\n\n` +
             `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
             `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`,
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
@@ -484,12 +490,17 @@ export function perItemLines(items = [], lang = 'ES') {
     return seen.size > 1 ? out : [];
 }
 
+// Mensajes que prometen algo que hace una persona: con la tienda cerrada dicen cuándo.
+const BY_HAND = ['received', 'confirmed', 'access', 'club_code', 'new_proof'];
+
 /**
  * Agrega un mensaje automático al chat del pedido. Usa `db` para ir dentro de una transacción.
  * @param {number} orderId id interno del pedido
  * @param {keyof typeof T.ES} key
+ * @param {{ shot?: boolean|number, amount?: number|null, currency?: string, alone?: boolean }} [o]
+ *   alone: todo el pedido se entrega solo (autoDelivery.js → deliversAlone), también de madrugada: no se habla del horario.
  */
-export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN' } = {}) {
+export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN', alone = false } = {}) {
     const r = await db.query(
         `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, COALESCE(o.form_data->>'gameName', o.form_data->>'epicUser') AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
@@ -532,7 +543,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         epicId: many ? '' : o.epic_id,
         uid: many ? '' : o.uid,
         link: many ? '' : o.link,
-        off: ['received', 'club_code', 'new_proof'].includes(key) ? offHoursInfo(lang) : null,
+        off: BY_HAND.includes(key) && !alone ? offHoursInfo(lang) : null,
         shot,
         amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${Number(amount).toFixed(2)}` : '',
         club,

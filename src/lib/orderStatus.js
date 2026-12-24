@@ -6,6 +6,7 @@ import { orderStatusEmail } from '../emails/templates.js';
 import { deleteObject } from './storage.js';
 import { deliveryKind, clubCodeOption, directModes } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
+import { offHoursInfo } from './hours.js';
 import { trackUrl } from '../controllers/orders.controller.js';
 import { addMessage, purgeAccess, FINAL_STATUSES } from './chat.js';
 import { activationLinkText } from './activationLink.js';
@@ -18,7 +19,7 @@ export const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
 /** "S/ 45.00" o "$12.50". */
 export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 'S/'} ${Number(n).toFixed(2)}`;
 
-async function notifyStatusChange(order, { shots = 0 } = {}) {
+async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
   const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
   const ids = items.rows.map((i) => i.product_id);
   // Al entregar: recordarle su código del Club o invitarlo a la web automática. Si falla, el correo sale sin eso.
@@ -41,6 +42,7 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
     invite: extras.invite,
     clubCode: extras.clubCode,
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
+    off: order.status === 'processing' && !alone ? offHoursInfo(order.lang === 'EN' ? 'EN' : 'ES') : null,
   });
   if (!mail) return; // "pending": no se avisa
   await sendEmail(order.user_email, mail.subject, mail.html);
@@ -51,19 +53,23 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
  * Guarda el estado nuevo y deja en el chat el aviso, el link, las capturas y el mensaje automático.
  * @param {{ id: number|string, from: string, status: string, note?: string, refundAmount?: number|null,
  *           stored?: { key: string, type: string }[], link?: string|null, onlyFrom?: string, auto?: boolean, onlyRefundAt?: Date|null,
- *           quiet?: boolean }} o
+ *           quiet?: boolean, alone?: boolean, again?: boolean }} o
  *   from: estado anterior · stored: capturas ya guardadas · onlyFrom: solo si el pedido sigue en ese estado
  *   (devuelve null si ya cambió) · auto: lo hizo el sistema (queda en la auditoría) · onlyRefundAt: al reembolsar, solo si
  *   su último reembolso sigue siendo el de esa hora (dos toques o dos administradores a la vez no lo anotan dos veces) ·
- *   quiet: no se le escribe al cliente (pedidos de prueba, repetidos o viejos que se limpian); en su página sí se ve.
+ *   quiet: no se le escribe al cliente (pedidos de prueba, repetidos o viejos que se limpian); en su página sí se ve ·
+ *   alone: al confirmar el pago, todo el pedido se entrega solo: los avisos no dicen «apenas abramos» ·
+ *   again: se rechaza también la otra captura que mandó tras el rechazo (rechazado → rechazado): se le avisa con el motivo
+ *   nuevo, una sola vez aunque se pulse dos veces.
  * @returns {Promise<null | { order: any, changed: boolean, announce: () => void }>} `announce` manda el correo y el
  *   aviso push: se llama al final para no hacer esperar a quien cambió el estado.
  */
-export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false }) {
+export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false, alone = false, again = false }) {
   const refund = status === 'refunded' && refundAmount != null;
   const params = [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount];
   const guards = [];
   if (onlyFrom) { params.push(onlyFrom); guards.push(`status = $${params.length}`); }
+  if (again) guards.push('new_proof_at IS NOT NULL');
   // Se compara al milisegundo: es lo que conserva JavaScript de la fecha.
   if (refund && onlyRefundAt !== undefined) {
     params.push(onlyRefundAt);
@@ -79,7 +85,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
             refunded_at   = CASE WHEN $1::varchar = 'refunded' AND (status <> 'refunded' OR $4::numeric IS NOT NULL) THEN NOW() ELSE refunded_at END,
             refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
             chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END,
-            new_proof_at  = CASE WHEN status <> $1::varchar THEN NULL ELSE new_proof_at END${quiet ? `,
+            new_proof_at  = ${again ? 'NULL' : 'CASE WHEN status <> $1::varchar THEN NULL ELSE new_proof_at END'}${quiet ? `,
             chat_notice_at = NULL -- tampoco el correo de un mensaje anterior que estaba por salir` : ''}
       WHERE id = $2${guards.map((g) => ` AND ${g}`).join('')}
   RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at,
@@ -93,7 +99,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
   );
   const order = result.rows[0];
   if (!order) return null; // ya no estaba en `onlyFrom`
-  const changed = from !== status || refund; // otra devolución del mismo pedido también se le cuenta al cliente
+  const changed = from !== status || refund || again; // otra devolución o un segundo rechazo también se le cuentan al cliente
   const shots = stored.length;
 
   // Chat del pedido: aviso del cambio de estado y, al terminar, se borra el acceso a la cuenta.
@@ -119,7 +125,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
       }
       // Mensaje automático de KidStore con el siguiente paso (ver lib/chatAuto.js).
       const reply = { processing: 'confirmed', delivered: 'delivered', rejected: 'rejected', refunded: 'refunded' }[status];
-      if (reply) await addAutoMessage(order.id, reply, undefined, { shot: shots, amount: refundAmount, currency: order.currency });
+      if (reply) await addAutoMessage(order.id, reply, undefined, { shot: shots, amount: refundAmount, currency: order.currency, alone });
     } catch (err) {
       console.error('❌ Chat: aviso de estado no guardado:', err.message);
     }
@@ -133,7 +139,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
   const announce = () => {
     // Aviso al cliente por correo y push, sin bloquear la respuesta y solo si el estado cambió de verdad.
     if (changed) {
-      if (!quiet) notifyStatusChange(order, { shots }).catch((err) =>
+      if (!quiet) notifyStatusChange(order, { shots, alone }).catch((err) =>
         console.error(`❌ Aviso de estado del pedido #${order.order_id} no enviado:`, err?.message || err),
       );
       // Y aviso push al celular/PC del cliente, si lo activó en la página de su pedido.
@@ -142,7 +148,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
         amount: refundAmount != null ? moneyText(refundAmount, order.currency) : '' });
       if (push) pushToOrder(order.id, push);
       pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
-        ['order_status', JSON.stringify({ orderId: order.order_id, from, to: status, ...(auto ? { auto: true } : {}), ...(quiet ? { silent: true } : {}), ...(refundAmount != null ? { amount: refundAmount } : {}) })]).catch(() => {});
+        ['order_status', JSON.stringify({ orderId: order.order_id, from, to: status, ...(auto ? { auto: true } : {}), ...(quiet ? { silent: true } : {}), ...(again ? { again: true } : {}), ...(refundAmount != null ? { amount: refundAmount } : {}) })]).catch(() => {});
     }
   };
   return { order, changed, announce };

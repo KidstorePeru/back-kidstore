@@ -10,7 +10,9 @@ import { rateLimit } from '../middlewares/rateLimit.middleware.js';
 const router = Router();
 const read = rateLimit({ windowMs: 10 * 60 * 1000, max: 300, message: 'Demasiadas consultas. Espera unos minutos.' });
 // Holgado a propósito: nadie debe quedarse sin registrar su reclamo (cada hoja manda un correo).
-const write = rateLimit({ windowMs: 60 * 60 * 1000, max: 15, message: 'Demasiados envíos seguidos. Espera unos minutos o escríbenos a contacto@kidstoreperu.com.' });
+const write = rateLimit({ windowMs: 60 * 60 * 1000, max: 15, message: {
+    ES: 'Demasiados envíos seguidos. Espera unos minutos o escríbenos a contacto@kidstoreperu.com.',
+    EN: 'Too many submissions in a row. Wait a few minutes or email us at contacto@kidstoreperu.com.' } });
 
 router.get('/complaints/info', read, complaintInfoController);
 router.post('/complaints', write, createComplaintController);

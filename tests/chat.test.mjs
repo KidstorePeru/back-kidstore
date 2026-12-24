@@ -101,6 +101,42 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(info && info.when === 'today at 2:00 PM' && info.joke.length > 10 && /Peru time/.test(info.hours));
 });
 
+test('con la tienda cerrada, los mensajes y el correo dicen cuándo: nada de «ya estamos» ni «hoy mismo»', async () => {
+    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { offHoursInfo } = await import('../src/lib/hours.js');
+    const { orderStatusEmail } = await import('../src/emails/templates.js');
+    const gift = { kind: 'gift', group: 'pases', items: ['Pase de Batalla'], epicId: 'Ana' };
+    const uses = [['confirmed', gift], ['confirmed', { ...gift, items: ['A', 'B'] }], ['access', {}],
+        ...['uid', 'user', 'pass', 'group', 'key', 'server', 'mixed'].map((mode) => ['confirmed', { kind: 'uid', mode, modes: [mode], group: 'rbxusuario', uid: '123', epicId: 'Ana', link: 'discord.gg/x' }])];
+    const NOW = /ya estamos|hoy mismo|en breve|shortly|we're (on|buying|applying|loading|working)|get it today/i;
+    const at = (day, lang) => offHoursInfo(lang, new Date(day)); // hora UTC: Lima son 5 menos
+    // Abierto (mar 10:59 p. m., dom 2:00 p. m.): el texto de siempre.
+    for (const day of ['2026-12-23T03:59:00Z', '2026-12-20T19:00:00Z']) {
+        assert.equal(at(day, 'ES'), null, day);
+        for (const [key, o] of uses) assert.match(autoText(key, { ...o, off: at(day, 'ES') }), /[Yy]a estamos|hoy mismo|En breve|Te enviamos/);
+    }
+    // Cerrado: a las 11 p. m. en punto (lun, vie, sáb, dom), de madrugada y el domingo por la mañana.
+    for (const [day, es, en] of [
+        ['2026-12-22T04:00:00Z', 'mañana a las 9:00 a. m.', 'tomorrow at 9:00 AM'], ['2026-12-19T04:00:00Z', 'mañana a las 2:00 p. m.', 'tomorrow at 2:00 PM'],
+        ['2026-12-20T04:00:00Z', 'mañana a las 2:00 p. m.', 'tomorrow at 2:00 PM'], ['2026-12-21T04:00:00Z', 'mañana a las 9:00 a. m.', 'tomorrow at 9:00 AM'],
+        ['2026-12-22T07:00:00Z', 'hoy a las 9:00 a. m.', 'today at 9:00 AM'], ['2026-12-20T16:00:00Z', 'hoy a las 2:00 p. m.', 'today at 2:00 PM'],
+    ]) {
+        for (const [key, o] of uses) {
+            const a = autoText(key, { ...o, off: at(day, 'ES') }), b = autoText(key, { ...o, lang: 'EN', off: at(day, 'EN') });
+            assert.ok(a.includes(`${es}, apenas abramos`) && !NOW.test(a), `${day} ${o.mode || key}: ${a}`);
+            assert.ok(b.includes(`${en}, as soon as we open`) && !NOW.test(b), `${day} ${o.mode || key}: ${b}`);
+            assert.ok(!/undefined|null|\.\.|  /.test(a + b), a + b);
+        }
+        for (const o of [{ proof: true, kind: 'gift' }, { proof: true, kind: 'uid', modes: ['uid'] }, { proof: true, kind: 'uid', modes: ['key'] }, {}]) {
+            const mail = (lang, off) => orderStatusEmail({ orderId: 9, status: 'processing', ...o, lang, off }).html;
+            assert.ok(mail('ES', at(day, 'ES')).includes(es) && !/te llega hoy|[Yy]a estamos|En breve/.test(mail('ES', at(day, 'ES'))), `${day} ${o.modes || o.kind}`);
+            assert.ok(mail('EN', at(day, 'EN')).includes(en) && !/get it today|shortly|are working|We're preparing/.test(mail('EN', at(day, 'EN'))), `${day} ${o.modes || o.kind}`);
+            assert.match(mail('ES', null), /te llega hoy|ya estamos|Ya estamos|En breve/);
+        }
+    }
+    assert.ok(autoText('confirmed', { ...gift, items: ['A', 'B'], off: at('2026-12-22T04:00:00Z', 'ES') }).includes('te los enviamos mañana'));
+});
+
 test('correo con los enlaces de los pedidos: escapa y lista cada pedido', async () => {
     const { trackLinksEmail } = await import('../src/emails/templates.js');
     const m = trackLinksEmail({ lang: 'ES', orders: [

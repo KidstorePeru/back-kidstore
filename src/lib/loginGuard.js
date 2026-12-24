@@ -49,7 +49,7 @@ export const isLocked = (key, now = Date.now()) => {
     const f = fails.get(key);
     return !!f && f.resetAt > now && f.count >= MAX_FAILS;
 };
-/** Apunta el intento ANTES de comprobar la contraseña (si no, mil a la vez pasarían todos). giveBack() lo devuelve. */
+/** Apunta el intento ANTES de comprobar la contraseña (si no, mil a la vez pasarían todos). */
 export function takeTry(key, now = Date.now()) {
     let f = fails.get(key);
     if (!f || f.resetAt <= now) { f = { count: 0, resetAt: now + WINDOW_MS }; fails.set(key, f); }

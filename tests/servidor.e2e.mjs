@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,8 +56,8 @@ async function call(path, { method = 'GET', body, admin = false, token, ip = new
 const post = (path, body, o = {}) => call(path, { method: 'POST', body, ...o });
 const mails = (to) => readdirSync(MAIL).filter((f) => f.includes(to)).sort().map((f) => {
     const html = readFileSync(join(MAIL, f), 'utf8');
-    return { subject: html.match(/Asunto: (.*) -->/)[1], html };
-});
+    return { subject: html.match(/Asunto: (.*) -->/)?.[1], html };
+}).filter((m) => m.subject && m.html.includes('</html>')); // uno a medio escribir todavía no cuenta
 const one = async (sql, params) => (await pool.query(sql, params)).rows[0];
 
 let num = 500_000, seed = 0;
@@ -175,6 +176,17 @@ test('una captura que no se puede abrir o ilegible no vale, y no queda ningún p
     assert.equal((await one('SELECT COUNT(*)::int AS n FROM orders')).n, before);
 });
 
+test('cada error al guardar el pedido lleva su código, con el texto en español de siempre', async () => {
+    const said = async (b) => { const r = await post('/orders', b); return [r.status, r.code, r.error]; };
+    assert.deepEqual(await said(body({ email: 'ana@' })), [400, 'BAD_EMAIL', 'Email y orden son requeridos.']);
+    assert.deepEqual(await said({ email: 'ana@example.com' }), [400, 'INCOMPLETE', 'Email y orden son requeridos.']);
+    assert.deepEqual(await said(body({ items: [] })), [400, 'INCOMPLETE', 'Datos del pedido incompletos.']);
+    assert.deepEqual(await said(body({ proof: 'aG9sYQ==' })), [400, 'BAD_PROOF', 'La imagen del comprobante no es válida.']);
+    assert.deepEqual(await said(body({ proof: null })), [400, 'PROOF_REQUIRED', 'Sube la captura de tu pago para confirmar el pedido.']);
+    const lost = await post('/orders/track/resend', { email: 'x' });
+    assert.deepEqual([lost.status, lost.code, lost.error], [400, 'BAD_EMAIL', 'Escribe un correo válido.']);
+});
+
 test('C6: captura repetida, número repetido y pedido con el correo de otra cuenta se marcan en el panel', async () => {
     await pool.query('INSERT INTO users (username, email, password) VALUES ($1, $2, $3)', ['duena', 'Duena@example.com', await bcrypt.hash('clave-segura', 4)]);
     const same = b64(jpg({ seed: 251, size: 900 }));
@@ -224,6 +236,24 @@ test('la lista del panel: todos por defecto; por id, por días, por texto y por 
     const page = await ids('limit=3');
     assert.equal(page.length, 3);
     assert.ok((await ids(`limit=3&before=${o.dbId}`)).every((x) => x < o.dbId));
+});
+
+test('?days= trae también lo viejo que espera algo: mensajes sin leer, una reseña por revisar o un reembolso de esos días', async () => {
+    const old = async (email, sql) => { const o = await buy({ email }); await setStatus(o.dbId, 'cancelled', { notify: false }); await pool.query(`UPDATE orders SET created_at = NOW() - INTERVAL '200 days'${sql} WHERE id = $1`, [o.dbId]); return o.dbId; };
+    const quiet = await old('viejo1@example.com', ''), wrote = await old('viejo2@example.com', ''), review = await old('viejo3@example.com', '');
+    const back = await old('viejo4@example.com', `, status = 'refunded', refunded_at = NOW() - INTERVAL '20 days', refund_amount = 5`);
+    await pool.query(`INSERT INTO order_messages (order_id, sender, kind, body) VALUES ($1, 'customer', 'text', 'hola')`, [wrote]);
+    await pool.query(`INSERT INTO order_reviews (order_id, rating, consent, status) VALUES ($1, 5, TRUE, 'pending')`, [review]);
+    const has = async (days) => { const { orders } = await call(`/admin/orders?days=${days}`, { admin: true }); return [quiet, wrote, review, back].map((id) => orders.some((o) => o.id === String(id))); };
+    assert.deepEqual(await has(30), [false, true, true, true]);
+    assert.deepEqual(await has(7), [false, true, true, false], 'reembolsado fuera de esos días');
+    await call(`/admin/orders/${wrote}/messages?seen=1`, { admin: true });
+    await pool.query('DELETE FROM order_reviews WHERE order_id = $1', [review]);
+    assert.deepEqual(await has(30), [false, false, false, true], 'leído y revisada: ya no esperan nada');
+    const fresh = await buy();
+    assert.equal((await listed(fresh.dbId)).chatUnread, 0, 'la captura del pago no es un mensaje sin leer');
+    await post(`/orders/track/${fresh.token}/messages`, { text: '¿ya?' });
+    assert.equal((await listed(fresh.dbId)).chatUnread, 1);
 });
 
 /* ── Chat ────────────────────────────────────────────────────────────────── */
@@ -315,6 +345,32 @@ test('pago rechazado y el cliente manda otra captura: se marca, se le confirma u
     assert.equal((await setStatus(o.dbId, 'payment_review', { from: 'rejected' })).status, 200);
     assert.equal((await listed(o.dbId)).newProof, undefined);
     assert.equal((await call(path)).newProof, false);
+});
+
+test('la otra captura tampoco vale: se rechaza de nuevo en un solo paso, con su motivo, y se avisa una vez', async () => {
+    const o = await buy({ email: 'segundo.rechazo@example.com' }), path = `/orders/track/${o.token}/messages`;
+    const news = async () => ({ mails: mails('segundo.rechazo').filter((m) => /No pudimos confirmar/.test(m.subject)).length,
+        ...(await one(`SELECT COUNT(*) FILTER (WHERE kind = 'status' AND body = 'rejected')::int AS said, COUNT(*) FILTER (WHERE meta->>'auto' = 'rejected')::int AS auto FROM order_messages WHERE order_id = $1`, [o.dbId])),
+        ...(await one(`SELECT COUNT(*)::int AS logged FROM admin_audit WHERE action = 'order_status' AND detail->>'orderId' = $1 AND detail->>'to' = 'rejected'`, [String(o.orderId)])) });
+    await setStatus(o.dbId, 'rejected', { from: 'payment_review', note: 'No se ve el monto' });
+    // Sin otra captura, repetirlo no le escribe otra vez.
+    assert.equal((await setStatus(o.dbId, 'rejected', { from: 'rejected', note: 'No se ve el monto' })).status, 200);
+    await until(async () => (await news()).mails === 1);
+    assert.deepEqual(await news(), { mails: 1, said: 1, auto: 1, logged: 1 });
+    await post(path, { image: { data: b64(jpg({ seed: 71 })) } });
+    // Dos toques a la vez.
+    const twice = await Promise.all([1, 2].map(() => setStatus(o.dbId, 'rejected', { from: 'rejected', note: 'Es de otro pedido' })));
+    assert.ok(twice.some((r) => r.status === 200) && twice.every((r) => r.status === 200 || r.code === 'STATE_CHANGED'), JSON.stringify(twice));
+    await until(async () => (await news()).mails === 2);
+    await sleep(200);
+    assert.deepEqual(await news(), { mails: 2, said: 2, auto: 2, logged: 2 });
+    assert.ok(mails('segundo.rechazo').some((m) => m.html.includes('Es de otro pedido')));
+    const chat = await call(path);
+    assert.deepEqual([chat.newProof, chat.order.status, (await listed(o.dbId)).statusNote, (await listed(o.dbId)).newProof], [false, 'rejected', 'Es de otro pedido', undefined]);
+    assert.deepEqual((await one(`SELECT detail FROM admin_audit WHERE action = 'order_status' ORDER BY id DESC LIMIT 1`)).detail, { orderId: o.orderId, from: 'rejected', to: 'rejected', again: true });
+    // Y puede mandar otra: vuelve a la cola.
+    await post(path, { image: { data: b64(jpg({ seed: 72 })) } });
+    assert.equal((await listed(o.dbId)).newProof, true);
 });
 
 test('C4: tras «ya lo recibí» puede reabrir el chat con un problema durante 48 h', async () => {
@@ -536,6 +592,18 @@ test('C8 y C9: entradas al panel y registro de movimientos', async () => {
     const { html } = mails('equipo.prueba').find((m) => /Entraron a tu panel/.test(m.subject));
     assert.ok(html.includes('190.12.3.4') && !html.includes('<b>x</b>') && !html.includes('malo.com'));
 
+    // Aunque acabe de salir el de «prueban contraseñas»: que alguien ya la sepa va aparte, una vez por hora.
+    const urgent = /Alguien sabe tu contraseña del panel: cámbiala ya/;
+    for (const extra of [{ knowsPassword: 'sí' }, { knowsPassword: true }, { knowsPassword: true }]) await post('/admin/login-alert', { kind: 'blocked', ip: '190.12.3.5', device: 'Chrome en Android', ...extra }, { admin: true });
+    assert.ok(await until(() => count(urgent)));
+    await sleep(100);
+    assert.deepEqual([count(urgent), count(/probando contraseñas/)], [1, 1]);
+    const steps = mails('equipo.prueba').find((m) => urgent.test(m.subject)).html;
+    for (const t of ['No entró', 'ADMIN_PASSWORD', '190.12.3.5', 'código de 6 cifras']) assert.ok(steps.includes(t), t);
+    assert.equal((await call('/admin/audit?limit=1', { admin: true })).entries[0].detail.knowsPassword, true);
+    assert.equal((await call('/admin/audit?limit=3', { admin: true })).entries[2].detail.knowsPassword, undefined);
+    await pool.query(`DELETE FROM admin_audit WHERE id IN (SELECT id FROM admin_audit ORDER BY id DESC LIMIT 3)`);
+
     const page = await call('/admin/audit?limit=3', { admin: true });
     assert.equal(page.entries.length, 3);
     assert.equal(page.hasMore, true);
@@ -553,7 +621,20 @@ test('C10: equipos que reciben los avisos del panel', async () => {
     await pool.query(`INSERT INTO push_subscriptions (audience, order_id, endpoint, p256dh, auth) SELECT 'customer', MAX(id), 'https://fcm.googleapis.com/c', 'p', 'a' FROM orders`);
     const { devices } = await call('/admin/push/devices', { admin: true });
     assert.deepEqual(devices.map((d) => d.label).sort(), ['Chrome en Android', 'Chrome en Windows', 'Safari en iPhone']);
-    assert.deepEqual(Object.keys(devices[0]).sort(), ['createdAt', 'id', 'label', 'lastOkAt']);
+    assert.deepEqual(Object.keys(devices[0]).sort(), ['createdAt', 'id', 'label', 'lastOkAt', 'seenAt']);
+    // Cuál es el equipo que mira la lista: manda la huella de su dirección de avisos, y su dirección no vuelve.
+    const print = (label) => createHash('sha256').update(`https://fcm.googleapis.com/${label}`).digest('hex');
+    const mine = await call(`/admin/push/devices?me=${print('Safari en iPhone')}`, { admin: true });
+    assert.deepEqual(mine.devices.filter((d) => d.current).map((d) => d.label), ['Safari en iPhone']);
+    assert.ok(!JSON.stringify(mine).includes('googleapis'));
+    for (const bad of ['', 'zz', 'a'.repeat(64), '%00', `${print('Safari en iPhone')}&me=x`]) assert.ok((await call(`/admin/push/devices?me=${bad}`, { admin: true })).devices.every((d) => !d.current), bad);
+    // Abrir el panel otra vez no cambia cuándo se activó: solo cuándo se usó.
+    const { saveSubscription } = await import('../src/lib/push.js');
+    await pool.query(`UPDATE push_subscriptions SET created_at = '2026-01-02T03:04:05Z', seen_at = NULL WHERE label = 'Safari en iPhone'`);
+    assert.equal(await saveSubscription({ endpoint: 'https://fcm.googleapis.com/Safari en iPhone', p256dh: 'p', auth: 'a' }, { audience: 'admin', label: 'Safari en iPhone' }), false, 'ya estaba');
+    const phone = (await call('/admin/push/devices', { admin: true })).devices.find((d) => d.label === 'Safari en iPhone');
+    assert.equal(phone.createdAt, '2026-01-02T03:04:05.000Z');
+    assert.ok(Date.now() - Date.parse(phone.seenAt) < 10_000);
     const del = (id) => call(`/admin/push/devices/${id}`, { method: 'DELETE', admin: true });
     assert.equal((await del(devices[0].id)).status, 200);
     assert.equal((await del(devices[0].id)).status, 404);
@@ -593,7 +674,7 @@ test('C5: cambiar el correo pide la contraseña y avisa al correo anterior', asy
     assert.equal(reg.status, 201, reg.error);
     const verifyToken = await verified('nuevo.dueno@example.com', 'email-change');
     const put = (extra) => call('/auth/update-profile', { method: 'PUT', token: reg.token, body: { newEmail: 'nuevo.dueno@example.com', verifyToken, ...extra } });
-    assert.deepEqual(await put().then((r) => [r.status, r.code]), [400, 'PASSWORD_REQUIRED']);
+    assert.deepEqual(await put().then((r) => [r.status, r.code, /Recarga la página/.test(r.error)]), [400, 'PASSWORD_REQUIRED', true]);
     assert.deepEqual(await put({ currentPassword: 'otra-cosa' }).then((r) => [r.status, r.code]), [400, 'PASSWORD_WRONG']);
     assert.deepEqual(await put({ currentPassword: 'A'.repeat(300) }).then((r) => [r.status, r.code]), [400, 'PASSWORD_WRONG']);
     const ok = await put({ currentPassword: password }); // el código del correo nuevo sigue valiendo

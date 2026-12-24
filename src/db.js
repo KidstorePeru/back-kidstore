@@ -313,6 +313,8 @@ async function prepare() {
             CREATE UNIQUE INDEX IF NOT EXISTS uq_push_subscriptions
                 ON push_subscriptions(audience, endpoint, (COALESCE(order_id, 0)));
             CREATE INDEX IF NOT EXISTS idx_push_subscriptions_order ON push_subscriptions(order_id) WHERE order_id IS NOT NULL;
+            -- Última vez que ese equipo abrió la web (created_at es cuándo activó los avisos y ya no cambia).
+            ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ;
 
             -- Entregas automáticas (dic 2026, ver lib/autoDelivery.js): una fila por unidad comprada al proveedor.
             --   queued → sending → processing → completed | failed (no llegó y no se cobró)

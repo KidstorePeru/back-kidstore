@@ -31,7 +31,10 @@ test('el código correcto entrega un token; el token es de un solo uso y solo pa
     const email = 'cliente.prueba@example.com';
     assert.equal((await call(sendVerificationController, { email, purpose: 'register', username: 'cliente_1' })).statusCode, 200);
     // Pedir otro código antes de 60 s: no.
-    assert.equal((await call(sendVerificationController, { email, purpose: 'register' })).statusCode, 429);
+    const again = await call(sendVerificationController, { email, purpose: 'register' });
+    assert.deepEqual([again.statusCode, again.body.code, again.body.error], [429, 'WAIT', 'Debes esperar 60 segundos antes de solicitar un nuevo código.']);
+    assert.ok(again.body.retryAfter > 0 && again.body.retryAfter <= 60 && again.headers['Retry-After'] === again.body.retryAfter);
+    assert.match((await call(sendVerificationController, { email, purpose: 'register', lang: 'EN' })).body.error, /^Please wait 60 seconds/);
 
     const code = lastCode(email);
     const wrong = code === '123456' ? '654321' : '123456';
@@ -48,6 +51,17 @@ test('el código correcto entrega un token; el token es de un solo uso y solo pa
     // El dueño del token sí; una sola vez.
     assert.ok(consumeVerifiedEmail(email, token, 'register'));
     assert.equal(consumeVerifiedEmail(email, token, 'register'), false);
+});
+
+test('correo mal escrito: se dice en el idioma de la web y con su código', async () => {
+    const { validateVerificationRequest } = await import('../src/middlewares/verificationValidator.middleware.js');
+    const say = (body) => { const res = fakeRes(); let ok = false; validateVerificationRequest({ body }, res, () => { ok = true; }); return ok ? 'pasa' : [res.statusCode, res.body.code, res.body.error]; };
+    assert.deepEqual(say({ email: 'ana@' }), [400, 'BAD_EMAIL', 'Debe ser un email válido.']);
+    assert.deepEqual(say({ email: 'ana@', lang: 'EN' }), [400, 'BAD_EMAIL', 'Enter a valid email.']);
+    assert.deepEqual(say({ email: { a: 1 }, lang: 'EN' }), [400, 'BAD_EMAIL', 'Enter a valid email.']);
+    assert.deepEqual(say({}), [400, 'BAD_EMAIL', 'El email es requerido.']);
+    assert.deepEqual(say({ email: '', lang: 'en' }), [400, 'BAD_EMAIL', 'Enter your email.']);
+    assert.equal(say({ email: 'ana@example.com', lang: 'EN' }), 'pasa');
 });
 
 test('un saludo con texto libre no entra al correo (solo usuarios con formato válido)', async () => {

@@ -106,7 +106,7 @@ export const saveOrderController = async (req, res) => {
     const email = cleanEmail(req.body?.email);
 
     if (!email || !order || email.length > 255 || !EMAIL_RE.test(email)) {
-        return res.status(400).json({ success: false, error: 'Email y orden son requeridos.' });
+        return res.status(400).json({ success: false, code: order ? 'BAD_EMAIL' : 'INCOMPLETE', error: 'Email y orden son requeridos.' });
     }
     const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
     const say = (es, en) => (lang === 'EN' ? en : es);
@@ -115,7 +115,7 @@ export const saveOrderController = async (req, res) => {
     const orderId = Number(order.orderId);
     if (!rawItems.length || rawItems.length > 100 || !Number.isFinite(total) || total < 0 || total > MAX_AMOUNT
         || !Number.isInteger(orderId) || orderId < 1 || orderId > MAX_INT || !order.paymentMethod) {
-        return res.status(400).json({ success: false, error: 'Datos del pedido incompletos.' });
+        return res.status(400).json({ success: false, code: 'INCOMPLETE', error: 'Datos del pedido incompletos.' });
     }
     // Cada método tiene su moneda (Yape en dólares no existe). Un método o una moneda retirados (Bizum, EUR) tampoco pasan.
     const method = payMethod(order.paymentMethod);
@@ -155,7 +155,7 @@ export const saveOrderController = async (req, res) => {
     let proof = null;
     if (order.proof) {
         proof = parseProof(order.proof, { sides: MIN_PROOF_SIDES });
-        if (proof.error) return res.status(400).json({ success: false, error: proof.error });
+        if (proof.error) return res.status(400).json({ success: false, code: 'BAD_PROOF', error: proof.error });
     } else {
         let needs = false;
         try {
@@ -396,7 +396,7 @@ export const resendTrackLinksController = async (req, res) => {
     const email = cleanEmail(req.body?.email).slice(0, 200);
     const lang = String(req.body?.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
     if (!EMAIL_RE.test(email)) {
-        return res.status(400).json({ success: false, error: lang === 'EN' ? 'Enter a valid email.' : 'Escribe un correo válido.' });
+        return res.status(400).json({ success: false, code: 'BAD_EMAIL', error: lang === 'EN' ? 'Enter a valid email.' : 'Escribe un correo válido.' });
     }
     // Respuesta inmediata e igual para todos; el envío sigue en segundo plano.
     res.status(200).json({ success: true });
