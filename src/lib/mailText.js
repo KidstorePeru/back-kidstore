@@ -26,12 +26,15 @@ export function maskMail(raw) {
     return /^[\w.+-]{1,64}@/.test(s) && MAIL_HOSTS.test(s) ? `${s.slice(0, 2)}•••${s.slice(s.indexOf('@')).toLowerCase()}` : '';
 }
 
+// Un ID es solo números (o hexadecimal): «Llama al 999888777» no lo es.
+const ID = /^[\da-f\s()-]+$/i;
+
 /** Datos de la entrega que salen en el correo del cliente: { campo: valor seguro }. Notas y enlaces, nunca (los ve en su pedido). */
 export function clientFields(formData = {}) {
     const out = {};
     for (const [k, v] of Object.entries(formData)) {
         if (['notes', 'name', 'phone', 'email', 'link'].includes(k) || typeof v !== 'string') continue;
-        const safe = k === 'gameAccount' && v.includes('@') ? maskMail(v) : shortValue(v, { digits: k === 'uid' || k === 'server' });
+        const safe = k === 'gameAccount' && v.includes('@') ? maskMail(v) : shortValue(v, { digits: (k === 'uid' || k === 'server') && ID.test(v) });
         if (safe) out[k] = safe;
     }
     return out;

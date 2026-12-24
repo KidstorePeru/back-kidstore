@@ -156,9 +156,9 @@ export async function messageByClientId(orderId, clientId) {
     return r.rows[0] ? Number(r.rows[0].id) : null;
 }
 
-/** Productos del pedido, con su nombre. */
+/** Productos del pedido, con su nombre y el servidor que eligió (si lo pide). */
 export async function orderItems(orderId, db = pool) {
-    const r = await db.query('SELECT product_id AS id, name FROM order_items WHERE order_id = $1 ORDER BY order_items.id', [orderId]);
+    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
     return r.rows;
 }
 /** Solo sus códigos (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
@@ -166,19 +166,26 @@ export const orderProductIds = async (orderId) => (await orderItems(orderId)).ma
 
 /* ── Acceso a las cuentas: cuántas hacen falta y cuáles llegaron ───────────── */
 
+// Una cuenta de League of Legends es de LAN o de LAS: con las dos en el pedido, son dos cuentas.
+const accountServer = ({ id, server }) => (gameOf(id) === 'lol' && (server === 'LAN' || server === 'LAS') ? server : '');
+const accountKey = (item) => `${gameOf(item.id) || 'fortnite'}${accountServer(item)}`;
+/** Nombre con el que se anota de qué producto es un acceso: «1.380 RP», y en League of Legends «1.380 RP · LAN». */
+const accountLabel = (item) => { const name = cleanLine(item.name, 80), server = accountServer(item); return name && server ? `${name} · ${server}` : name; };
+
 /**
- * Cuentas que pide el pedido: una por juego, no por producto ni por unidad. Los regalos de Fortnite y lo que se entrega
- * sin acceso no piden ninguna. Igual en el front: components/orders/access.ts.
- * @param {{ id: string, name: string }[]} items
- * @returns {{ game: string, ids: string[], names: string[] }[]}
+ * Cuentas que pide el pedido: una por juego (en League of Legends, una por servidor), no por producto ni por unidad. Los
+ * regalos de Fortnite y lo que se entrega sin acceso no piden ninguna. Igual en el front: components/orders/access.ts.
+ * @param {{ id: string, name: string, server?: string | null }[]} items
+ * @returns {{ game: string, server?: string, ids: string[], names: string[] }[]}
  */
 export function accountsOf(items) {
     const out = new Map();
-    for (const { id, name } of items) {
+    for (const item of items) {
+        const { id } = item;
         if (!needsAccess(deliveryKind([id]))) continue;
-        const game = gameOf(id) || 'fortnite';
-        if (!out.has(game)) out.set(game, { game, ids: [], names: [] });
-        const a = out.get(game), label = cleanLine(name, 80);
+        const key = accountKey(item), server = accountServer(item);
+        if (!out.has(key)) out.set(key, { game: gameOf(id) || 'fortnite', ...(server ? { server } : {}), ids: [], names: [] });
+        const a = out.get(key), label = accountLabel(item);
         if (!a.ids.includes(id)) a.ids.push(id);
         if (label && !a.names.includes(label)) a.names.push(label);
     }
@@ -204,14 +211,15 @@ export function accountsLeft(accounts, sent, { moved = 0, clubCode = false } = {
 
 /**
  * Guarda el acceso, una vez por cada cuenta para la que vale, y dice qué falta. `productIds`: para qué productos es, como lo
- * manda el navegador (solo cuentan los de este pedido; si no hay ninguno, se guarda sin producto). Con el pedido bloqueado: dos envíos a la vez se cuentan uno tras otro.
+ * manda el navegador («lol-1380-rp@LAN» si la cuenta es de un servidor; solo cuentan los de este pedido; si no hay ninguno, se guarda sin producto). Con el pedido bloqueado: dos envíos a la vez se cuentan uno tras otro.
  * @returns {Promise<{ id: number, items: string[], got: string[][], first: boolean, news: boolean, left: number, open: string[][] }>}
  *   items: lo que quedó anotado en cada mensaje; got y open: productos de cada cuenta que llegó y que falta (open vacío
  *   si no se sabe cuál); first: no había ninguno; news: es de una cuenta que faltaba
  */
 export const addAccess = (orderId, secret, productIds = [], db = pool) => withLockedOrder(orderId, db, async (client) => {
     const products = await orderItems(orderId, client), accounts = accountsOf(products);
-    const forAccounts = accounts.filter((a) => a.ids.some((id) => productIds.includes(id)));
+    const ref = (p) => (accountServer(p) ? `${p.id}@${accountServer(p)}` : p.id), sentFor = products.filter((p) => productIds.includes(ref(p)));
+    const forAccounts = accounts.filter((a) => sentFor.some((p) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '')));
     const r = await client.query(
         `SELECT id, kind, meta->>'item' AS item, meta->>'auto' AS auto
            FROM order_messages
@@ -222,7 +230,7 @@ export const addAccess = (orderId, secret, productIds = [], db = pool) => withLo
     const sent = rows.filter((m) => m.kind === 'access');
     const o = { moved: rows.findLast((m) => m.auto === 'via_account')?.id ?? 0, clubCode: rows.some((m) => m.kind !== 'access' && !m.auto) };
     const before = accountsLeft(accounts, sent, o);
-    const added = [], items = forAccounts.map((a) => cleanLine(products.find((p) => a.ids.includes(p.id) && productIds.includes(p.id)).name, 80)).filter(Boolean);
+    const added = [], items = forAccounts.map((a) => accountLabel(sentFor.find((p) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '')))).filter(Boolean);
     for (const item of items.length ? items : [null]) {
         const id = await addMessage(orderId, { sender: 'customer', kind: 'access', secret, meta: item ? { item } : null }, client);
         added.push({ id, item });

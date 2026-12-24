@@ -3,6 +3,7 @@
 import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { rowId } from '../lib/ids.js';
+import { amountText } from '../lib/money.js';
 import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
@@ -348,7 +349,7 @@ export const adminUpdateStatusController = async (req, res) => {
         return res.status(400).json({ success: false, error: 'Escribe cuánto le devolviste.' });
       }
       if (amount > total + 0.005) {
-        return res.status(400).json({ success: false, error: `El reembolso no puede ser mayor que el total del pedido (${Number(total).toFixed(2)}).` });
+        return res.status(400).json({ success: false, error: `El reembolso no puede ser mayor que el total del pedido (${amountText(total)}).` });
       }
       refundAmount = amount;
     }

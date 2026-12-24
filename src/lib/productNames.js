@@ -56,7 +56,7 @@ const AMOUNTS = {
     zzzfotogramas: ['Fotogramas', 'Monochrome'], wwlunita: ['Lunita (Vía Cuenta)', 'Lunite (Via Account)'],
     wwlunitauid: ['Lunita (Vía UID)', 'Lunite (Via UID)'], hoktokens: ['Tokens', 'Tokens'],
     ffdiamantes: ['Diamantes', 'Diamonds'], mldiamantes: ['Diamantes', 'Diamonds'], bsoro: ['de Oro', 'Gold'], sggemas: ['Gemas', 'Gems'],
-    tftcoins: ['TFT Coins', 'TFT Coins'], rlcreditos: ['RL Créditos', 'RL Credits'], rbxusuario: ['Robux', 'Robux'],
+    tftcoins: ['TFT Coins', 'TFT Coins'], lolrp: ['RP', 'RP'], rlcreditos: ['RL Créditos', 'RL Credits'], rbxusuario: ['Robux', 'Robux'],
     rbxrobux: ['Robux', 'Robux'], rbxgrupo: ['Robux', 'Robux'], rbxpass: ['Robux por Gamepass', 'Robux via Gamepass'],
 };
 /** Lo único que un nombre puede añadir al del catálogo: los meses del Club o la región. */

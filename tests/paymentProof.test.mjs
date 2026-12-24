@@ -137,7 +137,7 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     const keys = {
         'cristales-300': 'genshin', 'crononucleos-300': 'genshin', 'bendicion-welkin': 'genshin', 'esquirla-980': 'hsr', 'pase-expreso': 'hsr',
         'fotogramas-60': 'zzz', 'inter-knot-membership': 'zzz', 'lunita-300-cuenta': 'wuwa', 'lunita-300-uid': 'wuwa',
-        'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft',
+        'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft', 'lol-575-rp': 'lol', 'lol-60200-rp': 'lol',
         'ff-341-diamantes': 'freefire', 'ff-pase-booyah': 'freefire', 'ff-tarjeta-semanal': 'freefire', 'ff-tarjeta-mensual': 'freefire', 'bs-540-oro': 'bloodstrike', 'ml-257-diamantes': 'mlbb', 'ml-pase-semanal': 'mlbb', 'sg-800-gemas': 'stumbleguys',
         'creditos-500': 'rocketleague', 'cuenta-500-robux': 'roblox', 'roblox-plus': 'roblox', 'roblox-plus-1000': 'roblox',
         'grupo-1000-robux': 'roblox', 'usuario-1000-robux': 'roblox', 'gamepass-1000': 'roblox', 'discord-nitro-boost-mensual': 'discord', 'discord-nitro-boost-3-meses': 'discord',
@@ -147,6 +147,8 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     // Con acceso a la cuenta: el tipo es la clave del juego
     assert.equal(deliveryKind(['cristales-300', 'crononucleos-60', 'bendicion-welkin']), 'genshin');
     assert.equal(deliveryKind(['lunita-300-cuenta']), 'wuwa');
+    assert.equal(deliveryKind(['lol-575-rp', 'lol-1380-rp']), 'lol');
+    assert.equal(deliveryKind(['lol-575-rp', 'tft-coins-575']), 'multi'); // cada juego pide su acceso, aunque ambos sean de Riot
     assert.equal(deliveryKind(['cuenta-500-robux', 'roblox-plus']), 'roblox');
     assert.equal(deliveryKind(['discord-nitro-boost-mensual']), 'discord');
     assert.equal(deliveryKind(['creditos-500', 'pavos-800']), 'multi'); // dos cuentas aunque ambas sean de Epic

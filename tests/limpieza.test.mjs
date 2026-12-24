@@ -98,6 +98,22 @@ test('correo del pedido al cliente: nada de lo que alguien escribió con mala in
     assert.doesNotMatch(ok, /diego\.perez@gmail/);
 });
 
+test('correo al cliente con productos para cuentas distintas: cada uno con sus datos, y sin nada ajeno', () => {
+    const rp = (server, extra = {}) => ({ id: 'lol-1380-rp', name: '1.380 RP', price: 39.9, quantity: 1, details: { server, platform: 'Riot', ...extra } });
+    const mail = (items, lang = 'ES') => orderClientEmail({ ...order, name: 'Ana', items, lang, formData: { server: 'LAN', platform: 'Riot', epicUser: 'ana_epic' } }).html;
+    const two = mail([rp('LAN'), rp('LAS', { link: 'https://malo.com', gameName: BAD })]);
+    assert.match(two, /Servidor: LAN · Plataforma: Riot/);
+    assert.match(two, /Servidor: LAS · Plataforma: Riot/);
+    assert.equal(two.split('LAN').length, 2); // el cuadro general no repite el del primero…
+    assert.match(two, /ana_epic/); // …pero sí lo que no es de ningún producto
+    assert.doesNotMatch(two.replace(/\u200B/g, ''), /malo\.com|Ganaste/);
+    assert.match(mail([rp('LAN'), rp('LAS')], 'EN'), /Server: LAS · Platform: Riot/);
+    for (const bad of ['Llama al 999888777', 'Yape 987 654 321', 'wa 51999888777']) assert.doesNotMatch(mail([rp('LAN'), rp(bad, { uid: bad })]), /888777|987 654/, bad);
+    for (const id of ['2001', '(2345)', '700123456', '700 123 456', '5f1234567a']) assert.match(mail([rp('LAN'), rp('LAS', { uid: id })]), new RegExp(`UID: ${id.replace(/[()]/g, '\\$&')}`), id);
+    const same = mail([rp('LAN'), { ...rp('LAN'), id: 'lol-575-rp', name: '575 RP' }]);
+    assert.equal(same.split('LAN').length, 2); // todo a la misma cuenta: solo el cuadro general
+});
+
 test('correo al equipo: se lee entero, pero el enlace ajeno no se puede tocar', () => {
     const { subject, html } = orderAdminEmail({ ...order, review: true });
     assert.doesNotMatch(subject, /[\r\n]/);

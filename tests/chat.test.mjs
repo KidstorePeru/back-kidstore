@@ -215,6 +215,12 @@ test('textos automáticos del resto de juegos', async () => {
     assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicrononucleos' }).includes('tus Crononúcleos'));
     assert.ok(autoText('access', { kind: 'genshin' }).includes('no inicies sesión en Genshin Impact'));
     assert.ok(autoText('access', { kind: 'roblox' }).includes('Si Roblox te envía un código'));
+    // League of Legends: con acceso a la cuenta, solo LAN y LAS
+    const lol = autoText('confirmed', { kind: 'lol', group: 'lolrp' });
+    for (const t of ['tus RP de League of Legends', 'cuenta de League of Legends', 'LAN o LAS']) assert.ok(lol.includes(t), t);
+    assert.ok(autoText('confirmed', { kind: 'lol', group: 'lolrp', lang: 'EN' }).includes('your League of Legends RP'));
+    assert.ok(autoText('access', { kind: 'lol' }).includes('no inicies sesión en League of Legends'));
+    assert.ok(autoText('delivered', { kind: 'lol', group: 'lolrp' }).includes('Tus RP ya están en tu cuenta de League of Legends'));
     assert.ok(autoText('confirmed', { kind: 'rocketleague', group: 'rlcreditos' }).includes('cuenta de Epic Games (la que usas en Rocket League)'));
     assert.ok(autoText('confirmed', { kind: 'uid', group: 'hoktokens', uid: '777' }).includes('ID de jugador «777»'));
     for (const [group, es, en, id] of [['ffdiamantes', 'tus Diamantes de Free Fire', 'your Free Fire Diamonds', 'ID de jugador'], ['bsoro', 'tu Oro de Blood Strike', 'your Blood Strike Gold', 'ID de jugador'],

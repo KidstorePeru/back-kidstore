@@ -7,6 +7,7 @@ import { breakLinks, teamText } from '../lib/links.js';
 import { clientFields, mailName } from '../lib/mailText.js';
 import { payMethodName } from '../lib/payMethods.js';
 import { publicName } from '../lib/productNames.js';
+import { amountText } from '../lib/money.js';
 
 /* ─────────────────────────────────────────────────────────────
    Bloques reutilizables
@@ -139,12 +140,12 @@ const FORM_LABELS = {
     ES: {
         epicUser: 'Usuario de Epic Games', gameAccount: 'Cuenta / correo del juego',
         gameName: 'Nombre en el juego', platform: 'Plataforma', riotId: 'Riot ID',
-        uid: 'UID', server: 'Servidor', trainerCode: 'Código de entrenador', discordTag: 'Discord', link: 'Enlace',
+        uid: 'UID', server: 'Servidor', trainerCode: 'Código de entrenador', discordTag: 'Discord', link: 'Enlace', user: 'Cuenta',
     },
     EN: {
         epicUser: 'Epic Games username', gameAccount: 'Game account / email',
         gameName: 'In-game name', platform: 'Platform', riotId: 'Riot ID',
-        uid: 'UID', server: 'Server', trainerCode: 'Trainer code', discordTag: 'Discord', link: 'Link',
+        uid: 'UID', server: 'Server', trainerCode: 'Trainer code', discordTag: 'Discord', link: 'Link', user: 'Account',
     },
 };
 
@@ -183,8 +184,9 @@ export const differentAccounts = (items = []) =>
     && items.filter((i) => i.details && Object.keys(i.details).length).length > 1;
 
 // Fila de producto con miniatura. Cabecera y fila total deben usar colspan="2"
-// para la primera columna (imagen + nombre). withDetails: añade los datos de cuenta de cada producto.
-const itemRows = (items, sym, withDetails = false) => items.map((it, i) => {
+// para la primera columna (imagen + nombre). dataOf: los datos de cuenta que salen bajo cada producto.
+const itemRows = (items, sym, dataOf = () => '') => items.map((it, i) => {
+    const data = dataOf(it);
     const border = i === 0 ? '' : 'border-top:1px solid #e6e9f1;';
     const img = thumbUrl(it.image);
     const thumb = img
@@ -193,8 +195,8 @@ const itemRows = (items, sym, withDetails = false) => items.map((it, i) => {
     return `
     <tr>
       <td width="64" valign="middle" style="padding:12px 0 12px 18px; ${border}">${thumb}</td>
-      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#666c80;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${withDetails && itemDetailsLine(it.details, it.id) ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(itemDetailsLine(it.details, it.id))}</span>` : ''}</td>
-      <td valign="middle" align="right" style="padding:12px 18px 12px 0; font-size:14px; font-weight:700; color:#171b2a; white-space:nowrap; ${border}">${sym} ${(Number(it.price) * Number(it.quantity)).toFixed(2)}</td>
+      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#666c80;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${data ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(data)}</span>` : ''}</td>
+      <td valign="middle" align="right" style="padding:12px 18px 12px 0; font-size:14px; font-weight:700; color:#171b2a; white-space:nowrap; ${border}">${sym} ${amountText(it.price * it.quantity)}</td>
     </tr>`;
 }).join('');
 
@@ -278,7 +280,11 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
     // Nada de lo que escribió quien hizo el pedido sale tal cual: el correo podría ser de otra persona (lib/mailText.js).
     const displayName = name && name !== String(email).split('@')[0] ? mailName(name) : '';
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(L.waText(orderId))}`;
-    const fields = clientFields(formData);
+    // Productos para cuentas distintas (LAN y LAS, dos ID…): cada uno con sus datos. Los datos generales son los del primero.
+    const perItem = differentAccounts(items);
+    const said = new Set(perItem ? items.flatMap((i) => Object.values(i.details ?? {})) : []);
+    const fields = clientFields(Object.fromEntries(Object.entries(formData || {}).filter(([, v]) => !said.has(v))));
+    const dataOf = (it) => Object.entries(clientFields(it.details ?? {})).map(([k, v]) => `${formLabel(lang, k, v, [it])}: ${v}`).join(' · ');
 
     const content = `
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
@@ -308,10 +314,10 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">${L.colProduct}</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">${L.colSubtotal}</td>
           </tr>
-          ${itemRows(items.map((i) => ({ ...i, name: publicName(i, lang) })), 'S/')}
+          ${itemRows(items.map((i) => ({ ...i, name: publicName(i, lang) })), 'S/', perItem ? dataOf : undefined)}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">${L.total}</td>
-            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; white-space:nowrap; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
+            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; white-space:nowrap; border-top:2px solid #d9dde8;">${sym} ${amountText(total)}</td>
           </tr>
         </table>
       </td></tr>
@@ -377,7 +383,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
       <tr><td style="padding:34px 36px 0;">
         ${EYEBROW(review ? 'Nuevo pedido · pago por verificar' : 'Nuevo pedido')}
-        ${H1(`Pedido #${esc(orderId)} · ${sym} ${Number(total).toFixed(2)}`)}
+        ${H1(`Pedido #${esc(orderId)} · ${sym} ${amountText(total)}`)}
         ${review ? LEAD('El cliente subió la captura de su pago. Revísala en el panel (Pedidos) y confirma o rechaza el pago.') : ''}
       </td></tr>
 
@@ -401,10 +407,10 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Subtotal</td>
           </tr>
           ${itemRows(items.map((i) => ({ ...i, name: teamText(nameWithRegion(i)),
-              details: i.details && Object.fromEntries(Object.entries(i.details).map(([k, v]) => [k, teamText(v)])) })), 'S/', differentAccounts(items))}
+              details: i.details && Object.fromEntries(Object.entries(i.details).map(([k, v]) => [k, teamText(v)])) })), 'S/', differentAccounts(items) ? (it) => itemDetailsLine(it.details, it.id) : undefined)}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">Total (${esc(currency)})</td>
-            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; white-space:nowrap; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
+            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; white-space:nowrap; border-top:2px solid #d9dde8;">${sym} ${amountText(total)}</td>
           </tr>
         </table>
       </td></tr>
@@ -445,8 +451,8 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
     </table>`;
 
     return {
-        subject: `${review ? '💳 Pago por verificar · ' : ''}Nuevo pedido #${orderId} · ${teamText(who)} · ${sym} ${Number(total).toFixed(2)}`,
-        html: renderEmail({ preheader: `${teamText(who)} — ${items.length} producto(s) — ${sym} ${Number(total).toFixed(2)}`, content, lang: 'ES' }),
+        subject: `${review ? '💳 Pago por verificar · ' : ''}Nuevo pedido #${orderId} · ${teamText(who)} · ${sym} ${amountText(total)}`,
+        html: renderEmail({ preheader: `${teamText(who)} — ${items.length} producto(s) — ${sym} ${amountText(total)}`, content, lang: 'ES' }),
     };
 }
 
@@ -456,7 +462,7 @@ export function ordersBurstEmail({ orders }) {
     const rows = shown.map((o) => `
           <tr>
             <td style="padding:12px 18px; border-top:1px solid #e6e9f1;">
-              <p style="margin:0; font-size:14px; font-weight:700; color:#171b2a;">#${esc(o.orderId)} · ${currencySymbol(o.currency)} ${Number(o.total).toFixed(2)}</p>
+              <p style="margin:0; font-size:14px; font-weight:700; color:#171b2a;">#${esc(o.orderId)} · ${currencySymbol(o.currency)} ${amountText(o.total)}</p>
               <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#666c80;">${esc(teamText(String(o.customerName || o.email).slice(0, 60)))} · ${esc(payMethodName(o.paymentMethod))}${o.review ? ' · con captura' : ''}</p>
               <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#5e6578;">${esc(teamText((o.items || []).map(nameWithRegion).join(', ').slice(0, 140)))}</p>
             </td>

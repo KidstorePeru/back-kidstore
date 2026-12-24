@@ -4,6 +4,7 @@ import { H1, EYEBROW, LEAD, MUTED } from './templates.js';
 import { BOOK_CODE } from '../lib/complaints.js';
 import { breakLinks } from '../lib/links.js';
 import { mailName } from '../lib/mailText.js';
+import { amountText } from '../lib/money.js';
 
 const T = {
     ES: {
@@ -80,7 +81,7 @@ function sheetTable(row, t, EN, withReply) {
     const s = row.supplier || {};
     // El correo de la copia no está comprobado: lo que escribió el cliente va rotulado y sin enlaces que se puedan tocar.
     const own = (v) => (v ? breakLinks(v) : v);
-    const amount = item.amount === null ? '' : `${currencySymbol(item.currency)} ${Number(item.amount).toFixed(2)}`;
+    const amount = item.amount === null ? '' : `${currencySymbol(item.currency)} ${amountText(item.amount)}`;
     return `
       <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
         <tr><td style="padding:16px 20px;">

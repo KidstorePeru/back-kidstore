@@ -111,3 +111,25 @@ test('acceso recibido: con el Club ya enviado por código no se pide alejarse de
     assert.match(await said('access', [club, cristales], { access }), /Fortnite/);
     assert.match(await said('access', [club, cristales], { club: { code_sent: true, choice: 'club_access', code_last: false }, access }), /Fortnite/);
 });
+
+const rp = (server, id = 'lol-1380-rp', name = '1.380 RP') => ({ id, name, server });
+
+test('League of Legends en LAN y en LAS son dos cuentas, aunque sea el mismo producto', () => {
+    const all = accountsOf([rp('LAN'), rp('LAS'), rp('LAS', 'lol-575-rp', '575 RP')]);
+    assert.deepEqual(all, [
+        { game: 'lol', server: 'LAN', ids: ['lol-1380-rp'], names: ['1.380 RP · LAN'] },
+        { game: 'lol', server: 'LAS', ids: ['lol-1380-rp', 'lol-575-rp'], names: ['1.380 RP · LAS', '575 RP · LAS'] },
+    ]);
+    assert.deepEqual(accountsLeft(all, [{ id: 1, item: '1.380 RP · LAN' }]).open.map((a) => a.server), ['LAS']);
+    assert.equal(accountsLeft(all, [{ id: 1, item: '1.380 RP · LAN' }, { id: 2, item: '575 RP · LAS' }]).left, 0);
+    assert.equal(accountsOf([rp('LAN'), rp('LAN', 'lol-575-rp', '575 RP')]).length, 1);
+    assert.deepEqual(accountsOf([rp('otro')]), [{ game: 'lol', ids: ['lol-1380-rp'], names: ['1.380 RP'] }]);
+    assert.deepEqual(accountsOf([{ id: 'wild-cores-425', name: '425 Wild Cores', server: 'LAN' }])[0].server, undefined); // solo en League of Legends
+});
+
+test('pago confirmado de LAN y LAS: el chat avisa que son dos cuentas', async () => {
+    for (const [lang, two] of [['ES', /son dos cuentas, una de LAN y otra de LAS: envíanos el acceso de cada una/], ['EN', /two accounts, one on LAN and one on LAS/]]) {
+        assert.match(await said('confirmed', [rp('LAN'), rp('LAS')], { lang }), two);
+        assert.doesNotMatch(await said('confirmed', [rp('LAN'), rp('LAN', 'lol-575-rp', '575 RP')], { lang }), two);
+    }
+});

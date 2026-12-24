@@ -18,6 +18,7 @@ export const REVIEW_GAMES = {
     'mobile-legends': 'Mobile Legends',
     'stumble-guys': 'Stumble Guys',
     'team-fight-tactics': 'Teamfight Tactics',
+    'league-of-legends': 'League of Legends',
     discord: 'Discord',
     'rocket-league': 'Rocket League',
 };
@@ -27,7 +28,7 @@ const KEY_TO_SLUG = {
     wildrift: 'wild-rift', marvelrivals: 'marvel-rivals', pokemongo: 'pokemon-go', genshin: 'genshin-impact',
     hsr: 'honkai-star-rail', zzz: 'zenless-zone-zero', wuwa: 'wuthering-waves', hok: 'honor-of-kings',
     freefire: 'free-fire', bloodstrike: 'blood-strike', mlbb: 'mobile-legends', stumbleguys: 'stumble-guys',
-    tft: 'team-fight-tactics', rocketleague: 'rocket-league', roblox: 'roblox', discord: 'discord',
+    tft: 'team-fight-tactics', lol: 'league-of-legends', rocketleague: 'rocket-league', roblox: 'roblox', discord: 'discord',
 };
 // Carpeta de la imagen del producto (/wildrift/…) → slug, para productos fuera del flujo de comprobante.
 const DIR_TO_SLUG = { ...Object.fromEntries(Object.keys(REVIEW_GAMES).map((s) => [s, s])), wildrift: 'wild-rift' };

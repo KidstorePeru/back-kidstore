@@ -8,6 +8,7 @@ import webpush from 'web-push';
 import pool from '../db.js';
 import { cleanLine } from './cleanText.js';
 import { mixedRegions, nameWithRegion } from './paymentProof.js';
+import { amountText } from './money.js';
 
 let state = null; // se lee al primer uso (las variables de entorno ya están cargadas)
 function vapid() {
@@ -173,7 +174,7 @@ const clip = (s, n = 120) => {
     const t = String(s || '').replace(/\s+/g, ' ').trim();
     return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
-const money = (total, currency) => `${currency === 'USD' ? '$' : 'S/'} ${Number(total || 0).toFixed(2)}`;
+const money = (total, currency) => `${currency === 'USD' ? '$' : 'S/'} ${amountText(total)}`;
 export const adminChatUrl = (dbId) => `/admin?chat=${dbId}`;
 export const trackPath = (token) => `/mi-pedido?c=${encodeURIComponent(token)}`;
 

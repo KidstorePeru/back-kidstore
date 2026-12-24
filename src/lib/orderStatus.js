@@ -13,11 +13,12 @@ import { activationLinkText } from './activationLink.js';
 import { notifyOrder } from './chatBus.js';
 import { addAutoMessage } from './chatAuto.js';
 import { pushToOrder, customerTexts } from './push.js';
+import { amountText } from './money.js';
 
 export const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
 
 /** "S/ 45.00" o "$12.50". */
-export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 'S/'} ${Number(n).toFixed(2)}`;
+export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 'S/'} ${amountText(n)}`;
 
 async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
   const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);

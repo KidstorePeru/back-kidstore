@@ -19,6 +19,7 @@ import { clubState } from './club.js';
 import { deliveredExtras } from './netInvite.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
+import { amountText } from './money.js';
 
 // Horario de atención en lib/hours.js (Lun–Vie 9:00–23:00, Sáb–Dom 14:00–23:00, hora de Perú).
 export { isOpenNow };
@@ -43,7 +44,7 @@ const WHAT = {
           wwlunita: 'tu Lunita', wwpase: 'tu Suscripción Mensual', wwlunitauid: 'tu Lunita', wwpaseuid: 'tu Suscripción Mensual',
           ffdiamantes: 'tus Diamantes de Free Fire', ffbooyah: 'tu Pase Booyah de Free Fire', fftarjetas: 'tu tarjeta de Free Fire', fftarjetas2: 'tus tarjetas de Free Fire', bsoro: 'tu Oro de Blood Strike', mldiamantes: 'tus Diamantes de Mobile Legends',
           mlsemanal: 'tu Pase Semanal de Diamantes', sggemas: 'tus Gemas de Stumble Guys',
-          hoktokens: 'tus Tokens', tftcoins: 'tus TFT Coins', rlcreditos: 'tus Créditos de Rocket League',
+          hoktokens: 'tus Tokens', tftcoins: 'tus TFT Coins', lolrp: 'tus RP de League of Legends', rlcreditos: 'tus Créditos de Rocket League',
           rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux', rbxusuario: 'tus Robux', rbxpass: 'tus Robux',
           dcnitro: 'tu Discord Nitro', dcprueba: 'tu prueba de Discord Nitro', dcmejoras: 'las mejoras (Server Boosts)',
           mixed: 'tu pedido' },
@@ -56,7 +57,7 @@ const WHAT = {
           wwlunita: 'your Lunite', wwpase: 'your Monthly Subscription', wwlunitauid: 'your Lunite', wwpaseuid: 'your Monthly Subscription',
           ffdiamantes: 'your Free Fire Diamonds', ffbooyah: 'your Free Fire Booyah Pass', fftarjetas: 'your Free Fire membership', fftarjetas2: 'your Free Fire memberships', bsoro: 'your Blood Strike Gold', mldiamantes: 'your Mobile Legends Diamonds',
           mlsemanal: 'your Weekly Diamond Pass', sggemas: 'your Stumble Guys Gems',
-          hoktokens: 'your Tokens', tftcoins: 'your TFT Coins', rlcreditos: 'your Rocket League Credits',
+          hoktokens: 'your Tokens', tftcoins: 'your TFT Coins', lolrp: 'your League of Legends RP', rlcreditos: 'your Rocket League Credits',
           rbxrobux: 'your Robux', rbxplus: 'your Roblox Plus', rbxgrupo: 'your Robux', rbxusuario: 'your Robux', rbxpass: 'your Robux',
           dcnitro: 'your Discord Nitro', dcprueba: 'your Discord Nitro trial', dcmejoras: 'the Server Boosts',
           mixed: 'your order' },
@@ -78,6 +79,7 @@ const DONE = {
           mldiamantes: 'Tus Diamantes ya están en tu cuenta de Mobile Legends', mlsemanal: 'Tu Pase Semanal de Diamantes ya está activo en tu cuenta: entra al juego cada día para recibir los Diamantes',
           sggemas: 'Tus Gemas ya están en tu cuenta de Stumble Guys',
           hoktokens: 'Tus Tokens ya están en tu cuenta', tftcoins: 'Tus TFT Coins ya están en tu cuenta',
+          lolrp: 'Tus RP ya están en tu cuenta de League of Legends',
           rlcreditos: 'Tus Créditos ya están en tu cuenta', rbxrobux: 'Tus Robux ya están en tu cuenta',
           rbxplus: 'Tu Roblox Plus ya está activo en tu cuenta', rbxgrupo: 'Te enviamos tus Robux desde el grupo',
           rbxusuario: 'Tus Robux ya están en tu cuenta', rbxpass: 'Ya compramos tu Gamepass. Roblox deja los Robux como pendientes y te los acredita en unos 5 días',
@@ -100,6 +102,7 @@ const DONE = {
           mldiamantes: 'Your Diamonds are in your Mobile Legends account', mlsemanal: 'Your Weekly Diamond Pass is active on your account: log in every day to get the Diamonds',
           sggemas: 'Your Gems are in your Stumble Guys account',
           hoktokens: 'Your Tokens are in your account', tftcoins: 'Your TFT Coins are in your account',
+          lolrp: 'Your RP is in your League of Legends account',
           rlcreditos: 'Your Credits are in your account', rbxrobux: 'Your Robux are in your account',
           rbxplus: 'Your Roblox Plus is active on your account', rbxgrupo: 'We sent your Robux from the group',
           rbxusuario: 'Your Robux are in your account', rbxpass: 'We bought your Gamepass. Roblox holds the Robux as pending and credits them in about 5 days',
@@ -185,6 +188,7 @@ const ACCOUNT = {
         zzz: 'tu cuenta de HoYoverse (la que usas en Zenless Zone Zero)',
         wuwa: 'tu cuenta de Wuthering Waves (la que usas para iniciar sesión: Kuro, correo, Facebook o Google)',
         tft: 'tu cuenta de Riot Games (la que usas en Teamfight Tactics: Riot, Facebook, Xbox o PlayStation)',
+        lol: 'tu cuenta de League of Legends (la que usas para iniciar sesión: Riot, Google, Facebook, Xbox o PlayStation; debe ser de LAN o LAS)',
         rocketleague: 'tu cuenta de Epic Games (la que usas en Rocket League)',
         roblox: 'tu cuenta de Roblox',
         discord: 'tu cuenta de Discord',
@@ -200,6 +204,7 @@ const ACCOUNT = {
         zzz: 'your HoYoverse account (the one you use in Zenless Zone Zero)',
         wuwa: 'your Wuthering Waves account (the one you sign in with: Kuro, email, Facebook or Google)',
         tft: 'your Riot Games account (the one you use in Teamfight Tactics: Riot, Facebook, Xbox or PlayStation)',
+        lol: 'your League of Legends account (the one you sign in with: Riot, Google, Facebook, Xbox or PlayStation; it must be LAN or LAS)',
         rocketleague: 'your Epic Games account (the one you use in Rocket League)',
         roblox: 'your Roblox account',
         discord: 'your Discord account',
@@ -209,11 +214,11 @@ const ACCOUNT = {
 const CODE_FROM = {
     ES: { access: 'Epic Games', xbox: 'Xbox o Epic Games', wildrift: 'Riot, Google, Facebook o Xbox',
           pokemongo: 'la Central de Entrenadores Pokémon, Facebook o Google', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse',
-          wuwa: 'Kuro Games, Facebook o Google', tft: 'Riot, Facebook, Xbox o PlayStation', rocketleague: 'Epic Games',
+          wuwa: 'Kuro Games, Facebook o Google', tft: 'Riot, Facebook, Xbox o PlayStation', lol: 'Riot, Google, Facebook, Xbox o PlayStation', rocketleague: 'Epic Games',
           roblox: 'Roblox', discord: 'Discord', multi: 'alguna de tus cuentas' },
     EN: { access: 'Epic Games', xbox: 'Xbox or Epic Games', wildrift: 'Riot, Google, Facebook or Xbox',
           pokemongo: 'Pokémon Trainer Club, Facebook or Google', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse',
-          wuwa: 'Kuro Games, Facebook or Google', tft: 'Riot, Facebook, Xbox or PlayStation', rocketleague: 'Epic Games',
+          wuwa: 'Kuro Games, Facebook or Google', tft: 'Riot, Facebook, Xbox or PlayStation', lol: 'Riot, Google, Facebook, Xbox or PlayStation', rocketleague: 'Epic Games',
           roblox: 'Roblox', discord: 'Discord', multi: 'one of your accounts' },
 };
 const GAME = {
@@ -304,7 +309,7 @@ const T = {
             `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
             (off ? `🌙 Ahora estamos cerrados: lo revisamos ${off.when} y te avisamos aquí mismo.\n\n${off.joke}`
                 : 'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.'),
-        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off }) => club
+        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas }) => club
             ? '✅ ¡Pago confirmado! Ahora elige cómo quieres activar tu Club de Fortnite:\n\n' +
               '🎟️ Activarlo tú mismo: te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
               '🔐 Que lo activemos nosotros: nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
@@ -335,7 +340,7 @@ const T = {
               '👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: KIDSTORE0001 al KIDSTORE0020.\n\n' +
               `Epic pide 48 h de amistad. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${off.when}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\nLo demás de tu pedido va aparte: te avisamos aquí.' : '')
-            : `Para cargar ${what} necesitamos entrar a ${pick(ACCOUNT.ES, kind, games.map(epic))}.\n\n${SAFE.ES}`,
+            : `Para cargar ${what} necesitamos entrar a ${pick(ACCOUNT.ES, kind, games.map(epic))}.${lanLas ? ' En League of Legends son dos cuentas, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}\n\n${SAFE.ES}`,
         club_code: ({ off }) =>
             '🎟️ ¡Perfecto! Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
             (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${off.when}, apenas abramos.` : ': te llega en unos minutos.') +
@@ -391,7 +396,7 @@ const T = {
             `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
             (off ? `🌙 We're closed right now: we'll check it ${off.when} and let you know right here.\n\n${off.joke}`
                 : "We're checking it and will let you know right here. You don't need to do anything else for now."),
-        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off }) => club
+        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas }) => club
             ? '✅ Payment confirmed! Now choose how you want to activate your Fortnite Crew:\n\n' +
               "🎟️ Activate it yourself: we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
               '🔐 Let us activate it: send us your Epic Games account access with the secure button.\n\n' +
@@ -422,7 +427,7 @@ const T = {
               '👉 Not friends with us yet? Add one of our bots: KIDSTORE0001 to KIDSTORE0020.\n\n' +
               `Epic requires 48 h of friendship. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${off.when}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
               (rest ? "\n\nThe rest of your order goes separately: we'll let you know here." : '')
-            : `To load ${what} we need to log in to ${pick(ACCOUNT.EN, kind, games.map(epic))}.\n\n${SAFE.EN}`,
+            : `To load ${what} we need to log in to ${pick(ACCOUNT.EN, kind, games.map(epic))}.${lanLas ? ' For League of Legends there are two accounts, one on LAN and one on LAS: send us the access for each one.' : ''}\n\n${SAFE.EN}`,
         club_code: ({ off }) =>
             "🎟️ Great! We'll leave your code to activate the Fortnite Crew right here" +
             (off ? `.\n\n🌙 We're closed right now: we'll send it ${off.when}, as soon as we open.` : ': it arrives in a few minutes.') +
@@ -483,7 +488,7 @@ const T = {
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -492,7 +497,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     const text = tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access });
+        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
     const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m]).filter(Boolean);
     return [text, ...extra].join('\n\n');
@@ -537,7 +542,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
                 COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'details', oi.details) ORDER BY oi.id)
                          FILTER (WHERE oi.details IS NOT NULL), '[]') AS details,
-                COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'qty', oi.quantity) ORDER BY oi.id) FILTER (WHERE oi.id IS NOT NULL), '[]') AS names
+                COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'qty', oi.quantity, 'server', oi.details->>'server') ORDER BY oi.id) FILTER (WHERE oi.id IS NOT NULL), '[]') AS names
            FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
           WHERE o.id = $1
           GROUP BY o.id`,
@@ -575,6 +580,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         mode: directMode(o.products),
         modes: directModes(o.products),
         games: accessGames(accounts.flatMap((a) => a.ids)),
+        lanLas: accounts.filter((a) => a.game === 'lol').length > 1,
         group,
         rest: gifts.length > 0 && gifts.length < o.names.length,
         items: gifts.flatMap((n) => Array(Math.min(Math.max(Number(n.qty) || 1, 1), 50)).fill(n.name)),
@@ -583,7 +589,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         link: many ? '' : o.link,
         off: BY_HAND.includes(key) && !alone ? offHoursInfo(lang) : null,
         shot,
-        amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${Number(amount).toFixed(2)}` : '',
+        amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${amountText(amount)}` : '',
         club,
         clubCode: club && !!extras?.clubCode,
         invite: extras?.clubCode ? 'code' : extras?.invite ?? null,

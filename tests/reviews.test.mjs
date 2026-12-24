@@ -9,6 +9,9 @@ test('cada producto va a su juego (una reseña de pavos no sale en Pokémon GO)'
     assert.equal(itemGame('pokecoins-550', '/pokemon-go/x.webp'), 'pokemon-go');
     assert.equal(itemGame('wild-cores-425', '/wildrift/425-wc-v3.webp'), 'wild-rift');
     assert.equal(itemGame('tokens-800', ''), 'honor-of-kings');
+    assert.equal(itemGame('lol-1380-rp', ''), 'league-of-legends');
+    assert.equal(itemGame('desconocido', '/league-of-legends/1380-rp.webp'), 'league-of-legends');
+    assert.ok(isReviewGame('league-of-legends'));
     assert.equal(itemGame('lunita-980-uid', ''), 'wuthering-waves');
     assert.equal(itemGame('algo-de-la-tienda', 'https://fortnite-api.com/images/cosmetics/x.png'), 'fortnite');
     assert.equal(itemGame('desconocido', '/otra-cosa/x.png'), null);
