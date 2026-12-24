@@ -289,23 +289,23 @@ const GIFT_ASIDE = {
 };
 
 // Al entregar, una línea para que la próxima vez compre en la web automática (a quién y qué página: lib/netInvite.js).
-// La página del pedido convierte «kidstoreperu.net/…» en enlace (front: components/orders/chat/Bubble.tsx → TeamText).
+// El enlace va completo y en su propia línea; el chat lo convierte en algo que se toca (front: components/orders/chat/TeamText.tsx).
 // Los precios de pavos, paquetes y Club no son los de aquí: no decir que cuestan lo mismo ni menos.
 const NET_LINE = {
     ES: {
-        gift: '⚡ ¿Quieres otro? Pídelo en nuestra web automática: kidstoreperu.net/store. Si no borras al bot, no esperas las 48 h otra vez.',
-        pavos: '⚡ ¿Vas a querer más pavos? Cómpralos tú mismo en nuestra web automática, sin darnos tu contraseña: kidstoreperu.net/pavos',
-        packs: '⚡ ¿Quieres otro paquete? Cómpralo tú mismo en nuestra web automática, sin darnos tu contraseña: kidstoreperu.net/packs',
-        club: '⚡ Cuando termine tu Club, renuévalo tú mismo en kidstoreperu.net/club. No compres otro antes: perderías el nuevo.',
+        gift: '⚡ ¿Quieres otro regalo? Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n\nSi no borras al bot, no esperas las 48 h otra vez.',
+        pavos: '⚡ ¿Vas a querer más pavos? Cómpralos tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/pavos',
+        packs: '⚡ ¿Quieres otro paquete? Cómpralo tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/packs',
+        club: '⚡ Cuando termine tu Club, renuévalo tú mismo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/club\n\n⚠️ No compres otro antes: perderías el nuevo.',
         // Pedido con otros productos además del Club, y el Club fue con un código: en vez de invitar, se le recuerda.
-        code: '🎟️ Tu código del Club está arriba en este chat: canjéalo en kidstoreperu.net/club',
+        code: '🎟️ Tu código del Club está arriba en este chat. Canjéalo aquí 👇\nhttps://www.kidstoreperu.net/club',
     },
     EN: {
-        gift: "⚡ Want another one? Order it on our automatic website: kidstoreperu.net/store. If you keep the bot as a friend, you won't wait the 48 h again.",
-        pavos: '⚡ Need more V-Bucks later? Buy them yourself on our automatic website, without giving us your password: kidstoreperu.net/pavos',
-        packs: '⚡ Want another bundle? Buy it yourself on our automatic website, without giving us your password: kidstoreperu.net/packs',
-        club: "⚡ When your Crew ends, renew it yourself at kidstoreperu.net/club. Don't buy another one before that: you'd lose the new one.",
-        code: '🎟️ Your Crew code is above in this chat: redeem it at kidstoreperu.net/club',
+        gift: "⚡ Want another gift? Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n\nIf you keep the bot as a friend, you won't wait the 48 h again.",
+        pavos: '⚡ Need more V-Bucks later? Buy them yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/pavos',
+        packs: '⚡ Want another bundle? Buy it yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/packs',
+        club: "⚡ When your Crew ends, renew it yourself on our automatic website 👇\nhttps://www.kidstoreperu.net/club\n\n⚠️ Don't buy another before that: you'd lose it.",
+        code: '🎟️ Your Crew code is above in this chat. Redeem it here 👇\nhttps://www.kidstoreperu.net/club',
     },
 };
 /** Final del mensaje de entrega: la invitación (si toca) y las gracias. */
@@ -359,7 +359,7 @@ const T = {
         club_code: ({ off }) =>
             '🎟️ ¡Perfecto! Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
             (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${off.when}, apenas abramos.` : ': te llega en unos minutos.') +
-            '\n\nLo canjeas en kidstoreperu.net/club. Si cambias de opinión, puedes elegir la otra opción en esta página.',
+            '\n\nCuando lo tengas, lo canjeas aquí 👇\nhttps://www.kidstoreperu.net/club\n\nSi cambias de opinión, puedes elegir la otra opción en esta página.',
         club_access: () =>
             `🔐 ¡Perfecto! Para activar tu Club de Fortnite necesitamos entrar a ${ACCOUNT.ES.access}.\n\n${SAFE.ES}`,
         via_account: ({ some, already }) =>
@@ -382,14 +382,14 @@ const T = {
                 `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`;
         },
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
-            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! Tu código del Club de Fortnite está arriba en este chat: canjéalo en kidstoreperu.net/club. Vale hasta que se active; no lo compartas.` +
-              (shot ? ` También te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! Tu código del Club de Fortnite está arriba en este chat${shot ? `, y también ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.'}\n\n` +
+              `🎟️ Canjéalo aquí 👇\nhttps://www.kidstoreperu.net/club\n\nVale hasta que se active; no lo compartas.` + '\n\n¡Gracias por comprar en KidStore! 💜'
             : kind === 'uid' && mode === 'key'
             // Prueba de Discord Nitro: el link está arriba; aquí van los pasos para activarlo.
             ? `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}` +
               (shot ? `\n\nArriba también te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
             : kind === 'gift'
-            ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Ya te enviamos ${GIFT.ES.sent(items, group)}. Acepta ${items.length > 1 ? 'los regalos' : 'el regalo'} en Fortnite` +
+            ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Ya te enviamos ${GIFT.ES.sent(items, group)}.\n\nAcepta ${items.length > 1 ? 'los regalos' : 'el regalo'} en Fortnite` +
               (shot ? `; arriba tienes ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.') +
               (rest ? '\n\n✅ Lo demás de tu pedido también está entregado.' : '') + bye('ES', invite)
             : kind === 'uid'
@@ -448,7 +448,7 @@ const T = {
         club_code: ({ off }) =>
             "🎟️ Great! We'll leave your code to activate the Fortnite Crew right here" +
             (off ? `.\n\n🌙 We're closed right now: we'll send it ${off.when}, as soon as we open.` : ': it arrives in a few minutes.') +
-            '\n\nYou redeem it at kidstoreperu.net/club. If you change your mind, you can pick the other option on this page.',
+            '\n\nOnce you have it, redeem it here 👇\nhttps://www.kidstoreperu.net/club\n\nIf you change your mind, you can pick the other option on this page.',
         club_access: () =>
             `🔐 Great! To activate your Fortnite Crew we need to log in to ${ACCOUNT.EN.access}.\n\n${SAFE.EN}`,
         via_account: ({ some, already }) =>
@@ -470,13 +470,13 @@ const T = {
                 `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`;
         },
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
-            ? `🎉 All set${name ? `, ${name}` : ''}! Your Fortnite Crew code is above in this chat: redeem it at kidstoreperu.net/club. It's valid until it's activated; don't share it.` +
-              (shot ? ` We also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
+            ? `🎉 All set${name ? `, ${name}` : ''}! Your Fortnite Crew code is above in this chat${shot ? `, along with the ${shot > 1 ? 'screenshots' : 'screenshot'} 📸` : '.'}\n\n` +
+              `🎟️ Redeem it here 👇\nhttps://www.kidstoreperu.net/club\n\nIt's valid until it's activated; don't share it.` + '\n\nThanks for shopping at KidStore! 💜'
             : kind === 'uid' && mode === 'key'
             ? `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}` +
               (shot ? `\n\nWe also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
             : kind === 'gift'
-            ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${GIFT.EN.sent(items, group)}. Accept the ${items.length > 1 ? 'gifts' : 'gift'} in Fortnite` +
+            ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${GIFT.EN.sent(items, group)}.\n\nAccept the ${items.length > 1 ? 'gifts' : 'gift'} in Fortnite` +
               (shot ? `; the ${shot > 1 ? 'screenshots are' : 'screenshot is'} above 📸` : '.') +
               (rest ? '\n\n✅ The rest of your order was delivered too.' : '') + bye('EN', invite)
             : kind === 'uid'

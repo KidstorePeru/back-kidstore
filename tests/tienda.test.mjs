@@ -31,7 +31,7 @@ test('los mensajes del chat no le llaman "pase" a un regalo de la tienda', () =>
     assert.match(autoText('confirmed', { kind: 'gift', group: 'pases' }), /Te enviaremos tu pase como regalo dentro de Fortnite/);
     assert.match(autoText('confirmed', { kind: 'gift', group: 'mixed' }), /Te enviaremos tu pedido como regalo/);
     assert.match(autoText('confirmed', { kind: 'gift', group: 'fntienda', lang: 'EN' }), /We'll send what you picked from the shop as a gift/);
-    assert.match(autoText('delivered', { kind: 'gift', group: 'fntienda' }), /Ya te enviamos tu regalo\. Acepta el regalo en Fortnite\./);
+    assert.match(autoText('delivered', { kind: 'gift', group: 'fntienda' }), /Ya te enviamos tu regalo\.\n\nAcepta el regalo en Fortnite\./);
 });
 
 test('regalos: el chat nombra lo que compró; con 3 o más, repetidos o nombres larguísimos, dice cuántos', () => {
@@ -42,9 +42,9 @@ test('regalos: el chat nombra lo que compró; con 3 o más, repetidos o nombres 
     assert.match(say('confirmed', ['A', 'A']), /lo que elegiste \(2 productos\)/);
     assert.match(say('confirmed', ['x'.repeat(61)]), /lo que elegiste de la tienda/);
     assert.match(say('confirmed', ['A', 'B'], 'EN'), /We'll send A and B as a gift to your Epic ID "JugadorX"/);
-    assert.match(say('delivered', ['Kim K festiva']), /Ya te enviamos Kim K festiva\. Acepta el regalo en Fortnite\./);
-    assert.match(say('delivered', ['A', 'B', 'C']), /Ya te enviamos tus 3 regalos\. Acepta los regalos en Fortnite\./);
-    assert.match(say('delivered', ['A', 'B', 'C'], 'EN'), /We sent you your 3 gifts\. Accept the gifts/);
+    assert.match(say('delivered', ['Kim K festiva']), /Ya te enviamos Kim K festiva\.\n\nAcepta el regalo en Fortnite\./);
+    assert.match(say('delivered', ['A', 'B', 'C']), /Ya te enviamos tus 3 regalos\.\n\nAcepta los regalos en Fortnite\./);
+    assert.match(say('delivered', ['A', 'B', 'C'], 'EN'), /We sent you your 3 gifts\.\n\nAccept the gifts/);
 });
 
 // Pedido completo con una base simulada: devuelve el texto que se guarda en el chat.
@@ -65,7 +65,7 @@ test('regalo junto a productos de otros juegos: solo se llama regalo a lo que va
     const paid = await chatText('confirmed', mix), done = await chatText('delivered', mix), en = await chatText('delivered', mix, { lang: 'EN' });
     assert.match(paid, /Te enviaremos «Kim K festiva» como regalo/);
     assert.match(paid, /Lo demás de tu pedido va aparte: te avisamos aquí\./);
-    assert.match(done, /Ya te enviamos «Kim K festiva»\. Acepta el regalo en Fortnite; arriba/);
+    assert.match(done, /Ya te enviamos «Kim K festiva»\.\n\nAcepta el regalo en Fortnite; arriba/);
     assert.match(done, /Lo demás de tu pedido también está entregado\./);
     assert.match(en, /The rest of your order was delivered too\./);
     for (const t of [paid, done, en]) assert.doesNotMatch(t, /robux/i);
@@ -89,7 +89,7 @@ test('Club entregado con código junto a otros productos: dice que todo llegó y
     const both = await chatText('delivered', ['pavos-800', 'club-turquia'], { codeSent: true });
     assert.match(both, /Tu pedido ya fue entregado/);
     assert.match(both, /Ya borramos el acceso/);
-    assert.match(both, /Tu código del Club está arriba en este chat: canjéalo en kidstoreperu\.net\/club/);
+    assert.match(both, /Tu código del Club está arriba en este chat\. Canjéalo aquí 👇\nhttps:\/\/www\.kidstoreperu\.net\/club\n/);
     assert.doesNotMatch(both, /⚡/); // con el código por canjear no se le invita a comprar otro
     const alone = await chatText('delivered', ['club-turquia', 'lattices-100'], { codeSent: true });
     assert.match(alone, /Tu código del Club de Fortnite está arriba/);
@@ -103,7 +103,8 @@ test('mensaje de entrega: invita a la web automática con lo que toca, sin prome
         const [kind, group] = KIND[invite];
         const o = { kind, group, name: 'Ana', items: ['Kim K festiva'], shot: 1, lang };
         const t = autoText('delivered', { ...o, invite });
-        assert.ok(t.includes(`kidstoreperu.net/${page}`), `${invite} ${lang}`);
+        assert.ok(t.includes(` 👇\nhttps://www.kidstoreperu.net/${page}\n`), `${invite} ${lang}`); // completo y solo en su línea
+        assert.equal(t.split('kidstoreperu.net').length, 2);
         assert.match(t, lang === 'EN' ? /Thanks for shopping at KidStore! 💜$/ : /¡Gracias por comprar en KidStore! 💜$/); // las gracias, al final
         assert.doesNotMatch(t, /al instante|más barato|lo mismo que|instantly|cheaper|same price|undefined|null/);
         assert.ok(t.split(/\s+/).length <= 65, `${invite} ${lang}: ${t.split(/\s+/).length} palabras`);

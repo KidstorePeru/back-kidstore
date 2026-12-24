@@ -52,7 +52,7 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     const gift = autoText('confirmed', { kind: 'gift', group: 'pases', epicId: 'Jugador123' });
     assert.ok(gift.includes('«Jugador123»') && gift.includes('48 h') && gift.includes('KIDSTORE0001') && !gift.includes('Enviar acceso'));
     assert.ok(!gift.includes('solicitud de amistad'));
-    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('Ya te enviamos tu pase. Acepta el regalo en Fortnite.'));
+    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('Ya te enviamos tu pase.\n\nAcepta el regalo en Fortnite.'));
     assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
     assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
     // Wild Rift: su cuenta (no la de Epic), LAN/LAS y no entrar a Wild Rift mientras tanto
