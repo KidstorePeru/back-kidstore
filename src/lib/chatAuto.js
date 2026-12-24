@@ -14,7 +14,8 @@
 // Cortos: casi todos los leen en el celular, y la tarjeta de su pedido ya explica qué toca hacer.
 import pool from '../db.js';
 import { accountsOf, addMessage } from './chat.js';
-import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
+import { CLUB_CODE_PRODUCT, GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
+import { clubState } from './club.js';
 import { deliveredExtras } from './netInvite.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
@@ -556,7 +557,12 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     const extras = key === 'delivered' ? await deliveredExtras(orderId, o.products, db) : null;
     // Regalos: solo se nombran los que se envían como regalo; Robux, Lattices, Diamantes… del mismo pedido van aparte.
     // Con un regalo de Fortnite y otro juego solo se pide la cuenta del otro.
-    const accounts = accountsOf(o.names), all = deliveryKind(o.products);
+    let accounts = accountsOf(o.names);
+    const all = deliveryKind(o.products);
+    // El Club que ya fue con un código no pasa por su cuenta: puede entrar a Fortnite para canjearlo.
+    if (key === 'access' && accounts.length > 1 && (await clubState(orderId, o.products, db))?.byCode) {
+        accounts = accounts.filter((a) => a.ids.some((id) => id !== CLUB_CODE_PRODUCT));
+    }
     const kind = all === 'multi' && accounts.length === 1 ? deliveryKind(accounts[0].ids) : all;
     const gifts = kind === 'gift' ? o.names.filter((n) => !directModes([n.id]).length) : [];
     const only = orderGroup(gifts.length ? gifts.map((n) => n.id) : o.products);
@@ -584,7 +590,8 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         access,
     });
     if (!text) return null;
-    if (key === 'confirmed' && all === 'multi' && !accounts.some((a) => a.game === 'fortnite')) text += `\n\n${GIFT_ASIDE[lang]}`;
+    // Un regalo junto a algo que pide su cuenta: el mensaje solo habla de la cuenta, así que el regalo se explica aparte.
+    if (key === 'confirmed' && kind !== 'gift' && o.products.some((id) => deliveryKind([id]) === 'gift')) text += `\n\n${GIFT_ASIDE[lang]}`;
     if (key === 'delivered') for (const d of DAILY) if (only !== d.group && o.products.some((id) => productGroup(id) === d.group)) text += `\n\n${d[lang]}`;
     if (many && key === 'confirmed') {
         text += `\n\n${lang === 'EN' ? 'Details for each product:' : 'Datos de cada producto:'}\n${lines.join('\n')}`;

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 process.env.DATABASE_URL ||= 'postgresql://nadie@127.0.0.1:1/nada'; // no se conecta: solo lo pide db.js al cargar
 const { accountsOf, accountsLeft } = await import('../src/lib/chat.js');
-const { autoText } = await import('../src/lib/chatAuto.js');
+const { addAutoMessage, autoText } = await import('../src/lib/chatAuto.js');
 
 const pavos = { id: 'pavos-2400', name: '2.400 V-Bucks' };
 const cristales = { id: 'cristales-300', name: '300 Cristales de Génesis' };
@@ -74,4 +74,40 @@ test('con una sola cuenta el mensaje es el de siempre', () => {
     const text = autoText('access', { kind: 'genshin' });
     assert.match(text, /^🔒 Recibimos tu acceso de forma segura\. ¡Ya estamos con tu pedido!/);
     assert.equal(autoText('access', { kind: 'genshin', access: { got: [[cristales.name]], open: [], left: 0, first: true, news: true } }), text);
+});
+
+/** Mensaje que deja addAutoMessage en un pedido con esos productos (sin base de datos: se contestan sus consultas). */
+async function said(key, products, { club: row = {}, access = null, lang = 'ES' } = {}) {
+    let body = null;
+    const db = { query: async (sql, params) => {
+        if (/FROM orders o/.test(sql)) return { rows: [{ order_id: 1, lang, name: 'Ana', products: products.map((p) => p.id), details: [], names: products.map((p) => ({ ...p, qty: 1 })) }] };
+        if (/clubCode/.test(sql)) return { rows: [{ choice: null, code_sent: false, code_last: true, ...row }] };
+        if (/INSERT INTO order_messages/.test(sql)) { body = params[3]; return { rows: [{ id: 1 }], rowCount: 1 }; }
+        throw new Error(`consulta inesperada: ${sql.slice(0, 60)}`);
+    } };
+    await addAutoMessage(1, key, db, { alone: true, access });
+    return body;
+}
+
+test('pago confirmado: del regalo de Fortnite solo se habla si hay uno, y una sola vez', async () => {
+    const gift = /Tu regalo de Fortnite va aparte/g, times = async (...items) => ((await said('confirmed', items)).match(gift) || []).length;
+    assert.equal(await times(cristales, hsr), 0); // dos juegos con su cuenta, ningún regalo
+    assert.equal(await times(porCuenta, hsr), 0);
+    assert.equal(await times(pavos, cristales), 0);
+    assert.equal(await times(regalo, cristales), 1);
+    assert.equal(await times(regalo, cristales, hsr), 1);
+    assert.equal(await times(regalo, club), 1); // el regalo no usa la cuenta con la que se activa el Club
+    assert.equal(await times(regalo, pavos), 1);
+    assert.equal(await times(regalo), 0); // el mensaje entero ya es el del regalo
+    assert.doesNotMatch(await said('confirmed', [cristales, hsr], { lang: 'EN' }), /Your Fortnite gift/);
+});
+
+test('acceso recibido: con el Club ya enviado por código no se pide alejarse de Fortnite', async () => {
+    const access = { got: [[cristales.name]], open: [], left: 0, first: true, news: true };
+    const byCode = await said('access', [club, cristales], { club: { code_sent: true }, access });
+    assert.match(byCode, /Genshin Impact/);
+    assert.doesNotMatch(byCode, /Fortnite/);
+    // Sin código, o si después del código prefirió que lo activemos nosotros, sí entramos a esa cuenta
+    assert.match(await said('access', [club, cristales], { access }), /Fortnite/);
+    assert.match(await said('access', [club, cristales], { club: { code_sent: true, choice: 'club_access', code_last: false }, access }), /Fortnite/);
 });
