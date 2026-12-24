@@ -19,7 +19,9 @@ export function supplierMode(env = process.env) {
 /**
  * Llama a la API. Nunca lanza error: `http: 0` = no hubo respuesta (sin conexión o se agotó el tiempo), que en una
  * compra significa «no se sabe» y nunca «no se compró».
- * @returns {Promise<{ http: number, data: any }>}
+ * `rid`: su código de esta respuesta (es lo que pide su soporte). `plain`: no contestó su API sino algo por delante (un filtro
+ * de su web, un proxy caído).
+ * @returns {Promise<{ http: number, data: any, rid?: string, plain?: boolean }>}
  */
 export async function supplierCall(path, body = {}, { timeoutMs = 60_000 } = {}) {
     const mode = supplierMode();
@@ -35,7 +37,9 @@ export async function supplierCall(path, body = {}, { timeoutMs = 60_000 } = {})
         });
         const data = await res.json().catch(() => null);
         // Un proxy caído puede responder algo que no es JSON: tampoco dice nada del pedido.
-        return { http: data && typeof data === 'object' ? res.status : res.ok ? 0 : res.status, data: data && typeof data === 'object' ? data : {} };
+        const real = !!data && typeof data === 'object';
+        const rid = String(res.headers.get('x-request-id') || res.headers.get('cf-ray') || '').replace(/[^\w.:-]/g, '').slice(0, 48);
+        return { http: real ? res.status : res.ok ? 0 : res.status, data: real ? data : {}, rid, plain: !real };
     } catch {
         return { http: 0, data: {} };
     }

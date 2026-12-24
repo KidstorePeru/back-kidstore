@@ -79,7 +79,7 @@ export function getPacks(api, { maxAgeMs = 5 * 60_000 } = {}) {
     if (c.loading) return c.loading;
     if (c.error && Date.now() - c.errorAt < 15_000) return Promise.resolve(null); // recién falló: no insistir
     const loading = chain = chain.then(async () => {
-        const { http, data } = api === GAMEPASS_API
+        const { http, data, ...from } = api === GAMEPASS_API
             ? await gamepassPackages(AUTO_GAMES.robloxpass.products.map((p) => p.total))
             : await supplierCall('/store/api/packages', { game: api });
         const { at, packs } = catalog.get(api) || {};
@@ -96,7 +96,7 @@ export function getPacks(api, { maxAgeMs = 5 * 60_000 } = {}) {
             saveConfig(packsKey(api), { at: Date.now(), packs: list }).catch(() => {});
             return list;
         }
-        catalog.set(api, { at, packs, error: supplierError(http, data), errorAt: Date.now() });
+        catalog.set(api, { at, packs, error: supplierError(http, data, from), errorAt: Date.now() });
         return null;
     });
     catalog.set(api, { ...c, loading });
@@ -117,25 +117,77 @@ export async function restoreCatalog() {
     }
 }
 
-/** Motivo en palabras claras (para el panel y los avisos). */
-function supplierError(http, data = {}) {
-    const text = String(data.error || data.message || '');
+/** Lo que dijo el proveedor, en una línea. `error` suele ser texto; por si viene como objeto, su mensaje. */
+function saidBy(data = {}) {
+    const pick = (v) => (typeof v === 'string' ? v : v && typeof v === 'object' ? v.message || v.code || '' : '');
+    return String(pick(data.error) || pick(data.message) || '').replace(/\s+/g, ' ').trim();
+}
+const quoted = (text) => { const t = text.replace(/[.\s]+$/, ''); return `«${t.length > 90 ? `${t.slice(0, 89)}…` : t}»`; };
+
+/** El código de esa respuesta, para su soporte. Va siempre al final: el aviso al equipo y la comparación entre unidades
+ *  (twinTold) lo dejan fuera, porque es distinto en cada llamada. */
+const RID = ' Código para su soporte: ';
+const noRid = (reason) => String(reason || '').split(RID)[0];
+
+/** Motivo en palabras claras (para el panel y los avisos), siempre con frases cerradas. `from`: { rid, plain } de
+ *  supplierCall. `extra`: algo que añadir antes del código para soporte.
+ *  Un 403 puede ser la IP, la clave o un filtro de su web: se muestra lo que dijo. Resumirlo como «IP o permisos» hizo
+ *  perder el motivo de la primera compra real (23 dic 2026). */
+function supplierError(http, data = {}, { rid = '', plain = false } = {}, extra = '') {
+    const said = saidBy(data), text = said || String(data.code || '');
+    const code = rid ? `${RID}${rid}.` : '', more = extra ? ` ${extra}` : '';
+    if (http === 403) {
+        const why = plain ? 'No contestó su sistema de pedidos: pudo cortarla un filtro de su web.'
+            : /demo key/i.test(text) ? 'La clave es de prueba y no puede comprar.'
+            : aboutIp(text) ? 'No acepta la dirección (IP) de nuestro servidor.' : '';
+        return ['EyadStore rechazó la conexión de nuestra tienda (error 403).', why, text ? `Dijo: ${quoted(text)}.` : plain ? '' : 'No dijo por qué.'].filter(Boolean).join(' ') + more + code;
+    }
+    return known(http, data, text) + more + (http >= 500 ? code : '');
+}
+const aboutIp = (text) => /network|\bIP\b/i.test(text);
+function known(http, data, text) {
     if (http === 0) return 'EyadStore no respondió.';
     if (http === 401) return 'La clave de EyadStore no funciona: revísala en Railway.';
-    if (http === 403) return 'EyadStore no acepta llamadas desde nuestro servidor (IP o permisos de la clave).';
     if (/insufficient balance/i.test(text) || data.code === 'INSUFFICIENT_BALANCE') return 'No alcanza el saldo en EyadStore.';
     if (/daily spend cap/i.test(text) || data.code === 'DAILY_CAP_EXCEEDED') return 'Se llegó al límite diario puesto en EyadStore.';
     if (/max_charge/i.test(text) || data.code === 'PRICE_CAP_EXCEEDED') return 'El precio subió por encima de lo permitido.';
     if (/gamepass_paused/i.test(JSON.stringify(data))) return 'EyadStore tiene en pausa los Robux por Gamepass.';
-    if (/unavailable|cannot be filled/i.test(text) || data.code === 'SOURCE_UNAVAILABLE') return 'El paquete no está disponible ahora mismo.';
+    if (data.code === 'SOURCE_UNAVAILABLE' || ((http < 500 || data.no_order === true) && /unavailable|cannot be filled/i.test(text))) return 'El paquete no está disponible ahora mismo.';
+    // Un error de su servidor no dice nada del jugador ni del paquete («Internal server error» no es «el servidor del jugador»).
+    if (http >= 500) return `EyadStore tuvo un error (${http}).${text ? ` Dijo: ${quoted(text)}.` : ''}`;
     if (/zone_id/i.test(text)) return 'El proveedor no aceptó el Zone ID del jugador.';
-    if (/invalid (player|account)|user_id|server/i.test(text)) return 'El proveedor no aceptó el ID o el servidor del jugador.';
-    return text ? `EyadStore respondió: ${text.slice(0, 160)}` : `EyadStore respondió con un error (${http}).`;
+    if (/invalid (player|account|server)|user_id|\bserver (must|is required)/i.test(text)) return 'El proveedor no aceptó el ID o el servidor del jugador.';
+    return text ? `EyadStore respondió: ${quoted(text)}.` : `EyadStore respondió con un error (${http}).`;
 }
 
 export async function getBalance() {
-    const { http, data } = await supplierCall('/store/api/balance', {}, { timeoutMs: 20_000 });
-    return http === 200 && data.balance_usd != null ? { usd: Number(data.balance_usd) } : { usd: null, error: supplierError(http, data) };
+    const { http, data, ...from } = await supplierCall('/store/api/balance', {}, { timeoutMs: 20_000 });
+    return http === 200 && data.balance_usd != null ? { usd: Number(data.balance_usd) } : { usd: null, error: supplierError(http, data, from) };
+}
+
+let buyTest = null; // una prueba a la vez, aunque se pulse el botón varias veces
+/** ¿Nos deja comprar? Manda una compra VACÍA desde este mismo servidor: sin paquete ni jugador no puede comprar ni cobrar
+ *  nada. `open`: contestó que faltan esos datos, o sea que no nos bloquea (no asegura que acepte una recarga concreta) ·
+ *  `refused`: nos rechazó, con su motivo · `unsure`: no respondió o contestó otra cosa, no se sabe.
+ *  @returns {Promise<{ state: 'open'|'refused'|'unsure', reason?: string, ip?: string, locked?: boolean, simulated?: boolean }>}
+ *    ip: la dirección con la que nos ven, solo si el rechazo puede ser por eso */
+export function testBuying() {
+    buyTest ??= (async () => {
+        const simulated = supplierMode() === 'sim' ? { simulated: true } : {};
+        const [caps, { http, data, ...from }] = await Promise.all([
+            supplierCall('/store/api/capabilities', {}, { timeoutMs: 20_000 }), supplierCall('/store/api/order', {}, { timeoutMs: 30_000 })]);
+        const text = saidBy(data);
+        if (http === 400 && !from.plain && /package_id|user_id/i.test(text)) return { state: 'open', ...simulated };
+        console.error('❌ EyadStore no aceptó la compra de prueba:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, ...from }).slice(0, 600));
+        const refused = http === 401 || http === 403;
+        const policy = (caps.http === 200 && caps.data.partner_policy) || {};
+        const byIp = http === 403 && (from.plain || !(text || data.code) || aboutIp(text));
+        // Que falten datos es justo lo esperado: cualquier otro 400 se muestra tal cual.
+        const reason = http === 400 ? (text ? `EyadStore respondió: ${quoted(text)}.` : 'EyadStore respondió con un error (400).') : supplierError(http, data, from);
+        return { state: refused ? 'refused' : 'unsure', reason, ...simulated,
+            ...(byIp && policy.observed_ip ? { ip: String(policy.observed_ip).slice(0, 45), locked: policy.ip_enforced === true } : {}) };
+    })().finally(() => { buyTest = null; });
+    return buyTest;
 }
 
 let balanceCheckedAt = 0, balanceAlertedAt = 0;
@@ -198,7 +250,7 @@ export async function checkPlayer({ product, uid, server }) {
  *  Gamepass: trae además su precio de ahora (`usd`) y los permisos para comprarlo (`tokens`, valen 90 segundos). */
 async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
     const { game, total } = product, g = AUTO_GAMES[game];
-    const unknown = ({ http, data }) => ({ valid: null, fatal: [401, 403, 404].includes(http) || /gamepass_paused/i.test(JSON.stringify(data)), reason: supplierError(http, data) });
+    const unknown = ({ http, data, ...from }) => ({ valid: null, fatal: [401, 403, 404].includes(http) || /gamepass_paused/i.test(JSON.stringify(data)), reason: supplierError(http, data, from) });
     if (isGamepass(game)) {
         const c = await checkGamepass(total, userId, { timeoutMs });
         if (c.valid === null) return unknown(c);
@@ -207,7 +259,7 @@ async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
             : 'No se encontró el Gamepass: su juego debe ser público, o que envíe el enlace del pase en el Creator Dashboard.' };
     }
     if (g.noCheck) return { valid: true, name: '' };
-    const { http, data } = await supplierCall('/store/api/validate', { game: g.api, user_id: userId, ...serverField(game, server) }, { timeoutMs });
+    const { http, data, ...from } = await supplierCall('/store/api/validate', { game: g.api, user_id: userId, ...serverField(game, server) }, { timeoutMs });
     // Roblox: con `valid: true` añade «has reached its receive limit», pero en TODAS las cuentas (7 de 7, dic 2026): no dice nada.
     if (http === 200 && data.valid === true) return { valid: true, name: String(data.name || '').trim().slice(0, 80) };
     // Existe, pero este paquete no es para su región (Mobile Legends «Global», dic 2026). Con un ID inventado también sale.
@@ -215,7 +267,7 @@ async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
         reason: `El proveedor dice que la cuenta ${userId}${server ? ` (${server})` : ''} es de otra región${data.region ? ` (${String(data.region).slice(0, 20)})` : ''} y esta recarga no le sirve. Confirma el ID con el cliente; si está bien, devuélvele su dinero.` };
     if (http === 200 && data.valid === false) return { valid: false };
     if (http === 400) return { valid: false, reason: supplierError(http, data) };
-    return unknown({ http, data });
+    return unknown({ http, data, ...from });
 }
 
 /** ¿Qué productos de un pedido se comprarían solos al confirmar el pago, y a qué ID irían? Devuelve una función para usar
@@ -268,7 +320,7 @@ async function update(row, fields, db = pool) {
     const values = [row.id, row.status === 'queued' ? ['queued'] : SENT, row.user_id, row.server];
     const set = Object.entries(fields).map(([k, v]) => {
         if (v === NOW || v === CLOCK) return `${k} = ${v.description}`;
-        values.push(k === 'request' && v ? JSON.stringify(v) : v);
+        values.push(k === 'request' && v ? JSON.stringify(v) : k === 'reason' && v ? v.slice(0, 300) : v); // la columna admite 300
         return `${k} = $${values.length}`;
     });
     const r = await db.query(`UPDATE supplier_orders SET ${set.join(', ')}, updated_at = NOW()
@@ -570,7 +622,7 @@ async function alertRow(row, kind, reason = row.reason) {
         `SELECT o.id, o.order_id, o.form_data->>'name' AS name, i.name AS product
            FROM orders o JOIN order_items i ON i.id = $2 WHERE o.id = $1`, [row.order_id, row.item_id])).rows[0];
     // Sin esperar: si el correo se reintenta (hasta 35 s), las demás compras no se detienen. Nunca lanza error.
-    if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason }));
+    if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason: noRid(reason) }));
 }
 
 /** ¿Otra unidad pedida a la vez, de la misma línea, ya terminó por lo mismo? Basta un aviso (el pedido las muestra todas).
@@ -578,8 +630,8 @@ async function alertRow(row, kind, reason = row.reason) {
  *  Se pregunta con el pedido bloqueado (ver finish): la que ya está guardada es la que avisó. */
 const twinTold = async (id, closed, db) => (await db.query(
     `SELECT 1 FROM supplier_orders a JOIN supplier_orders b ON b.id = $1 JOIN orders o ON o.id = a.order_id
-      WHERE ${closed ? 'a.finished_at > o.delivered_at AND ' : ''}a.item_id = b.item_id AND a.created_at = b.created_at AND a.status = b.status AND a.reason = b.reason
-        AND a.id <> b.id LIMIT 1`, [id])).rowCount > 0;
+      WHERE ${closed ? 'a.finished_at > o.delivered_at AND ' : ''}a.item_id = b.item_id AND a.created_at = b.created_at AND a.status = b.status
+        AND split_part(a.reason, $2, 1) = split_part(b.reason, $2, 1) AND a.id <> b.id LIMIT 1`, [id, RID])).rowCount > 0;
 
 /** Cierra una compra que no salió y dice si toca avisar al equipo. Las unidades de un pedido que fallan a la vez pasan de
  *  una en una: la primera avisa y las demás ya la ven guardada. El candado es la fila del pedido, y se toma ANTES que la
@@ -608,7 +660,7 @@ async function cancelRow(row) {
 
 /** Termina sin comprar ('held') o porque el proveedor no pudo entregar y devolvió el dinero ('failed'). */
 async function stop(row, status, reason) {
-    const tell = await finish(row, { status, reason: reason.slice(0, 300), ...(status === 'failed' ? { charged_usd: 0 } : {}) });
+    const tell = await finish(row, { status, reason, ...(status === 'failed' ? { charged_usd: 0 } : {}) });
     if (!tell) return;
     notifyOrder(row.order_id);
     if (tell === 'open') await alertRow(row, status, reason);
@@ -706,15 +758,24 @@ async function stepQueued(row) {
 
 /** Envía la compra. `first` = seguro que aún no hay nada con esa referencia (un rechazo entonces prueba que no se compró). */
 async function send(row, first) {
-    const { http, data } = isGamepass(row.game) ? await orderGamepass(row.request) : await supplierCall('/store/api/order', row.request);
+    const { http, data, ...from } = isGamepass(row.game) ? await orderGamepass(row.request) : await supplierCall('/store/api/order', row.request);
     if (http === 200) return applyStatus(row, http, data);
+    // Tal cual lo dijo, para los registros de Railway (no añadimos el ID del jugador ni la clave).
+    console.error('❌ EyadStore no aceptó la compra:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, no_order: data.no_order, ...from, reference: row.reference }).slice(0, 600));
     if (http === 0 || http >= 500 || http === 408 || http === 429) {
         // no_order: el proveedor asegura que no guardó ni cobró nada (p. ej. sin stock en ese momento).
-        if (data.no_order === true) return later(row, supplierError(http, data), Math.min(300, Math.max(30, Number(data.retry_after_seconds) || 60)));
-        return keepWaiting(row, { reason: supplierError(http, data) });
+        if (data.no_order === true) return later(row, supplierError(http, data, from), Math.min(300, Math.max(30, Number(data.retry_after_seconds) || 60)));
+        return keepWaiting(row, { reason: supplierError(http, data, from) });
     }
-    if (http !== 409 && (first || data.no_order === true)) return stop(row, 'held', supplierError(http, data));
-    return keepWaiting(row, { status: 'processing', reason: supplierError(http, data) }); // se averigua por la referencia
+    if (http !== 409 && (first || data.no_order === true)) {
+        if (!from.plain) return stop(row, 'held', supplierError(http, data, from));
+        // No contestó su API sino algo por delante: eso no prueba que no haya pedido. Se pregunta una vez por la referencia.
+        const s = isGamepass(row.game) ? await gamepassStatus(row.reference, { timeoutMs: 30_000 })
+            : await supplierCall('/store/api/order/status', { payment_reference: row.reference }, { timeoutMs: 30_000 });
+        if (s.http === 200) return applyStatus(row, s.http, s.data);
+        return stop(row, 'held', supplierError(http, data, from, s.http === 404 && !s.plain ? '' : `Antes de hacerla a mano, busca en EyadStore ${row.reference}.`));
+    }
+    return keepWaiting(row, { status: 'processing', reason: supplierError(http, data, from) }); // se averigua por la referencia
 }
 
 async function applyStatus(row, http, data) {

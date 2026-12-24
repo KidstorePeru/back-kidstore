@@ -753,6 +753,67 @@ test('sin stock y luego un rechazo sin «no_order»: se cierra con su motivo, no
     assert.equal(n, 2);
 });
 
+test('el proveedor comprueba al jugador pero no deja comprar (403): queda para el equipo con lo que dijo, sin insistir', async () => {
+    await turnOn();
+    let n = 0, closed = true;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') && closed ? (n++, { http: 403, data: { error: 'Orders are not enabled for this account.' }, rid: 'req-9', plain: false }) : go()) });
+    const id = await order();
+    await A.queueAutoDelivery(id);
+    await run();
+    const [r] = await rows(id);
+    assert.equal(r.status, 'held');
+    assert.equal(r.reason, 'EyadStore rechazó la conexión de nuestra tienda (error 403). Dijo: «Orders are not enabled for this account». Código para su soporte: req-9.');
+    assert.ok(r.player_name);
+    assert.equal(n, 1); // una sola vez: no se repite sola
+    assert.equal(await status(id), 'processing');
+    assert.match((await A.testBuying()).reason, /Orders are not enabled/);
+    closed = false;
+    assert.equal((await A.testBuying()).state, 'open'); // la compra vacía no crea ningún pedido ni gasta
+    assert.equal(await A.spentToday(), 0);
+    await A.queueAutoDelivery(id, { retry: true, row: Number(r.id) });
+    await run();
+    const all = await rows(id);
+    assert.equal(all.at(-1).status, 'completed');
+    assert.notEqual(all.at(-1).reference, r.reference);
+    assert.equal(await status(id), 'delivered');
+});
+
+test('varias unidades rechazadas (403), cada una con su código para soporte: un solo aviso, sin el código a medias', async () => {
+    await turnOn();
+    let n = 0;
+    Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => (p.endsWith('/order') ? { http: 403, data: { error: 'Access from this network is not authorized.' }, rid: `req-${++n}`, plain: false } : go()) });
+    const id = await order([{ ...HOK, quantity: 3 }]), before = alerts().length;
+    await A.queueAutoDelivery(id);
+    await run();
+    const rs = await rows(id);
+    assert.deepEqual(rs.map((r) => r.status), ['held', 'held', 'held']);
+    assert.equal(new Set(rs.map((r) => r.reason)).size, 3); // en el pedido, cada una con el suyo
+    assert.equal(alerts().length - before, 1);
+    const mail = readdirSync(MAIL).filter((f) => f.includes('equipo.prueba')).sort().map((f) => readFileSync(join(MAIL, f), 'utf8')).at(-1);
+    assert.match(mail, /No acepta la dirección/); assert.doesNotMatch(mail, /Código para/);
+});
+
+test('un 403 que no contestó su API: se pregunta por la referencia antes de darla por no comprada', async () => {
+    for (const known of [true, false, null]) { // sí la tiene · no la conoce · tampoco se puede preguntar
+        await turnOn();
+        let asked = 0;
+        const web = { http: 403, data: {}, rid: '9abc-LIM', plain: true };
+        Sim.simReset({ delivery: 0, onCall: async (p, _b, go) => {
+            if (p.endsWith('/order')) { if (known) await go(); return web; }
+            if (p.endsWith('/order/status')) { asked++; return known === null ? web : go(); }
+            return go();
+        } });
+        const id = await order();
+        await A.queueAutoDelivery(id);
+        await run();
+        const [r] = await rows(id);
+        assert.equal(asked, 1);
+        assert.equal(r.status, known ? 'completed' : 'held');
+        if (known === false) assert.match(r.reason, /filtro de su web\. Código para su soporte: 9abc-LIM\.$/);
+        if (known === null) assert.ok(r.reason.endsWith(`busca en EyadStore ${r.reference}. Código para su soporte: 9abc-LIM.`), r.reason);
+    }
+});
+
 test('una sola fila por toda la línea: «ya la hice a mano» vale por todas sus unidades y cierra el pedido', async () => {
     await turnOn();
     const id = await order([{ ...HOK, quantity: 3, details: { uid: 'Pepe#12' } }, LUNITA]);

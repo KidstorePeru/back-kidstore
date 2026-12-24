@@ -2,6 +2,7 @@
 // POST /player-check               público: ¿existe ese jugador? (solo productos que se entregan solos)
 // GET  /admin/auto                 panel: estado, saldo, juegos, paquetes y últimas compras
 // PUT  /admin/auto                 panel: ajustes { paused, rate, minMargin, dailyLimitUsd, lowBalanceUsd }
+// POST /admin/auto/test            panel: ¿nos deja comprar el proveedor? (compra vacía: no compra ni cobra nada)
 // PUT  /admin/auto/games/:game     panel: { on, packs: { 'tokens-80': '<id del paquete>' | null } }
 // POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló. { row } = solo esa; { row, uid, server } = con el ID corregido
 // POST /admin/auto/orders/:id/target panel: { item, uid, server } = corregir el ID de un producto que aún no se compró (antes de confirmar el pago)
@@ -10,7 +11,7 @@ import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
 import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
 import {
-    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, spentToday, checkPlayer, queueAutoDelivery, correctTarget, markManual,
+    DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, testBuying, spentToday, checkPlayer, queueAutoDelivery, correctTarget, markManual,
 } from '../lib/autoDelivery.js';
 
 const fail = (res, err, what) => {
@@ -96,6 +97,17 @@ export const getAutoController = async (req, res) => {
         });
     } catch (err) {
         fail(res, err, 'leer');
+    }
+};
+
+export const testAutoController = async (req, res) => {
+    if (supplierMode() === 'off') return res.status(409).json({ success: false, error: WHY.off });
+    try {
+        const r = await testBuying();
+        audit('auto.test', { state: r.state, reason: r.reason });
+        res.json({ success: true, ...r });
+    } catch (err) {
+        fail(res, err, 'prueba');
     }
 };
 
