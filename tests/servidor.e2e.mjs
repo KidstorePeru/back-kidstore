@@ -487,12 +487,15 @@ test('cancelar sin avisar: ni correo ni aviso, y queda anotado; en los demás es
     assert.equal((await last()).silent, undefined);
 });
 
-test('en la página del pedido: a qué cuenta va cada producto, sin enlaces ni otros datos', async () => {
-    const o = await buy({ total: 45.8, items: [
+test('en la página del pedido y en «Mis pedidos»: a qué cuenta va cada producto, sin enlaces ni otros datos', async () => {
+    const { token } = await post('/auth/login', { identifier: 'duena@example.com', password: 'clave-segura' });
+    const o = await buy({ email: 'duena@example.com', total: 45.8, items: [
         { id: 'pavos-800', name: '800 V-Bucks', price: 22.9, quantity: 1, details: { platform: 'Xbox', user: 'correo@example.com', link: 'https://ejemplo.com/x' } },
-        { id: 'tokens-80', name: '80 Tokens', price: 22.9, quantity: 1, details: { uid: '123456789', server: '2001', gameName: 'Ana' } }] });
-    const { items } = (await call(`/orders/track/${o.token}`)).order;
-    assert.deepEqual(items.map((i) => i.details), [{ platform: 'Xbox' }, { gameName: 'Ana', uid: '123456789', server: '2001' }]);
+        { id: 'tokens-80', name: '80 Tokens', price: 22.9, quantity: 1, details: { uid: '123456789', server: '2001', gameName: 'Ana' } }] }, { token });
+    const mine = async (id) => (await call('/orders/me', { token })).orders.find((x) => x.orderId === id).items.map((i) => i.details);
+    const shown = [{ platform: 'Xbox' }, { gameName: 'Ana', uid: '123456789', server: '2001' }];
+    assert.deepEqual((await call(`/orders/track/${o.token}`)).order.items.map((i) => i.details), shown);
+    assert.deepEqual(await mine(o.orderId), shown); // con esto, «Comprar de nuevo» no vuelve a pedir el ID
     const plain = await buy();
     assert.equal((await call(`/orders/track/${plain.token}`)).order.items[0].details, undefined);
 });

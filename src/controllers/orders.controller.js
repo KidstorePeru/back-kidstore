@@ -292,7 +292,8 @@ export const getMyOrdersController = async (req, res) => {
                             'name',     oi.name,
                             'price',    oi.price,
                             'quantity', oi.quantity,
-                            'image',    oi.image
+                            'image',    oi.image,
+                            'details',  oi.details
                         ) ORDER BY oi.id
                     ) FILTER (WHERE oi.id IS NOT NULL),
                     '[]'
@@ -314,7 +315,7 @@ export const getMyOrdersController = async (req, res) => {
             formData:      row.form_data || {},
             createdAt:     row.created_at,
             updatedAt:     row.updated_at,
-            items:         row.items.map((i) => ({ ...i, price: parseFloat(i.price) })),
+            items:         row.items.map((i) => ({ ...i, price: parseFloat(i.price), details: shownDetails(i.details) })),
             // Enlace a la página del pedido (y su chat, si tiene comprobante). Es su propio pedido:
             // la sesión ya demuestra que el correo es suyo.
             trackToken:    row.access_token || null,
