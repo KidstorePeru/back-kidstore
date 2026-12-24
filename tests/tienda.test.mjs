@@ -72,6 +72,19 @@ test('regalo junto a productos de otros juegos: solo se llama regalo a lo que va
     assert.doesNotMatch(await chatText('delivered', [OFFER]), /Lo demás/);
 });
 
+test('Diamantes de cada día: el aviso de entrarlos a recoger llega también en pedidos con varios productos', async () => {
+    const ask = /Free Fire: entra al juego cada día para recoger los Diamantes de tu tarjeta\./;
+    for (const ids of [['ff-pase-booyah', 'ff-tarjeta-semanal'], ['ff-tarjeta-mensual', 'ff-341-diamantes'], [OFFER, 'ff-tarjeta-semanal']]) assert.match(await chatText('delivered', ids), ask, ids.join());
+    assert.match(await chatText('delivered', ['ff-pase-booyah', 'ff-tarjeta-semanal'], { lang: 'EN' }), /log in every day to collect your membership Diamonds/);
+    assert.match(await chatText('delivered', ['ml-pase-semanal', 'ml-86-diamantes']), /Mobile Legends: entra al juego cada día/);
+    const one = await chatText('delivered', ['ff-tarjeta-semanal']), two = await chatText('delivered', ['ff-tarjeta-semanal', 'ff-tarjeta-mensual']);
+    assert.match(one, /Tu tarjeta ya está activa en tu cuenta de Free Fire: entra al juego cada día/);
+    assert.match(two, /Tus tarjetas de Free Fire ya están activas: entra al juego cada día/);
+    for (const t of [one, two, await chatText('delivered', ['ff-pase-booyah'])]) assert.doesNotMatch(t, ask); // no lo repite
+    assert.doesNotMatch(await chatText('confirmed', ['ff-pase-booyah', 'ff-tarjeta-semanal']), ask);
+    assert.match(await chatText('confirmed', ['ff-tarjeta-semanal', 'ff-tarjeta-mensual']), /tus tarjetas de Free Fire/);
+});
+
 test('Club entregado con código junto a otros productos: dice que todo llegó y recuerda el código', async () => {
     const both = await chatText('delivered', ['pavos-800', 'club-turquia'], { codeSent: true });
     assert.match(both, /Tu pedido ya fue entregado/);

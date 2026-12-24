@@ -107,6 +107,9 @@ test('Free Fire, Blood Strike, Mobile Legends y Stumble Guys: cada producto encu
     assert.equal(s('ff-110-diamantes', '100 Diamonds', '210 Diamonds'), '100 Diamonds'); // al cotizarlo dice «110 Diamonds»
     assert.equal(s('ff-110-diamantes', '110 Diamonds'), '110 Diamonds');
     assert.equal(s('ff-341-diamantes', '310 Diamonds'), undefined);
+    const ff = ['Weekly Lite', 'Weekly Membership', 'Monthly Membership', 'Booyah Pass', 'Booyah Pass Premium Plus', 'Weekly Membership x2'];
+    assert.deepEqual(['ff-pase-booyah', 'ff-tarjeta-semanal', 'ff-tarjeta-mensual'].map((x) => s(x, ...ff)), ['Booyah Pass', 'Weekly Membership', 'Monthly Membership']);
+    assert.equal(s('ff-tarjeta-semanal', 'Weekly Lite'), undefined); // la básica no se vende
     assert.equal(s('ml-86-diamantes', '86 Diamonds (First purchase only)', '85 Diamonds'), undefined);
     assert.equal(s('ml-2195-diamantes', '2,195 Diamonds'), '2,195 Diamonds');
     assert.equal(s('ml-pase-semanal', 'Weekly Diamond Pass x2', 'One Time Weekly Diamond', 'Weekly Diamonds'), undefined);

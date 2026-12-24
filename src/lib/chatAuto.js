@@ -13,7 +13,7 @@
 // Cortos: casi todos los leen en el celular, y la tarjeta de arriba del chat ya explica qué toca hacer.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
-import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup, usesZone } from './paymentProof.js';
+import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
@@ -25,7 +25,8 @@ const epic = (g) => (g === 'Fortnite' ? 'Fortnite (Epic Games)' : g);
 const firstName = (name) => String(name || '').trim().split(/\s+/)[0]?.slice(0, 30) || '';
 
 /** Cómo se llama el ID en ese juego, [español, inglés]. */
-const ID_NAMES = { hoktokens: ['ID de jugador', 'Player ID'], ffdiamantes: ['ID de jugador', 'Player ID'], bsoro: ['ID de jugador', 'Player ID'],
+const ID_NAMES = { hoktokens: ['ID de jugador', 'Player ID'], ffdiamantes: ['ID de jugador', 'Player ID'], ffbooyah: ['ID de jugador', 'Player ID'],
+                   fftarjetas: ['ID de jugador', 'Player ID'], fftarjetas2: ['ID de jugador', 'Player ID'], bsoro: ['ID de jugador', 'Player ID'],
                    mldiamantes: ['ID de usuario', 'User ID'], mlsemanal: ['ID de usuario', 'User ID'], sggemas: ['ID de usuario', 'User ID'] };
 const idName = (group, lang) => ID_NAMES[group]?.[lang] ?? (group === 'mixed' ? 'ID' : 'UID');
 
@@ -38,7 +39,7 @@ const WHAT = {
           hsresquirlas: 'tus Esquirlas Oníricas', hsrpase: 'tu Pase de Suministros del Expreso',
           zzzfotogramas: 'tus Fotogramas', zzzpase: 'tu Inter-Knot Membership',
           wwlunita: 'tu Lunita', wwpase: 'tu Suscripción Mensual', wwlunitauid: 'tu Lunita', wwpaseuid: 'tu Suscripción Mensual',
-          ffdiamantes: 'tus Diamantes de Free Fire', bsoro: 'tu Oro de Blood Strike', mldiamantes: 'tus Diamantes de Mobile Legends',
+          ffdiamantes: 'tus Diamantes de Free Fire', ffbooyah: 'tu Pase Booyah de Free Fire', fftarjetas: 'tu tarjeta de Free Fire', fftarjetas2: 'tus tarjetas de Free Fire', bsoro: 'tu Oro de Blood Strike', mldiamantes: 'tus Diamantes de Mobile Legends',
           mlsemanal: 'tu Pase Semanal de Diamantes', sggemas: 'tus Gemas de Stumble Guys',
           hoktokens: 'tus Tokens', tftcoins: 'tus TFT Coins', rlcreditos: 'tus Créditos de Rocket League',
           rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux', rbxusuario: 'tus Robux', rbxpass: 'tus Robux',
@@ -51,7 +52,7 @@ const WHAT = {
           hsresquirlas: 'your Oneiric Shards', hsrpase: 'your Express Supply Pass',
           zzzfotogramas: 'your Monochrome', zzzpase: 'your Inter-Knot Membership',
           wwlunita: 'your Lunite', wwpase: 'your Monthly Subscription', wwlunitauid: 'your Lunite', wwpaseuid: 'your Monthly Subscription',
-          ffdiamantes: 'your Free Fire Diamonds', bsoro: 'your Blood Strike Gold', mldiamantes: 'your Mobile Legends Diamonds',
+          ffdiamantes: 'your Free Fire Diamonds', ffbooyah: 'your Free Fire Booyah Pass', fftarjetas: 'your Free Fire membership', fftarjetas2: 'your Free Fire memberships', bsoro: 'your Blood Strike Gold', mldiamantes: 'your Mobile Legends Diamonds',
           mlsemanal: 'your Weekly Diamond Pass', sggemas: 'your Stumble Guys Gems',
           hoktokens: 'your Tokens', tftcoins: 'your TFT Coins', rlcreditos: 'your Rocket League Credits',
           rbxrobux: 'your Robux', rbxplus: 'your Roblox Plus', rbxgrupo: 'your Robux', rbxusuario: 'your Robux', rbxpass: 'your Robux',
@@ -69,7 +70,9 @@ const DONE = {
           zzzfotogramas: 'Tus Fotogramas ya están en tu cuenta', zzzpase: 'Tu Inter-Knot Membership ya está activa en tu cuenta',
           wwlunita: 'Tu Lunita ya está en tu cuenta', wwpase: 'Tu Suscripción Mensual ya está activa en tu cuenta',
           wwlunitauid: 'Tu Lunita ya está en tu cuenta', wwpaseuid: 'Tu Suscripción Mensual ya está activa en tu cuenta',
-          ffdiamantes: 'Tus Diamantes ya están en tu cuenta de Free Fire', bsoro: 'Tu Oro ya está en tu cuenta de Blood Strike',
+          ffdiamantes: 'Tus Diamantes ya están en tu cuenta de Free Fire', ffbooyah: 'Tu Pase Booyah ya está en tu cuenta de Free Fire: si no lo ves, revisa el correo del juego',
+          fftarjetas: 'Tu tarjeta ya está activa en tu cuenta de Free Fire: entra al juego cada día para recoger tus Diamantes',
+          fftarjetas2: 'Tus tarjetas de Free Fire ya están activas: entra al juego cada día para recoger tus Diamantes', bsoro: 'Tu Oro ya está en tu cuenta de Blood Strike',
           mldiamantes: 'Tus Diamantes ya están en tu cuenta de Mobile Legends', mlsemanal: 'Tu Pase Semanal de Diamantes ya está activo en tu cuenta: entra al juego cada día para recibir los Diamantes',
           sggemas: 'Tus Gemas ya están en tu cuenta de Stumble Guys',
           hoktokens: 'Tus Tokens ya están en tu cuenta', tftcoins: 'Tus TFT Coins ya están en tu cuenta',
@@ -89,7 +92,9 @@ const DONE = {
           zzzfotogramas: 'Your Monochrome is in your account', zzzpase: 'Your Inter-Knot Membership is active on your account',
           wwlunita: 'Your Lunite is in your account', wwpase: 'Your Monthly Subscription is active on your account',
           wwlunitauid: 'Your Lunite is in your account', wwpaseuid: 'Your Monthly Subscription is active on your account',
-          ffdiamantes: 'Your Diamonds are in your Free Fire account', bsoro: 'Your Gold is in your Blood Strike account',
+          ffdiamantes: 'Your Diamonds are in your Free Fire account', ffbooyah: "Your Booyah Pass is on your Free Fire account: if you don't see it, check the in-game mail",
+          fftarjetas: 'Your membership is active on your Free Fire account: log in every day to collect your Diamonds',
+          fftarjetas2: 'Your Free Fire memberships are active: log in every day to collect your Diamonds', bsoro: 'Your Gold is in your Blood Strike account',
           mldiamantes: 'Your Diamonds are in your Mobile Legends account', mlsemanal: 'Your Weekly Diamond Pass is active on your account: log in every day to get the Diamonds',
           sggemas: 'Your Gems are in your Stumble Guys account',
           hoktokens: 'Your Tokens are in your account', tftcoins: 'Your TFT Coins are in your account',
@@ -154,6 +159,13 @@ const EXTRA = {
         },
     },
 };
+
+// Productos que reparten Diamantes cada día. Solos, el mensaje de entrega ya lo dice (DONE); con otros productos en el
+// pedido se añade esta línea, o el cliente cree que le faltan.
+const DAILY = [
+    { group: 'fftarjetas', ES: '💎 Free Fire: entra al juego cada día para recoger los Diamantes de tu tarjeta.', EN: '💎 Free Fire: log in every day to collect your membership Diamonds.' },
+    { group: 'mlsemanal', ES: '💎 Mobile Legends: entra al juego cada día para recibir los Diamantes de tu pase.', EN: '💎 Mobile Legends: log in every day to get your pass Diamonds.' },
+];
 
 // A qué cuenta entramos, quién envía el código de verificación y en qué juego no debe entrar,
 // según cómo se entrega (ver lib/paymentProof.js → deliveryKind).
@@ -497,6 +509,8 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     // Regalos: solo se nombran los que se envían como regalo; Robux, Lattices, Diamantes… del mismo pedido van aparte.
     const kind = deliveryKind(o.products);
     const gifts = kind === 'gift' ? o.names.filter((n) => !directModes([n.id]).length) : [];
+    const only = orderGroup(gifts.length ? gifts.map((n) => n.id) : o.products);
+    const group = only === 'fftarjetas' && o.names.length > 1 ? 'fftarjetas2' : only; // semanal y mensual a la vez
     let text = autoText(key, {
         lang: o.lang === 'EN' ? 'EN' : 'ES',
         name: o.name,
@@ -505,7 +519,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         mode: directMode(o.products),
         modes: directModes(o.products),
         games: accessGames(o.products),
-        group: orderGroup(gifts.length ? gifts.map((n) => n.id) : o.products),
+        group,
         rest: gifts.length > 0 && gifts.length < o.names.length,
         items: gifts.flatMap((n) => Array(Math.min(Math.max(Number(n.qty) || 1, 1), 50)).fill(n.name)),
         epicId: many ? '' : o.epic_id,
@@ -519,6 +533,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         invite: extras?.clubCode ? 'code' : extras?.invite ?? null,
     });
     if (!text) return null;
+    if (key === 'delivered') for (const d of DAILY) if (only !== d.group && o.products.some((id) => productGroup(id) === d.group)) text += `\n\n${d[lang]}`;
     if (many && key === 'confirmed') {
         text += `\n\n${lang === 'EN' ? 'Details for each product:' : 'Datos de cada producto:'}\n${lines.join('\n')}`;
     }

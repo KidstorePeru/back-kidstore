@@ -69,11 +69,17 @@ export const AUTO_GAMES = {
     // Perú juega en el servidor de Sudamérica: siempre LATAM, nunca «Free Fire Global».
     freefire: {
         name: 'Free Fire', api: 'freefire_latam', idLabel: 'ID de jugador', unit: 'diamonds?',
-        products: [[100, 10], [310, 31], [520, 52], [1060, 106], [2180, 218], [5600, 560]].map(([n, bonus]) => ({
-            slug: `ff-${n + bonus}-diamantes`, label: `${n + bonus} Diamantes`, total: n + bonus,
-            // 100 + 10: en su lista figura «100 Diamonds» y, al cotizar ese mismo paquete, «110 Diamonds».
-            ...(n === 100 ? { named: /^1[01]0 diamonds?$/i } : {}),
-        })),
+        products: [
+            ...[[100, 10], [310, 31], [520, 52], [1060, 106], [2180, 218], [5600, 560]].map(([n, bonus]) => ({
+                slug: `ff-${n + bonus}-diamantes`, label: `${n + bonus} Diamantes`, total: n + bonus,
+                // 100 + 10: en su lista figura «100 Diamonds» y, al cotizar ese mismo paquete, «110 Diamonds».
+                ...(n === 100 ? { named: /^1[01]0 diamonds?$/i } : {}),
+            })),
+            // La semanal básica («Weekly Lite») no se vende: L-Store la da casi a nuestro costo.
+            { slug: 'ff-pase-booyah', label: 'Pase Booyah', named: /^booyah pass$/i },
+            { slug: 'ff-tarjeta-semanal', label: 'Tarjeta Semanal', named: /^weekly membership$/i },
+            { slug: 'ff-tarjeta-mensual', label: 'Tarjeta Mensual', named: /^monthly membership$/i },
+        ],
     },
     bloodstrike: {
         name: 'Blood Strike', api: 'bloodstrike', idLabel: 'ID de jugador', unit: 'golds?',

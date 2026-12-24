@@ -115,7 +115,7 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
         'cristales-300': 'genshin', 'crononucleos-300': 'genshin', 'bendicion-welkin': 'genshin', 'esquirla-980': 'hsr', 'pase-expreso': 'hsr',
         'fotogramas-60': 'zzz', 'inter-knot-membership': 'zzz', 'lunita-300-cuenta': 'wuwa', 'lunita-300-uid': 'wuwa',
         'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft',
-        'ff-341-diamantes': 'freefire', 'bs-540-oro': 'bloodstrike', 'ml-257-diamantes': 'mlbb', 'ml-pase-semanal': 'mlbb', 'sg-800-gemas': 'stumbleguys',
+        'ff-341-diamantes': 'freefire', 'ff-pase-booyah': 'freefire', 'ff-tarjeta-semanal': 'freefire', 'ff-tarjeta-mensual': 'freefire', 'bs-540-oro': 'bloodstrike', 'ml-257-diamantes': 'mlbb', 'ml-pase-semanal': 'mlbb', 'sg-800-gemas': 'stumbleguys',
         'creditos-500': 'rocketleague', 'cuenta-500-robux': 'roblox', 'roblox-plus': 'roblox', 'roblox-plus-1000': 'roblox',
         'grupo-1000-robux': 'roblox', 'usuario-1000-robux': 'roblox', 'gamepass-1000': 'roblox', 'discord-nitro-boost-mensual': 'discord', 'discord-nitro-boost-3-meses': 'discord',
         'discord-mejoras-x14-1-mes': 'discord',
@@ -131,7 +131,7 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     // Sin acceso: UID, ID de jugador, grupo de Roblox, código o servidor de Discord
     assert.equal(deliveryKind(['lunita-300-uid']), 'uid');
     assert.equal(deliveryKind(['tokens-800']), 'uid');
-    for (const id of ['ff-341-diamantes', 'bs-540-oro', 'ml-257-diamantes', 'ml-pase-semanal', 'sg-800-gemas']) assert.equal(directMode([id]), 'uid', id);
+    for (const id of ['ff-341-diamantes', 'ff-pase-booyah', 'ff-tarjeta-semanal', 'ff-tarjeta-mensual', 'bs-540-oro', 'ml-257-diamantes', 'ml-pase-semanal', 'sg-800-gemas']) assert.equal(directMode([id]), 'uid', id);
     assert.equal(directMode(['tokens-800']), 'uid');
     assert.equal(directMode(['grupo-1000-robux']), 'group');
     assert.equal(directMode(['usuario-1000-robux']), 'user');

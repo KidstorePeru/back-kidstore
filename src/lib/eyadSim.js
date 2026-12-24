@@ -19,7 +19,8 @@ const PACKS = {
         [2400, 25.37], [2508, 24.67], [4000, 42.28], [4180, 41.11], [8000, 84.55], [8360, 83.60]]
         .map(([n, p]) => pack('hok', `${n.toLocaleString('en-US')} Tokens`, p)).concat(pack('hok', 'Weekly Card', 0.84)),
     freefire_latam: [[100, 0.74], [210, 1.91], [341, 2.21], [572, 3.62], [530, 4.77], [1166, 6.93], [2398, 13.69], [6160, 34.85]]
-        .map(([n, p]) => pack('freefire_latam', `${n} Diamonds`, p)).concat(pack('freefire_latam', 'Booyah Pass', 2.51)),
+        .map(([n, p]) => pack('freefire_latam', `${n} Diamonds`, p)).concat(pack('freefire_latam', 'Booyah Pass', 2.49), pack('freefire_latam', 'Weekly Lite', 0.43),
+            pack('freefire_latam', 'Weekly Membership', 1.87), pack('freefire_latam', 'Monthly Membership', 8.94)),
     bloodstrike: [[105, 0.70], [320, 2.10], [540, 3.49], [1100, 6.98], [2260, 13.76], [5800, 34.85]]
         .map(([n, p]) => pack('bloodstrike', `${n.toLocaleString('en-US')} Gold`, p)).concat(pack('bloodstrike', 'Strike Pass Elite', 2.99)),
     mlbb: [[55, 0.80], [86, 1.22], [172, 2.43], [257, 3.60], [514, 7.20], [706, 9.68], [2195, 29.00]]
@@ -133,6 +134,7 @@ function run(path, body) {
             }
             return ok({ valid: true, supported: true, status: 'verified', name: `Jugador${String(body.user_id).slice(-4)}`, region: '', region_verified: false });
         case '/store/api/order': {
+            if (!body.package_id || !body.user_id) return bad(400, { error: 'package_id and user_id required' });
             const prev = orders.get(body.payment_reference);
             if (prev) {
                 return JSON.stringify(prev.body) === JSON.stringify(body)
