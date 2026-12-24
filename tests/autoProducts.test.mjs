@@ -8,7 +8,7 @@ import { GAMEPASS_API, gamepassPackages } from '../src/lib/eyadGamepass.js';
 
 test('los juegos que el dueño no quiere tocar siguen a mano', () => {
     assert.deepEqual(Object.keys(AUTO_GAMES), ['marvelrivals', 'hok', 'freefire', 'bloodstrike', 'mlbb', 'stumbleguys', 'roblox', 'robloxpass']);
-    for (const no of ['lunita-300-uid', 'pase-mensual-uid', 'cristales-300', 'esquirla-980', 'fotogramas-60', 'wild-cores-425', 'pokecoins-550', 'tft-coins-575', 'lol-575-rp',
+    for (const no of ['lunita-300-uid', 'pase-mensual-uid', 'cristales-300', 'esquirla-980', 'fotogramas-60', 'wild-cores-425', 'pokecoins-550', 'tft-coins-575', 'lol-575-rp', 'brawl-30-gemas', 'brawl-pass',
         'pavos-1000', 'cuenta-1000-robux', 'grupo-1000-robux', 'roblox-plus', 'usuario-10000-robux']) assert.equal(autoProduct(no), null, no);
 });
 await import('./juegoConServidor.mjs'); // desde aquí hay también un juego de prueba que pide servidor

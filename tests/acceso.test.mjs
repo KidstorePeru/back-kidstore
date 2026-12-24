@@ -82,6 +82,7 @@ async function said(key, products, { club: row = {}, access = null, lang = 'ES' 
     const db = { query: async (sql, params) => {
         if (/FROM orders o/.test(sql)) return { rows: [{ order_id: 1, lang, name: 'Ana', products: products.map((p) => p.id), details: [], names: products.map((p) => ({ ...p, qty: 1 })) }] };
         if (/clubCode/.test(sql)) return { rows: [{ choice: null, code_sent: false, code_last: true, ...row }] };
+        if (/SELECT EXISTS/.test(sql)) return { rows: [{ trouble: false }] };
         if (/INSERT INTO order_messages/.test(sql)) { body = params[3]; return { rows: [{ id: 1 }], rowCount: 1 }; }
         throw new Error(`consulta inesperada: ${sql.slice(0, 60)}`);
     } };
@@ -125,6 +126,22 @@ test('League of Legends en LAN y en LAS son dos cuentas, aunque sea el mismo pro
     assert.equal(accountsOf([rp('LAN'), rp('LAN', 'lol-575-rp', '575 RP')]).length, 1);
     assert.deepEqual(accountsOf([rp('otro')]), [{ game: 'lol', ids: ['lol-1380-rp'], names: ['1.380 RP'] }]);
     assert.deepEqual(accountsOf([{ id: 'wild-cores-425', name: '425 Wild Cores', server: 'LAN' }])[0].server, undefined); // solo en League of Legends
+});
+
+test('Brawl Stars con otro juego: dice que de Brawl Stars solo hace falta el correo', async () => {
+    const gemas = { id: 'brawl-30-gemas', name: '30 Gemas' };
+    for (const [lang, only] of [['ES', /De Brawl Stars solo necesitamos el correo de tu Supercell ID, sin contraseña/], ['EN', /For Brawl Stars we only need your Supercell ID email, no password/]]) {
+        assert.match(await said('confirmed', [gemas, cristales], { lang }), only);
+        assert.doesNotMatch(await said('confirmed', [gemas], { lang }), only); // ya lo dice el mensaje entero
+        assert.doesNotMatch(await said('confirmed', [pavos, cristales], { lang }), /Brawl Stars/);
+    }
+    // Con un regalo aparte, la cuenta a la que entramos es la misma de siempre: la de Brawl Stars
+    const gift = await said('confirmed', [gemas, regalo]);
+    assert.match(gift, /correo de tu Supercell ID/);
+    assert.match(gift, /Tu regalo de Fortnite va aparte/);
+    // Con el Club que ya fue con un código solo entramos a Brawl Stars: al entregar no se habla de una contraseña
+    assert.doesNotMatch(await said('delivered', [gemas, club], { club: { code_sent: true } }), /contraseña/);
+    assert.match(await said('delivered', [gemas, club], { club: { choice: 'club_access' } }), /cambiar tu contraseña/);
 });
 
 test('pago confirmado de LAN y LAS: el chat avisa que son dos cuentas', async () => {

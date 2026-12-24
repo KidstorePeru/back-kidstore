@@ -2,7 +2,7 @@
 // Cada función devuelve { subject, html }.
 
 import { renderEmail, esc, currencySymbol, BRAND } from './shell.js';
-import { nameWithRegion, usesZone } from '../lib/paymentProof.js';
+import { codeLogin, nameWithRegion, usesZone } from '../lib/paymentProof.js';
 import { breakLinks, teamText } from '../lib/links.js';
 import { clientFields, mailName } from '../lib/mailText.js';
 import { payMethodName } from '../lib/payMethods.js';
@@ -591,6 +591,7 @@ const STATUS_T = {
         passWait: 'Ya compramos tu Gamepass. <strong style="color:#171b2a;">Roblox deja los Robux como pendientes y te los acredita en unos 5 días.</strong>',
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
+        safeCode: '🔒 Solo necesitamos el correo de tu Supercell ID, sin contraseña: envíalo con el botón seguro del chat de tu pedido.',
     },
     EN: {
         greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
@@ -685,6 +686,7 @@ const STATUS_T = {
         passWait: 'We bought your Gamepass. <strong style="color:#171b2a;">Roblox holds the Robux as pending and credits them in about 5 days.</strong>',
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
+        safeCode: '🔒 We only need your Supercell ID email, no password: send it with the secure button in your order chat.',
     },
 };
 
@@ -726,7 +728,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${status === 'delivered' && modes.includes('pass') ? LEAD(T.passWait) : ''}
         ${status === 'delivered' && proof && clubCode ? LEAD(T.clubCode) : ''}
         ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
-        ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${T.safeAccess}</strong>`) : ''}
+        ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${codeLogin(kind) ? T.safeCode : T.safeAccess}</strong>`) : ''}
       </td></tr>
       ${(status === 'rejected' || status === 'cancelled' || status === 'refunded') && note ? `
       <tr><td style="padding:14px 36px 0;">

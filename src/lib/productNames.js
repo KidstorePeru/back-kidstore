@@ -35,6 +35,9 @@ const FIXED = {
     'ff-tarjeta-semanal': ['Tarjeta Semanal', 'Weekly Membership'],
     'ff-tarjeta-mensual': ['Tarjeta Mensual', 'Monthly Membership'],
     'ml-pase-semanal': ['Pase Semanal de Diamantes', 'Weekly Diamond Pass'],
+    'brawl-pass': ['Brawl Pass', 'Brawl Pass'],
+    'brawl-pass-plus': ['Brawl Pass Plus', 'Brawl Pass Plus'],
+    'brawl-cup-pro-pass': ['Brawl Cup - Pro Pass', 'Brawl Cup - Pro Pass'],
     'sg-1600-gemas': ['1.600 Gemas + 75 Fichas', '1,600 Gems + 75 Tokens'],
     'sg-5000-gemas': ['5.000 Gemas + 275 Fichas', '5,000 Gems + 275 Tokens'],
     'cuenta-500-robux': ['400–500 Robux', '400–500 Robux'],
@@ -56,7 +59,7 @@ const AMOUNTS = {
     zzzfotogramas: ['Fotogramas', 'Monochrome'], wwlunita: ['Lunita (Vía Cuenta)', 'Lunite (Via Account)'],
     wwlunitauid: ['Lunita (Vía UID)', 'Lunite (Via UID)'], hoktokens: ['Tokens', 'Tokens'],
     ffdiamantes: ['Diamantes', 'Diamonds'], mldiamantes: ['Diamantes', 'Diamonds'], bsoro: ['de Oro', 'Gold'], sggemas: ['Gemas', 'Gems'],
-    tftcoins: ['TFT Coins', 'TFT Coins'], lolrp: ['RP', 'RP'], rlcreditos: ['RL Créditos', 'RL Credits'], rbxusuario: ['Robux', 'Robux'],
+    tftcoins: ['TFT Coins', 'TFT Coins'], lolrp: ['RP', 'RP'], brgemas: ['Gemas', 'Gems'], rlcreditos: ['RL Créditos', 'RL Credits'], rbxusuario: ['Robux', 'Robux'],
     rbxrobux: ['Robux', 'Robux'], rbxgrupo: ['Robux', 'Robux'], rbxpass: ['Robux por Gamepass', 'Robux via Gamepass'],
 };
 /** Lo único que un nombre puede añadir al del catálogo: los meses del Club o la región. */

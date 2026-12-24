@@ -574,6 +574,32 @@ test('dos toques a la vez: la reseña y la elección del Club se avisan una sola
     assert.equal(await count(c.dbId, "body = 'club_access'"), 1);
 });
 
+test('acceso a la cuenta: en Brawl Stars basta el correo y una contraseña nunca se guarda; en los demás es obligatoria', async () => {
+    const GEMAS = { id: 'brawl-30-gemas', name: '30 Gemas', price: 4.99, quantity: 1 }, RP = { id: 'lol-575-rp', name: '575 RP', price: 19.9, quantity: 1, details: { server: 'LAN', platform: 'Riot' } };
+    const start = async (items) => { const o = await buy({ total: items.reduce((n, i) => n + i.price, 0), items }); await setStatus(o.dbId, 'processing'); return o; };
+    const send = (o, login, password, items) => post(`/orders/track/${o.token}/access`, { login, password, items });
+    const opened = async (o, id) => { const r = await call(`/admin/orders/${o.dbId}/messages/${id}/access`, { admin: true }); return [r.access?.login, r.access?.password]; };
+    const solo = await start([GEMAS]);
+    for (const bad of ['', 'diego_1', 'diego@', 'a b@c.com', `${'x'.repeat(200)}@c.com`]) {
+        const r = await send(solo, bad, '', [GEMAS.id]);
+        assert.deepEqual([r.status, r.error], [400, 'Escribe el correo de tu Supercell ID.'], bad);
+    }
+    for (const [password, items] of [['', [GEMAS.id]], [undefined, undefined], ['MiClave123', [GEMAS.id]], ['MiClave123', ['lol-575-rp@LAN']]]) {
+        const r = await send(solo, 'diego@example.com', password, items);
+        assert.equal(r.status, 201, r.error);
+        assert.deepEqual(await opened(solo, r.id), ['diego@example.com', '']);
+    }
+    const mix = await start([GEMAS, RP]);
+    for (const items of [[RP.id], ['lol-575-rp@LAN'], undefined, ['otro'], [GEMAS.id, 'lol-575-rp@LAN']]) {
+        const r = await send(mix, 'diego_1', '', items);
+        assert.deepEqual([r.status, r.error], [400, 'Escribe la contraseña de tu cuenta.'], JSON.stringify(items));
+    }
+    const a = await send(mix, 'diego@example.com', 'LaDeRiot1', [GEMAS.id]), b = await send(mix, 'diego_1', 'LaDeRiot1', ['lol-575-rp@LAN']);
+    assert.deepEqual([a.status, b.status], [201, 201]);
+    assert.deepEqual(await opened(mix, a.id), ['diego@example.com', '']);
+    assert.deepEqual(await opened(mix, b.id), ['diego_1', 'LaDeRiot1']);
+});
+
 test('reembolso: el monto se redondea antes de mirarlo (0.004 quedaba como reembolsado por 0.00)', async () => {
     const o = await buy();
     await setStatus(o.dbId, 'processing');

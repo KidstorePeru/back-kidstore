@@ -12,7 +12,7 @@ import {
 } from '../lib/chat.js';
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
 import { notifyCustomer } from '../lib/chatNotice.js';
-import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup } from '../lib/paymentProof.js';
+import { CLUB_CODE_PRODUCT, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, gameOf, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
@@ -25,6 +25,7 @@ const WAIT_MS = 25_000;
 // El acceso a la cuenta solo se pide mientras el pedido está en curso.
 const ACCESS_STATUSES = ['payment_review', 'processing'];
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
                     form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at,
@@ -421,7 +422,7 @@ export const customerAccessController = async (req, res) => {
             return res.status(409).json({ success: false, error: 'En este momento no necesitamos el acceso a tu cuenta.' });
         }
         // Los pases se envían como regalo y Marvel Rivals se recarga por UID: nunca pedimos la contraseña.
-        const kind = deliveryKind(await orderProductIds(order.id));
+        const products = await orderProductIds(order.id), kind = deliveryKind(products);
         if (!needsAccess(kind)) {
             return res.status(409).json({ success: false, error: kind === 'gift'
                 ? 'Tu pedido se entrega como regalo: no necesitamos tu contraseña.'
@@ -429,12 +430,18 @@ export const customerAccessController = async (req, res) => {
         }
         if (!vaultReady()) return res.status(503).json({ success: false, error: 'No disponible. Escríbenos por WhatsApp.' });
         const login = cleanLine(req.body?.login, 201);
-        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        const refs = Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : [];
+        // Con Supercell ID se entra con un código: solo el correo. Aunque el navegador mande una contraseña, no se guarda.
+        const asked = products.filter((id) => needsAccess(deliveryKind([id])));
+        const mine = asked.filter((id) => refs.some((r) => r === id || (typeof r === 'string' && r.startsWith(`${id}@`))));
+        const byCode = (mine.length ? mine : asked).every((id) => codeLogin(gameOf(id)));
+        const password = !byCode && typeof req.body?.password === 'string' ? req.body.password : '';
+        if (byCode && (login.length > 200 || !EMAIL_RE.test(login))) return res.status(400).json({ success: false, error: 'Escribe el correo de tu Supercell ID.' });
         if (!login || login.length > 200) return res.status(400).json({ success: false, error: 'Escribe el correo o usuario de tu cuenta.' });
-        if (!password || password.length > 200) return res.status(400).json({ success: false, error: 'Escribe la contraseña de tu cuenta.' });
+        if (!byCode && !password || password.length > 200) return res.status(400).json({ success: false, error: 'Escribe la contraseña de tu cuenta.' });
         if (await isFull(res, order, 'customer')) return;
         // Para qué productos es: el navegador manda sus códigos; el nombre sale siempre de la base.
-        const access = await addAccess(order.id, sealAccess({ login, password }), Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : []);
+        const access = await addAccess(order.id, sealAccess({ login, password }), refs);
         await addAutoMessage(order.id, 'access', pool, { access }).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.status(201).json({ success: true, id: access.id, items: access.items });

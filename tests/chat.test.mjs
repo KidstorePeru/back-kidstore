@@ -221,6 +221,15 @@ test('textos automáticos del resto de juegos', async () => {
     assert.ok(autoText('confirmed', { kind: 'lol', group: 'lolrp', lang: 'EN' }).includes('your League of Legends RP'));
     assert.ok(autoText('access', { kind: 'lol' }).includes('no inicies sesión en League of Legends'));
     assert.ok(autoText('delivered', { kind: 'lol', group: 'lolrp' }).includes('Tus RP ya están en tu cuenta de League of Legends'));
+    // Brawl Stars: con su Supercell ID (correo y un código); no existe contraseña y nunca se pide
+    for (const lang of ['ES', 'EN']) for (const group of ['brgemas', 'brpases', 'brpases2', 'mixed']) for (const t of ['confirmed', 'access', 'delivered']) {
+        const text = autoText(t, { kind: 'brawl', group, lang });
+        assert.doesNotMatch(text, /undefined|WhatsApp/, `${t} ${group} ${lang}`);
+        assert.doesNotMatch(text.replace(/No necesitamos ninguna contraseña|We don't need any password/, ''), /contraseña|password/i, `${t} ${group} ${lang}`);
+    }
+    assert.match(autoText('confirmed', { kind: 'brawl', group: 'brgemas' }), /tus Gemas.*Brawl Stars[^]*correo de tu Supercell ID[^]*te llegará un código/);
+    assert.match(autoText('access', { kind: 'brawl' }), /Supercell te enviará un código[^]*no inicies sesión en Brawl Stars/);
+    assert.match(autoText('delivered', { kind: 'brawl', group: 'brpases' }), /Tu pase ya está activo en tu cuenta de Brawl Stars/);
     assert.ok(autoText('confirmed', { kind: 'rocketleague', group: 'rlcreditos' }).includes('cuenta de Epic Games (la que usas en Rocket League)'));
     assert.ok(autoText('confirmed', { kind: 'uid', group: 'hoktokens', uid: '777' }).includes('ID de jugador «777»'));
     for (const [group, es, en, id] of [['ffdiamantes', 'tus Diamantes de Free Fire', 'your Free Fire Diamonds', 'ID de jugador'], ['bsoro', 'tu Oro de Blood Strike', 'your Blood Strike Gold', 'ID de jugador'],

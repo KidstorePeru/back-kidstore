@@ -1,7 +1,7 @@
 // Comprobante de pago: validación de la imagen y textos de los correos (dic 2026).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, directModes, accessGames, orderGroup, MAX_PROOF_BYTES, MIN_PROOF_SIDES, proofHash } from '../src/lib/paymentProof.js';
+import { askedKind, codeLogin, parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, directModes, accessGames, orderGroup, MAX_PROOF_BYTES, MIN_PROOF_SIDES, proofHash } from '../src/lib/paymentProof.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 
 import { b64, jpg, png, webp } from './imagen.mjs';
@@ -138,6 +138,7 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
         'cristales-300': 'genshin', 'crononucleos-300': 'genshin', 'bendicion-welkin': 'genshin', 'esquirla-980': 'hsr', 'pase-expreso': 'hsr',
         'fotogramas-60': 'zzz', 'inter-knot-membership': 'zzz', 'lunita-300-cuenta': 'wuwa', 'lunita-300-uid': 'wuwa',
         'pase-mensual-cuenta': 'wuwa', 'pase-mensual-uid': 'wuwa', 'tokens-800': 'hok', 'tft-coins-575': 'tft', 'lol-575-rp': 'lol', 'lol-60200-rp': 'lol',
+        'brawl-30-gemas': 'brawl', 'brawl-2000-gemas': 'brawl', 'brawl-pass': 'brawl', 'brawl-pass-plus': 'brawl', 'brawl-cup-pro-pass': 'brawl',
         'ff-341-diamantes': 'freefire', 'ff-pase-booyah': 'freefire', 'ff-tarjeta-semanal': 'freefire', 'ff-tarjeta-mensual': 'freefire', 'bs-540-oro': 'bloodstrike', 'ml-257-diamantes': 'mlbb', 'ml-pase-semanal': 'mlbb', 'sg-800-gemas': 'stumbleguys',
         'creditos-500': 'rocketleague', 'cuenta-500-robux': 'roblox', 'roblox-plus': 'roblox', 'roblox-plus-1000': 'roblox',
         'grupo-1000-robux': 'roblox', 'usuario-1000-robux': 'roblox', 'gamepass-1000': 'roblox', 'discord-nitro-boost-mensual': 'discord', 'discord-nitro-boost-3-meses': 'discord',
@@ -149,6 +150,17 @@ test('resto de juegos: un interruptor por juego y cómo se entrega', () => {
     assert.equal(deliveryKind(['lunita-300-cuenta']), 'wuwa');
     assert.equal(deliveryKind(['lol-575-rp', 'lol-1380-rp']), 'lol');
     assert.equal(deliveryKind(['lol-575-rp', 'tft-coins-575']), 'multi'); // cada juego pide su acceso, aunque ambos sean de Riot
+    assert.equal(deliveryKind(['brawl-30-gemas', 'brawl-pass']), 'brawl');
+    assert.equal(deliveryKind(['brawl-30-gemas', 'lol-575-rp']), 'multi');
+    // Con un regalo o algo por ID solo se pide la cuenta de Brawl Stars: el correo tampoco habla de una contraseña
+    for (const [ids, kind] of [[['brawl-30-gemas', 'v2:/abc'], 'brawl'], [['pase-batalla', 'brawl-pass'], 'brawl'], [['brawl-30-gemas', 'ff-341-diamantes'], 'brawl'], [['cristales-300', 'v2:/abc'], 'genshin'],
+        [['brawl-30-gemas', 'lol-575-rp'], 'multi'], [['v2:/abc'], 'gift'], [['ff-341-diamantes'], 'uid'], [['v2:/abc', 'ff-341-diamantes'], deliveryKind(['v2:/abc', 'ff-341-diamantes'])], [[], deliveryKind([])]]) assert.equal(askedKind(ids), kind, ids.join());
+    for (const [lang, only] of [['ES', /Solo necesitamos el correo de tu Supercell ID, sin contraseña/], ['EN', /We only need your Supercell ID email, no password/]]) {
+        const html = (ids) => orderStatusEmail({ orderId: 1, name: 'Ana', status: 'processing', proof: true, lang, kind: askedKind(ids) }).html;
+        for (const ids of [['brawl-pass'], ['brawl-30-gemas', 'v2:/abc']]) { assert.match(html(ids), only); assert.doesNotMatch(html(ids), /tu contraseña por WhatsApp|your password/); }
+        for (const ids of [['lol-575-rp'], ['brawl-30-gemas', 'lol-575-rp'], ['v2:/abc']]) assert.doesNotMatch(html(ids), only);
+    }
+    assert.deepEqual(['brawl', 'lol', 'multi', 'access', 'uid', 'gift', null].map(codeLogin), [true, false, false, false, false, false, false]);
     assert.equal(deliveryKind(['cuenta-500-robux', 'roblox-plus']), 'roblox');
     assert.equal(deliveryKind(['discord-nitro-boost-mensual']), 'discord');
     assert.equal(deliveryKind(['creditos-500', 'pavos-800']), 'multi'); // dos cuentas aunque ambas sean de Epic

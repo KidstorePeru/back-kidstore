@@ -4,7 +4,7 @@ import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { orderStatusEmail } from '../emails/templates.js';
 import { deleteObject } from './storage.js';
-import { deliveryKind, clubCodeOption, directModes } from './paymentProof.js';
+import { askedKind, clubCodeOption, directModes } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
 import { offHoursInfo } from './hours.js';
 import { trackUrl } from '../controllers/orders.controller.js';
@@ -37,7 +37,7 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
     trackUrl: order.access_token ? trackUrl(order.access_token) : null,
     proof: !!order.proof_key,
     shot: shots,
-    kind: deliveryKind(ids),
+    kind: askedKind(ids),
     club: clubCodeOption(ids),
     modes: directModes(ids),
     invite: extras.invite,

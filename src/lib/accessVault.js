@@ -1,5 +1,5 @@
-// Acceso a la cuenta del cliente (correo/usuario + contraseña) enviado con el botón seguro del
-// chat. Se guarda CIFRADO (AES-256-GCM) y solo el panel lo descifra; se borra al terminar el
+// Acceso a la cuenta del cliente (correo/usuario + contraseña; solo el correo si se entra con un código:
+// paymentProof.js → codeLogin) enviado con el botón seguro del chat. Se guarda CIFRADO (AES-256-GCM) y solo el panel lo descifra; se borra al terminar el
 // pedido (entregado / rechazado / cancelado) o a las 24 h, lo que ocurra antes.
 //
 // Clave: CHAT_VAULT_KEY si existe; si no, se deriva de ADMIN_SESSION_TOKEN (secreto que solo
