@@ -30,10 +30,29 @@ test('supplierCall: trae el código de la respuesta y si contestó su API o algo
 });
 
 test('probar permiso de compra: manda una compra vacía y entiende «faltan datos» como que no nos bloquea', async () => {
-    const { sent, logs } = fake({ '/store/api/capabilities': CAPS, '/store/api/order': [400, { error: 'package_id and user_id required' }] });
+    // Lo que contesta de verdad a una compra vacía (23 dic 2026) es el 404; el 400, lo que dice su documentación.
+    for (const answer of [[404, { error: 'Game not found' }], [400, { error: 'package_id and user_id required' }]]) {
+        const { sent, logs } = fake({ '/store/api/order': answer });
+        assert.deepEqual(await testBuying(), { state: 'open' });
+        assert.deepEqual(sent, [{ path: '/store/api/order', body: {} }]); // una sola, sin paquete ni jugador: no puede comprar
+        assert.equal(logs.length, 0);
+    }
+});
+
+test('probar permiso de compra: si no llega respuesta pregunta otra vez, y los registros dicen qué falló', async () => {
+    let n = 0, fails = 1; const logs = [];
+    console.error = (...a) => logs.push(a.join(' '));
+    globalThis.fetch = async (_url, o) => {
+        assert.deepEqual(JSON.parse(o.body), {});
+        if (++n <= fails) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        return new Response(JSON.stringify({ error: 'Game not found' }), { status: 404 });
+    };
     assert.deepEqual(await testBuying(), { state: 'open' });
-    assert.deepEqual(sent.find((s) => s.path === '/store/api/order').body, {}); // sin paquete ni jugador: no puede comprar
-    assert.equal(logs.length, 0);
+    assert.equal(n, 2); assert.equal(logs.length, 0);
+    n = 0; fails = 9;
+    assert.deepEqual(await testBuying(), { state: 'unsure', reason: 'EyadStore no respondió.' });
+    assert.equal(n, 2); // dos intentos y se acabó
+    assert.match(logs[0], /"why":"TimeoutError","ms":\d+/);
 });
 
 const ask = async (status, body, headers) => {

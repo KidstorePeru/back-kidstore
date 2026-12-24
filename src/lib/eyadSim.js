@@ -134,6 +134,7 @@ function run(path, body) {
             }
             return ok({ valid: true, supported: true, status: 'verified', name: `Jugador${String(body.user_id).slice(-4)}`, region: '', region_verified: false });
         case '/store/api/order': {
+            if (!PACKS[body.game]) return bad(404, { error: 'Game not found' }); // también con la compra vacía de testBuying
             if (!body.package_id || !body.user_id) return bad(400, { error: 'package_id and user_id required' });
             const prev = orders.get(body.payment_reference);
             if (prev) {

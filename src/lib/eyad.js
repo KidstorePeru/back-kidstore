@@ -20,13 +20,14 @@ export function supplierMode(env = process.env) {
  * Llama a la API. Nunca lanza error: `http: 0` = no hubo respuesta (sin conexión o se agotó el tiempo), que en una
  * compra significa «no se sabe» y nunca «no se compró».
  * `rid`: su código de esta respuesta (es lo que pide su soporte). `plain`: no contestó su API sino algo por delante (un filtro
- * de su web, un proxy caído).
- * @returns {Promise<{ http: number, data: any, rid?: string, plain?: boolean }>}
+ * de su web, un proxy caído). `why` y `ms`: con `http: 0`, qué falló y cuánto se esperó (para los registros).
+ * @returns {Promise<{ http: number, data: any, rid?: string, plain?: boolean, why?: string, ms?: number }>}
  */
 export async function supplierCall(path, body = {}, { timeoutMs = 60_000 } = {}) {
     const mode = supplierMode();
     if (mode === 'sim') return simCall(path, body);
     if (mode === 'off') return { http: 401, data: { error: 'Sin clave de EyadStore.' } };
+    const since = Date.now();
     try {
         const res = await fetch(BASE + path, {
             method: 'POST',
@@ -40,7 +41,7 @@ export async function supplierCall(path, body = {}, { timeoutMs = 60_000 } = {})
         const real = !!data && typeof data === 'object';
         const rid = String(res.headers.get('x-request-id') || res.headers.get('cf-ray') || '').replace(/[^\w.:-]/g, '').slice(0, 48);
         return { http: real ? res.status : res.ok ? 0 : res.status, data: real ? data : {}, rid, plain: !real };
-    } catch {
-        return { http: 0, data: {} };
+    } catch (err) {
+        return { http: 0, data: {}, why: String(err?.cause?.code || err?.name || 'error').slice(0, 40), ms: Date.now() - since };
     }
 }

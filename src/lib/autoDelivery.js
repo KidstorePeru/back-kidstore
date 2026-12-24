@@ -173,21 +173,26 @@ export async function getBalance() {
 
 let buyTest = null; // una prueba a la vez, aunque se pulse el botón varias veces
 /** ¿Nos deja comprar? Manda una compra VACÍA desde este mismo servidor: sin paquete ni jugador no puede comprar ni cobrar
- *  nada. `open`: contestó que faltan esos datos, o sea que no nos bloquea (no asegura que acepte una recarga concreta) ·
+ *  nada. `open`: contestó que falta el juego, el paquete o el jugador, o sea que no nos bloquea (no asegura que acepte una
+ *  recarga concreta). Sin nada dice 404 «Game not found», después de mirar la IP (visto el 23 dic 2026) ·
  *  `refused`: nos rechazó, con su motivo · `unsure`: no respondió o contestó otra cosa, no se sabe.
  *  @returns {Promise<{ state: 'open'|'refused'|'unsure', reason?: string, ip?: string, locked?: boolean, simulated?: boolean }>}
  *    ip: la dirección con la que nos ven, solo si el rechazo puede ser por eso */
 export function testBuying() {
     buyTest ??= (async () => {
         const simulated = supplierMode() === 'sim' ? { simulated: true } : {};
-        const [caps, { http, data, ...from }] = await Promise.all([
-            supplierCall('/store/api/capabilities', {}, { timeoutMs: 20_000 }), supplierCall('/store/api/order', {}, { timeoutMs: 30_000 })]);
-        const text = saidBy(data);
-        if (http === 400 && !from.plain && /package_id|user_id/i.test(text)) return { state: 'open', ...simulated };
+        // Contesta en medio segundo o en más de 30, sin patrón: si no llega, se pregunta otra vez. Todo junto, menos de los
+        // 45 s que espera el panel.
+        let answer = await supplierCall('/store/api/order', {}, { timeoutMs: 15_000 });
+        if (answer.http === 0) answer = await supplierCall('/store/api/order', {}, { timeoutMs: 20_000 });
+        const { http, data, ...from } = answer, text = saidBy(data);
+        const asksForData = (http === 400 && /package_id|user_id/i.test(text)) || (http === 404 && /game not found/i.test(text));
+        if (asksForData && !from.plain) return { state: 'open', ...simulated };
         console.error('❌ EyadStore no aceptó la compra de prueba:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, ip: data.ip, help: data.help, ...from }).slice(0, 600));
         const refused = http === 401 || http === 403;
-        const policy = (caps.http === 200 && caps.data.partner_policy) || {};
         const byIp = http === 403 && (from.plain || !(text || data.code) || aboutIp(text));
+        const caps = byIp ? await supplierCall('/store/api/capabilities', {}, { timeoutMs: 8_000 }) : null;
+        const policy = (caps?.http === 200 && caps.data.partner_policy) || {};
         // Que falten datos es justo lo esperado: cualquier otro 400 se muestra tal cual.
         const reason = http === 400 ? (text ? `EyadStore respondió: ${quoted(text)}.` : 'EyadStore respondió con un error (400).') : supplierError(http, data, from);
         return { state: refused ? 'refused' : 'unsure', reason, ...simulated,
