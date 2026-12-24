@@ -3,8 +3,9 @@
 // pedido (entregado / rechazado / cancelado) o a las 24 h, lo que ocurra antes.
 //
 // Clave: CHAT_VAULT_KEY si existe; si no, se deriva de ADMIN_SESSION_TOKEN (secreto que solo
-// vive en el servidor, nunca en la base de datos). Cambiar esa variable solo afecta a los
-// accesos que aún no se han borrado (máximo 24 h).
+// vive en el servidor, nunca en la base de datos). Al cambiarla se pierden los accesos que aún
+// no se han borrado (máximo 24 h). Y OJO: sin BACKUP_KEY, de esa misma variable sale también la clave
+// de los respaldos (lib/backupFile.js): cambia el código de recuperación y hay que guardar el nuevo.
 import crypto from 'node:crypto';
 
 export const ACCESS_TTL_HOURS = 24;

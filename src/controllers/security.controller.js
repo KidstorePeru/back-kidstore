@@ -7,7 +7,7 @@ import { adminLoginEmail } from '../emails/templates.js';
 import { sendTeamMail } from './email.controller.js';
 
 const sent = new Map(); // aviso -> instante: el mismo no llena la bandeja
-const GAP = { login: 10 * 60_000, blocked: 60 * 60_000, stolen: 60 * 60_000 };
+const GAP = { login: 10 * 60_000, blocked: 60 * 60_000, stolen: 60 * 60_000, inside: 60 * 60_000 };
 function firstTime(key, gap) {
     const now = Date.now();
     for (const [k, t] of sent) if (now - t > GAP.blocked) sent.delete(k);
@@ -18,28 +18,32 @@ function firstTime(key, gap) {
 
 /**
  * Entró un equipo nuevo al panel, o alguien agotó los intentos (`blocked`). Con `knowsPassword`, los agotó en el código de 6
- * cifras: ya sabe la contraseña. Es lo más grave y va con su propio límite: que antes hubiera alguien probando contraseñas
- * no puede taparlo.
+ * cifras: ya sabe la contraseña. Con `inside`, los agotó al pedir el código de los respaldos: ya está dentro, con una sesión
+ * abierta. Los dos piden cambiar la contraseña y van con su propio límite: que antes hubiera alguien probando contraseñas no
+ * puede taparlos.
  */
 export const loginAlertController = async (req, res) => {
     const { kind } = req.body;
     if (kind !== 'login' && kind !== 'blocked') return res.status(400).json({ success: false, error: 'Aviso no válido.' });
     const ip = isIP(String(req.body.ip || '')) ? String(req.body.ip) : '';
     const device = cleanLine(req.body.device, 60);
-    const stolen = kind === 'blocked' && req.body.knowsPassword === true;
+    const inside = kind === 'blocked' && req.body.inside === true;
+    const stolen = kind === 'blocked' && !inside && req.body.knowsPassword === true;
     try {
-        await pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', ['admin_login', JSON.stringify({ kind, ip, device, ...(stolen ? { knowsPassword: true } : {}) })]);
+        await pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', ['admin_login', JSON.stringify({ kind, ip, device, ...(stolen ? { knowsPassword: true } : {}), ...(inside ? { inside } : {}) })]);
     } catch (err) {
         console.error('❌ Acceso al panel no anotado:', err.message); // el correo sale igual
     }
     // Se responde ya: entrar al panel no espera al correo ni depende de él.
     res.json({ success: true });
-    const what = stolen ? 'stolen' : kind;
+    const what = inside ? 'inside' : stolen ? 'stolen' : kind;
     if (!firstTime(what === 'login' ? `login|${ip}|${device}` : what, GAP[what])) return;
     const at = [device, ip && `IP ${ip}`].filter(Boolean).join(' · ') || 'No sabemos desde dónde';
     await Promise.allSettled([
         sendTeamMail(adminLoginEmail({ kind: what, ip, device })),
-        pushToAdmins(stolen
+        pushToAdmins(inside
+            ? { title: '🚨 Alguien dentro de tu panel no sabe la contraseña', body: `${at}. Quiso ver el código que abre tus respaldos y no pudo. Si no fuiste tú, cambia ADMIN_PASSWORD en Railway ahora.`, url: '/admin?tab=seguridad', tag: 'admin-inside', urgent: true }
+            : stolen
             ? { title: '🚨 Alguien sabe tu contraseña: cámbiala ya', body: `${at}. No entró: falló el código de 6 cifras. Cambia ADMIN_PASSWORD en Railway ahora.`, url: '/admin?tab=seguridad', tag: 'admin-password', urgent: true }
             : kind === 'blocked'
             ? { title: '🚨 Prueban contraseñas en tu panel', body: `${at}. Bloqueamos ese equipo un rato: nadie entró.`, url: '/admin?tab=seguridad', tag: 'admin-login' }

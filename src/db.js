@@ -392,6 +392,22 @@ async function prepare() {
                 value      JSONB       NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+
+            -- Respaldos diarios (dic 2026, ver lib/backup.js): una fila por intento.
+            CREATE TABLE IF NOT EXISTS backups (
+                id          SERIAL      PRIMARY KEY,
+                day         DATE        NOT NULL,                   -- día de Lima
+                auto        BOOLEAN     NOT NULL DEFAULT TRUE,      -- automático o pedido desde el panel
+                status      VARCHAR(8)  NOT NULL DEFAULT 'running', -- running | ok (comprobado) | failed
+                storage_key TEXT,                                   -- NULL = no quedó ningún archivo
+                size        BIGINT,
+                counts      JSONB,                                  -- filas de cada tabla
+                key_print   VARCHAR(16),                            -- huella de la clave con la que se cifró
+                error       TEXT,                                   -- motivo, en palabras
+                started_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                finished_at TIMESTAMPTZ
+            );
+            CREATE INDEX IF NOT EXISTS idx_backups_started ON backups(started_at DESC);
         `);
         await client.query('COMMIT');
         await backfillReviewGames(client);

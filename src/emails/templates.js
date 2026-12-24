@@ -1024,7 +1024,7 @@ export function emailChangedEmail({ name = '', to = '', lang = 'ES' }) {
    ───────────────────────────────────────────────────────────── */
 
 /** kind: 'login' (alguien entró) | 'blocked' (se bloqueó por contraseñas equivocadas) | 'stolen' (la contraseña era la
- *  correcta y falló el código de 6 cifras). */
+ *  correcta y falló el código de 6 cifras) | 'inside' (ya estaba dentro y falló la contraseña al pedir el código de los respaldos). */
 export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() }) {
     const T = {
         login: {
@@ -1045,6 +1045,14 @@ export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() })
               2. Si usas la contraseña vieja en otro sitio (tu correo, Railway…), cámbiala ahí también.<br>
               3. No le des el código de 6 cifras a nadie, aunque diga ser de KidStore.<br><br>
               Si fuiste tú, pon la hora de tu celular en automático: con la hora mal, el código sale distinto.`,
+        },
+        inside: {
+            subject: '🚨 Alguien dentro de tu panel no sabe la contraseña — KidStore', h1: 'Alguien dentro de tu panel no sabe la contraseña',
+            lead: 'Pidió ver el código de recuperación de tus respaldos y falló la contraseña varias veces. <strong style="color:#171b2a;">No vio el código, pero ya está dentro del panel</strong>: puede ver tus pedidos y clientes.',
+            todo: `<strong style="color:#171b2a;">Si no fuiste tú, hazlo ahora:</strong><br>
+              1. En Railway, cambia <strong style="color:#171b2a;">ADMIN_PASSWORD</strong> por una contraseña nueva y larga. Se cierran todas las sesiones del panel.<br>
+              2. Entra otra vez y, en Seguridad, mira los últimos movimientos y quita los equipos que no conozcas.<br><br>
+              Si fuiste tú, espera 15 minutos y vuelve a intentarlo.`,
         },
     }[kind];
     const when = new Date(at).toLocaleString('es-PE', { dateStyle: 'full', timeStyle: 'short', timeZone: 'America/Lima' });

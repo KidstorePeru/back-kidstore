@@ -13,6 +13,7 @@ import { alertAdmins } from './lib/adminAlert.js';
 import { closeConnections, closeGently, isClosing } from './lib/shutdown.js';
 import { mailsSettled } from './services/email.service.js';
 import { startAutoDelivery } from './lib/autoDelivery.js';
+import { startBackups, stopBackups } from './lib/backup.js';
 import { startComplaintReminders } from './controllers/complaints.controller.js';
 
 import verificationRoutes from './routes/verification.routes.js';
@@ -25,6 +26,7 @@ import reviewsRoutes      from './routes/reviews.routes.js';
 import pushRoutes         from './routes/push.routes.js';
 import autoRoutes         from './routes/auto.routes.js';
 import complaintsRoutes   from './routes/complaints.routes.js';
+import backupsRoutes      from './routes/backups.routes.js';
 import { requireAdmin }   from './middlewares/adminAuth.middleware.js';
 import { gzipJson }       from './middlewares/gzip.middleware.js';
 
@@ -89,6 +91,7 @@ app.use('/', reviewsRoutes);
 app.use('/', pushRoutes);
 app.use('/', autoRoutes);
 app.use('/', complaintsRoutes);
+app.use('/', backupsRoutes);
 
 // Ruta inexistente: JSON (como el resto de la API) en vez de la página HTML de Express.
 app.use((req, res) => res.status(404).json({ success: false, error: 'Ruta no encontrada.' }));
@@ -107,7 +110,7 @@ let server = null;
 
 /** Apagado ordenado (ver lib/shutdown.js). true = no quedó nada a medias. */
 export const shutdown = (opts) => (server ? closeGently(server, {
-    release: releaseWaits,
+    release: () => { releaseWaits(); stopBackups(); },
     flush: [flushOrderNews, mailsSettled],
     end: () => pool.end(),
     ...opts,
@@ -156,6 +159,8 @@ initDB()
         startAutoDelivery();
         // Libro de Reclamaciones: recuerda las hojas que vencen pronto.
         startComplaintReminders();
+        // Respaldo diario de la base de datos, desde las 4:00 a. m. de Lima.
+        startBackups();
         // Accesos a cuentas guardados en el chat: se borran solos a las 24 h.
         every(10 * 60_000, 'Limpieza de accesos del chat', () => sweepExpiredAccess()
             .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) de chat borrados por antigüedad`); }));

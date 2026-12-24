@@ -5,7 +5,7 @@
 // Sin ninguno de los dos configurado, guardar falla con un error claro (en Railway el disco se
 // borra en cada despliegue, por eso allí nunca se usa el modo disco).
 import { AwsClient } from 'aws4fetch';
-import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { dirname, resolve, sep } from 'node:path';
 
 const LOCAL_ROOT = resolve(process.env.UPLOADS_DIR || 'uploads');
@@ -85,6 +85,22 @@ export async function getObject(key) {
             if (res.ok) return { body: Buffer.from(await res.arrayBuffer()) };
         }
         return null;
+    }
+    throw new Error('Almacenamiento de archivos no configurado.');
+}
+
+/** Lo que hay guardado en una carpeta («backups»), en orden de nombre: los 1000 primeros. */
+export async function listObjects(folder) {
+    checkKey(folder);
+    const s3 = r2();
+    if (s3) {
+        const res = await s3.client.fetch(`${s3.base}?list-type=2&prefix=${encodeURIComponent(`${folder}/`)}`);
+        if (!res.ok) throw new Error(`R2 LIST ${res.status}`);
+        return [...(await res.text()).matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]);
+    }
+    if (process.env.STORAGE_DRIVER === 'local') {
+        const names = await readdir(localPath(folder)).catch((err) => { if (err.code === 'ENOENT') return []; throw err; });
+        return names.sort().map((name) => `${folder}/${name}`);
     }
     throw new Error('Almacenamiento de archivos no configurado.');
 }

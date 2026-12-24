@@ -645,6 +645,18 @@ test('C8 y C9: entradas al panel y registro de movimientos', async () => {
     assert.equal((await call('/admin/audit?limit=3', { admin: true })).entries[2].detail.knowsPassword, undefined);
     await pool.query(`DELETE FROM admin_audit WHERE id IN (SELECT id FROM admin_audit ORDER BY id DESC LIMIT 3)`);
 
+    // Falló la contraseña quien ya estaba dentro (al pedir el código de los respaldos): nunca se le dice que «nadie entró».
+    const inside = /Alguien dentro de tu panel no sabe la contraseña/;
+    for (let i = 0; i < 2; i++) await post('/admin/login-alert', { kind: 'blocked', ip: '190.12.3.6', device: 'Chrome en Android', inside: true }, { admin: true });
+    assert.ok(await until(() => count(inside)));
+    await sleep(100);
+    assert.deepEqual([count(inside), count(urgent), count(/probando contraseñas/)], [1, 1, 1], 'una vez por hora, y no lo tapan los otros');
+    const mail = mails('equipo.prueba').find((m) => inside.test(m.subject)).html;
+    for (const t of ['ya está dentro del panel', 'ADMIN_PASSWORD', '190.12.3.6']) assert.ok(mail.includes(t), t);
+    assert.doesNotMatch(mail, /[Nn]adie entró|No entró|no tienes que hacer nada/);
+    assert.equal((await call('/admin/audit?limit=1', { admin: true })).entries[0].detail.inside, true);
+    await pool.query(`DELETE FROM admin_audit WHERE id IN (SELECT id FROM admin_audit ORDER BY id DESC LIMIT 2)`);
+
     const page = await call('/admin/audit?limit=3', { admin: true });
     assert.equal(page.entries.length, 3);
     assert.equal(page.hasMore, true);
