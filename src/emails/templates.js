@@ -347,13 +347,20 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
    3. Aviso de pedido — ADMIN  (siempre en español)
    ───────────────────────────────────────────────────────────── */
 
+/** Teléfono → número de wa.me, como en el panel (front: components/admin/orderFields.ts): a un celular de Perú se le pone el 51. */
+function waPhone(raw) {
+    const d = String(raw || '').replace(/\D/g, '');
+    if (/^0?9\d{8}$/.test(d)) return `51${d.slice(-9)}`;
+    return d.length >= 8 ? d : '';
+}
+
 export function orderAdminEmail({ orderId, dbId = null, name, email, phone, items = [], total, currency = 'PEN', paymentMethod, formData = {}, review = false }) {
     const sym = currencySymbol(currency);
     // Lo que escribió el cliente se lee entero, pero sin que el correo lo convierta en un enlace que se toca.
     const typed = (v) => esc(teamText(v));
     const notes = formData?.notes;
     const who = String(name || email).replace(/\s+/g, ' ').slice(0, 60);
-    const cleanPhone = String(phone || '').replace(/[^0-9]/g, '');
+    const wa = waPhone(phone);
 
     const infoRow = (label, value) => `
       <tr>
@@ -381,7 +388,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
               ${infoRow('Nombre', typed(name || '—'))}
               ${infoRow('Correo', `<a href="mailto:${esc(email)}" style="color:#6846c5; text-decoration:none;">${esc(email)}</a>`)}
-              ${phone ? infoRow('Teléfono', `<a href="https://wa.me/${cleanPhone}" style="color:#6846c5; text-decoration:none;">${esc(phone)}</a>`) : ''}
+              ${phone ? infoRow('Teléfono', wa ? `<a href="https://wa.me/${wa}" style="color:#6846c5; text-decoration:none;">${esc(phone)}</a>` : typed(phone)) : ''}
             </table>
           </td></tr>
         </table>
@@ -428,12 +435,12 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
 
       ${currency === 'USD' ? `<tr><td style="padding:10px 36px 0;">${MUTED('Precios de los productos en soles; el total es lo que pagó en dólares (con comisión).')}</td></tr>` : ''}
 
-      <tr><td style="padding:26px 36px ${cleanPhone ? '8px' : '40px'};">
+      <tr><td style="padding:26px 36px ${wa ? '8px' : '40px'};">
         ${button(dbId && review ? `${SITE}/admin?chat=${encodeURIComponent(dbId)}` : `${SITE}/admin?tab=pedidos`, review ? 'Abrir el chat en el panel' : 'Abrir el panel')}
       </td></tr>
-      ${cleanPhone ? `
+      ${wa ? `
       <tr><td style="padding:4px 36px 40px;">
-        ${button(`https://wa.me/${cleanPhone}`, 'Escribir al cliente por WhatsApp', 'whatsapp')}
+        ${button(`https://wa.me/${wa}`, 'Escribir al cliente por WhatsApp', 'whatsapp')}
       </td></tr>` : ''}
     </table>`;
 
@@ -512,7 +519,7 @@ const STATUS_T = {
         // Prueba de Discord Nitro (3 meses): le enviamos un link de activación por el chat.
         processing_key: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
-            pre: (id, off) => `Confirmamos tu pago del pedido #${id}. ${off ? `Te dejamos el link de activación en el chat ${off.when}.` : 'En breve te dejamos el link de activación en el chat.'}`,
+            pre: (id, off) => `Confirmamos tu pago del pedido #${id}. ${off ? `Te dejamos el link de activación en el chat ${off.when}, apenas abramos.` : 'En breve te dejamos el link de activación en el chat.'}`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
             lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. ${off ? `Ahora estamos fuera de horario: ${off.when}, apenas abramos,` : 'En breve'} te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido una suscripción activa de Nitro</strong>. Para activarlo necesitas un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato. El link <strong style="color:#171b2a;">vale 24 horas</strong> y solo se puede activar una vez por dirección IP o método de pago.`,

@@ -408,6 +408,7 @@ test('C1: no se pisa el cambio de otro administrador, y un pedido reembolsado no
     const again = await setStatus(o.dbId, 'refunded', { from: 'refunded', amount: 12.9, ...shot });
     assert.deepEqual([again.status, again.code, again.previous.amount, again.previous.currency], [409, 'REFUND_AGAIN', 10, 'PEN']);
     assert.ok(again.previous.at);
+    assert.equal(again.total, undefined, '10 + 12.90 es justo lo que pagó: no se pasa');
     // Reabierto y reembolsado otra vez: también pregunta.
     assert.equal((await setStatus(o.dbId, 'processing', { from: 'refunded' })).status, 200);
     assert.equal((await setStatus(o.dbId, 'refunded', { from: 'processing', amount: 12.9, ...shot })).code, 'REFUND_AGAIN');
@@ -420,10 +421,47 @@ test('C1: no se pisa el cambio de otro administrador, y un pedido reembolsado no
     // Otra parte más, con el pedido ya reembolsado.
     assert.equal((await setStatus(o.dbId, 'refunded', { from: 'refunded', amount: 1, again: true, ...shot })).status, 200);
     assert.deepEqual((await listed(o.dbId)).refunds.map((f) => f.amount), [10, 12.9, 1]);
+    // Cuenta todo lo devuelto, no solo lo último, y avisa si con este se le devuelve más de lo que pagó.
+    const more = await setStatus(o.dbId, 'refunded', { from: 'refunded', amount: 5, ...shot });
+    assert.deepEqual([more.code, more.previous.amount, more.total], ['REFUND_AGAIN', 23.9, 22.9]);
+    await pool.query('DELETE FROM order_refunds WHERE order_id = $1', [o.dbId]);
+    assert.equal((await setStatus(o.dbId, 'refunded', { from: 'refunded', amount: 5, ...shot })).previous.amount, 1, 'sin filas: el dato del pedido');
 
     const c = await buy({ email: 'cancelado@example.com' });
     await setStatus(c.dbId, 'cancelled', { note: 'pidió cancelar' });
     assert.equal((await setStatus(c.dbId, 'rejected', { note: 'x' })).code, 'ALREADY_CANCELLED');
+});
+
+test('«ya lo recibí» y una reseña no son mensajes sin leer; un problema y lo que escriba, sí', async () => {
+    const unread = async (o) => (await listed(o.dbId)).chatUnread;
+    const o = await buy({ email: 'recibido@example.com' });
+    await setStatus(o.dbId, 'delivered');
+    assert.equal((await post(`/orders/track/${o.token}/received`, {})).status, 200);
+    assert.ok((await post(`/orders/track/${o.token}/review`, { rating: 5, comment: 'Todo bien', name: 'Ana', consent: true })).success);
+    assert.equal(await unread(o), 0);
+    await pool.query('DELETE FROM order_reviews WHERE order_id = $1', [o.dbId]); // la prueba de las reseñas las cuenta todas
+    const p = await buy({ email: 'conproblema@example.com' });
+    await setStatus(p.dbId, 'delivered');
+    assert.equal((await post(`/orders/track/${p.token}/problem`, {})).status, 200);
+    assert.equal(await unread(p), 1);
+    await post(`/orders/track/${p.token}/messages`, { text: 'no me llegó' });
+    assert.equal(await unread(p), 2);
+});
+
+test('el registro nombra el pedido con el número que se busca en el panel', async () => {
+    const o = await buy({ email: 'registro@example.com' });
+    await setStatus(o.dbId, 'delivered');
+    assert.equal((await call(`/admin/orders/${o.dbId}/chat`, { method: 'PATCH', body: { state: 'closed' }, admin: true })).status, 200);
+    await pool.query(`INSERT INTO admin_audit (action, detail) VALUES ('auto.retry', $1), ('auto.manual', '{"order":"99999999","row":1}'), ('auto.target', '{"order":"x"}')`, [JSON.stringify({ order: Number(o.dbId), queued: 1 })]);
+    const seen = await until(async () => {
+        const { entries } = await call('/admin/audit?limit=10', { admin: true });
+        return entries.some((e) => e.action === 'chat_state') && entries;
+    });
+    const of = (action) => seen.find((e) => e.action === action).detail;
+    assert.equal(String(of('chat_state').order_id), String(o.orderId));
+    assert.equal(String(of('auto.retry').order_id), String(o.orderId));
+    assert.deepEqual([of('auto.manual').order_id, of('auto.target').order_id], [undefined, undefined], 'un pedido que ya no está no rompe la lista');
+    assert.deepEqual(seen.map((e) => e.id), seen.map((e) => e.id).sort((a, b) => b - a));
 });
 
 test('cancelar sin avisar: ni correo ni aviso, y queda anotado; en los demás estados el cliente se entera siempre', async () => {

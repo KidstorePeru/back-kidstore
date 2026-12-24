@@ -341,7 +341,8 @@ export const publicReviewsController = async (req, res) => {
 
 export const publicReviewImageController = async (req, res) => {
     try {
-        await sendReviewImage(res, "id = $1 AND status = 'approved'", [rowId(req.params.id)], 'public, max-age=86400');
+        // Una hora y no más: si la reseña se oculta en el panel, quien ya vio la foto la conserva en su navegador ese tiempo.
+        await sendReviewImage(res, "id = $1 AND status = 'approved'", [rowId(req.params.id)], 'public, max-age=3600');
     } catch (err) {
         console.error('❌ Reseña: imagen pública:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar la imagen.' });

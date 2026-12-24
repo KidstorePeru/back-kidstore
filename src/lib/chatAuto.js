@@ -3,7 +3,7 @@
 //   received  — al llegar el comprobante (con aviso si estamos fuera de horario)
 //   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h;
 //               entregas sin acceso —UID, usuario o grupo de Roblox, Gamepass, código o servidor de Discord—: no pide nada)
-//   access    — el cliente envió el acceso
+//   access    — el cliente envió el acceso; con varias cuentas en el pedido, dice cuál llegó y cuál falta
 //   via_account — Robux que no se pudieron enviar con solo el usuario: pasan a «Vía Cuenta» (botón del panel)
 //   club_code / club_access — Club de Fortnite Global: eligió activarlo con un código o con su cuenta
 //   delivered — pedido entregado (el acceso ya se borró) e invitación a kidstoreperu.net para la próxima (lib/netInvite.js)
@@ -13,7 +13,7 @@
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 // Cortos: casi todos los leen en el celular, y la tarjeta de su pedido ya explica qué toca hacer.
 import pool from '../db.js';
-import { addMessage } from './chat.js';
+import { accountsOf, addMessage } from './chat.js';
 import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
 
@@ -168,6 +168,9 @@ const DAILY = [
     { group: 'mlsemanal', ES: '💎 Mobile Legends: entra al juego cada día para recibir los Diamantes de tu pase.', EN: '💎 Mobile Legends: log in every day to get your pass Diamonds.' },
 ];
 
+// «A», «A y B», «A, B y C».
+const LIST = { ES: new Intl.ListFormat('es'), EN: new Intl.ListFormat('en') };
+
 // A qué cuenta entramos, quién envía el código de verificación y en qué juego no debe entrar,
 // según cómo se entrega (ver lib/paymentProof.js → deliveryKind).
 const ACCOUNT = {
@@ -184,7 +187,7 @@ const ACCOUNT = {
         rocketleague: 'tu cuenta de Epic Games (la que usas en Rocket League)',
         roblox: 'tu cuenta de Roblox',
         discord: 'tu cuenta de Discord',
-        multi: (games) => `las cuentas de cada juego de tu pedido (${games.join(' y ')}). Envíanos el acceso de cada una por separado`,
+        multi: (games) => `las cuentas de cada juego de tu pedido (${LIST.ES.format(games)}). Envíanos el acceso de cada una por separado`,
     },
     EN: {
         access: 'your Epic Games account (the one you use in Fortnite)',
@@ -199,7 +202,7 @@ const ACCOUNT = {
         rocketleague: 'your Epic Games account (the one you use in Rocket League)',
         roblox: 'your Roblox account',
         discord: 'your Discord account',
-        multi: (games) => `the account of each game in your order (${games.join(' and ')}). Send us the access for each one separately`,
+        multi: (games) => `the account of each game in your order (${LIST.EN.format(games)}). Send us the access for each one separately`,
     },
 };
 const CODE_FROM = {
@@ -249,6 +252,19 @@ const GIFT = {
 const SAFE = {
     ES: '👉 Toca el botón verde «Enviar acceso de forma segura»: tu contraseña viaja cifrada y se borra al terminar.\n\n⚠️ Nunca escribas tu contraseña en el chat.',
     EN: '👉 Tap the green "Send access securely" button: your password is encrypted and deleted when we finish.\n\n⚠️ Never type your password in the chat.',
+};
+
+/** Productos de una cuenta: «300 Cristales», «300 Cristales y Bendición Lunar» o «300 Cristales y 2 más». De varias, el
+ *  primero de cada una. */
+function accountNames(accounts, lang) {
+    const names = accounts.length > 1 ? accounts.map((a) => a[0]) : accounts[0] ?? [];
+    return LIST[lang].format(accounts.length > 1 || names.length < 3 ? names : [names[0], `${names.length - 1} ${lang === 'EN' ? 'more' : 'más'}`]);
+}
+
+// Un regalo de Fortnite junto a productos de otro juego: a ese no se le pide la cuenta de Fortnite.
+const GIFT_ASIDE = {
+    ES: '🎁 Tu regalo de Fortnite va aparte y sin contraseña: si aún no nos tienes de amigo, agrega a uno de nuestros bots (KIDSTORE0001 al KIDSTORE0020). Epic pide 48 h de amistad.',
+    EN: "🎁 Your Fortnite gift goes separately, no password needed: if you're not friends with us yet, add one of our bots (KIDSTORE0001 to KIDSTORE0020). Epic requires 48 h of friendship.",
 };
 
 // Al entregar, una línea para que la próxima vez compre en la web automática (a quién y qué página: lib/netInvite.js).
@@ -331,10 +347,17 @@ const T = {
             (already ? 'Si ya nos enviaste el acceso a esa cuenta, no tienes que hacer nada más. Si aún no:\n\n' : '') +
             `${SAFE.ES}\n\n` +
             (some ? '¿Prefieres que te devolvamos el dinero de lo que falta?' : '¿Prefieres que te devolvamos el dinero?') + ' Escríbenos aquí mismo.',
-        access: ({ kind, games, off }) =>
-            `🔒 Recibimos tu acceso de forma segura. ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}\n\n` +
-            `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
-            `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`,
+        access: ({ kind, games, off, access: a }) => {
+            const its = a?.got.length ? `el acceso de ${accountNames(a.got, 'ES')}` : '';
+            const lack = !a?.left ? '' : a.open.length ? ` ${a.left > 1 ? 'Faltan los' : 'Falta el'} de ${accountNames(a.open, 'ES')}` : a.left > 1 ? ` Faltan ${a.left} más` : ' Falta el de otra cuenta';
+            // Del segundo en adelante, corto: lo del código y no iniciar sesión ya se dijo.
+            if (a && !a.first) return `🔒 ${a.news ? (its ? `Recibimos también ${its}` : 'Recibimos otro acceso') : `Recibimos de nuevo ${its || 'tu acceso'}`}.` +
+                (lack ? `${lack}.` : a.news ? ` ${off ? say.ES(off, '', 'empezamos con tu pedido') : 'Ya tenemos todo: ¡empezamos con tu pedido!'}` : '');
+            return `🔒 Recibimos ${lack && its ? its : 'tu acceso'} de forma segura.` +
+                (lack ? `${lack}: ${a.left > 1 ? 'envíalos' : 'envíalo'} con el botón verde «Enviar acceso de forma segura».` : ` ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}`) + '\n\n' +
+                `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
+                `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`;
+        },
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
             ? `🎉 ¡Listo${name ? `, ${name}` : ''}! Tu código del Club de Fortnite está arriba en este chat: canjéalo en kidstoreperu.net/club. Vale hasta que se active; no lo compartas.` +
               (shot ? ` También te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
@@ -411,10 +434,16 @@ const T = {
             (already ? "If you already sent us the access to that account, you don't need to do anything else. If not yet:\n\n" : '') +
             `${SAFE.EN}\n\n` +
             (some ? 'Would you rather get your money back for what\'s missing?' : 'Would you rather get your money back?') + ' Message us right here.',
-        access: ({ kind, games, off }) =>
-            `🔒 We received your access securely. ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}\n\n` +
-            `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
-            `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`,
+        access: ({ kind, games, off, access: a }) => {
+            const its = a?.got.length ? `the access for ${accountNames(a.got, 'EN')}` : '';
+            const lack = !a?.left ? '' : a.open.length ? ` We still need the ${a.left > 1 ? 'ones' : 'one'} for ${accountNames(a.open, 'EN')}` : a.left > 1 ? ` We still need ${a.left} more` : ' We still need the one for another account';
+            if (a && !a.first) return `🔒 We ${a.news ? (its ? `also received ${its}` : 'received another access') : `received ${its || 'your access'} again`}.` +
+                (lack ? `${lack}.` : a.news ? ` ${off ? say.EN(off, '', "we'll start on your order") : "We have everything now: we're on it!"}` : '');
+            return `🔒 We received ${lack && its ? its : 'your access'} securely.` +
+                (lack ? `${lack}: send ${a.left > 1 ? 'them' : 'it'} with the green "Send access securely" button.` : ` ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}`) + '\n\n' +
+                `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
+                `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`;
+        },
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
             ? `🎉 All set${name ? `, ${name}` : ''}! Your Fortnite Crew code is above in this chat: redeem it at kidstoreperu.net/club. It's valid until it's activated; don't share it.` +
               (shot ? ` We also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
@@ -447,12 +476,13 @@ const T = {
  * Texto de un mensaje automático (exportado para las pruebas).
  * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'user'|'pass'|'group'|'key'|'server'|'mixed'|null, modes?: string[],
  *           group?: string, items?: string[], rest?: boolean, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean|number,
- *           clubCode?: boolean, invite?: 'gift'|'pavos'|'packs'|'club'|'code'|null }} o
+ *           clubCode?: boolean, invite?: 'gift'|'pavos'|'packs'|'club'|'code'|null, access?: { got: string[][], open: string[][], left: number, first: boolean, news: boolean } | null }} o
+ * access: qué acceso llegó y qué falta (lib/chat.js → addAccess); null = el pedido pide una sola cuenta.
  * items: nombres de los regalos, uno por unidad; rest: el pedido lleva además otros productos (solo cuando kind es 'gift'). invite: ver lib/netInvite.js (solo en 'delivered').
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -461,7 +491,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     const text = tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
         epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already });
+        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
     const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m]).filter(Boolean);
     return [text, ...extra].join('\n\n');
@@ -497,10 +527,10 @@ const BY_HAND = ['received', 'confirmed', 'access', 'club_code', 'new_proof'];
  * Agrega un mensaje automático al chat del pedido. Usa `db` para ir dentro de una transacción.
  * @param {number} orderId id interno del pedido
  * @param {keyof typeof T.ES} key
- * @param {{ shot?: boolean|number, amount?: number|null, currency?: string, alone?: boolean }} [o]
+ * @param {{ shot?: boolean|number, amount?: number|null, currency?: string, alone?: boolean, access?: object | null }} [o]
  *   alone: todo el pedido se entrega solo (autoDelivery.js → deliversAlone), también de madrugada: no se habla del horario.
  */
-export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN', alone = false } = {}) {
+export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN', alone = false, access = null } = {}) {
     const r = await db.query(
         `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, COALESCE(o.form_data->>'gameName', o.form_data->>'epicUser') AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
@@ -525,7 +555,9 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     // automática, con el mismo criterio que el correo.
     const extras = key === 'delivered' ? await deliveredExtras(orderId, o.products, db) : null;
     // Regalos: solo se nombran los que se envían como regalo; Robux, Lattices, Diamantes… del mismo pedido van aparte.
-    const kind = deliveryKind(o.products);
+    // Con un regalo de Fortnite y otro juego solo se pide la cuenta del otro.
+    const accounts = accountsOf(o.names), all = deliveryKind(o.products);
+    const kind = all === 'multi' && accounts.length === 1 ? deliveryKind(accounts[0].ids) : all;
     const gifts = kind === 'gift' ? o.names.filter((n) => !directModes([n.id]).length) : [];
     const only = orderGroup(gifts.length ? gifts.map((n) => n.id) : o.products);
     const group = only === 'fftarjetas' && o.names.length > 1 ? 'fftarjetas2' : only; // semanal y mensual a la vez
@@ -536,7 +568,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         kind,
         mode: directMode(o.products),
         modes: directModes(o.products),
-        games: accessGames(o.products),
+        games: accessGames(accounts.flatMap((a) => a.ids)),
         group,
         rest: gifts.length > 0 && gifts.length < o.names.length,
         items: gifts.flatMap((n) => Array(Math.min(Math.max(Number(n.qty) || 1, 1), 50)).fill(n.name)),
@@ -549,8 +581,10 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         club,
         clubCode: club && !!extras?.clubCode,
         invite: extras?.clubCode ? 'code' : extras?.invite ?? null,
+        access,
     });
     if (!text) return null;
+    if (key === 'confirmed' && all === 'multi' && !accounts.some((a) => a.game === 'fortnite')) text += `\n\n${GIFT_ASIDE[lang]}`;
     if (key === 'delivered') for (const d of DAILY) if (only !== d.group && o.products.some((id) => productGroup(id) === d.group)) text += `\n\n${d[lang]}`;
     if (many && key === 'confirmed') {
         text += `\n\n${lang === 'EN' ? 'Details for each product:' : 'Datos de cada producto:'}\n${lines.join('\n')}`;

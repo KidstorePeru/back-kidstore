@@ -81,7 +81,7 @@ export function catalogNames(productId) {
 }
 
 /** Palabras de estafa o de «contáctame»: ni un nombre ni un producto las lleva. */
-export const SCAM = /\b(ganaste|premio|sorteo|gratis|free (money|v-?bucks|gift)|you.{0,5} won|clic|click here|llam(ar|anos|ame|enos)|escr[ií]b(e|enos|eme|anos)|call (us|now|me)|whats?app|wsp|telegram|contrase(ñ|n)a|password|verific(a|ar|aci[oó]n|e)|verify|banco|bank|dep[oó]sit(a|o|e)|transfi(ere|er)|urgente|urgent|reembolso|refund|bloquead[oa]|suspend(id[oa]|ed))\b/i;
+export const SCAM = /\b(ganaste|premio|sorteo|gratis|free (money|v-?bucks|gift)|you.{0,5} won|clic|click here|llam(ar|anos|ame|enos)|escr[ií]b(e|enos|eme|anos)|call (us|now|me)|whats?app|wsp|telegram|contrase(ñ|n)a|password|verific(a|ar|aci[oó]n|e)|verify|banco|bank|dep[oó]sit(a|e)|dep[oó]sito (a|al|en)|transfi(ere|er)|urgente|urgent|reembolso|refund|bloquead[oa]|suspend(id[oa]|ed))\b/i;
 
 /** ¿Parece el nombre de un producto (corto, sin enlaces, teléfonos ni frases)? Los regalos de la tienda llegan con el nombre de Epic. */
 export function looksLikeProduct(name) {

@@ -47,13 +47,20 @@ export const loginAlertController = async (req, res) => {
     ]).then((all) => all.forEach((r) => { if (r.status === 'rejected') console.error('❌ Aviso de acceso al panel:', r.reason?.message || r.reason); }));
 };
 
-/** Últimos movimientos, del más nuevo al más antiguo. ?limit=50&before=<id> */
+/** Últimos movimientos, del más nuevo al más antiguo. ?limit=50&before=<id>
+ *  Los cierres de chat y las recargas se guardaron con el número interno del pedido, que en el panel no se puede buscar:
+ *  aquí se les añade `detail.order_id`, el que ve el cliente. */
 export const auditController = async (req, res) => {
     const limit = Math.min(Math.max(Math.floor(Number(req.query.limit)) || 50, 1), 200);
     const before = Number(req.query.before);
     try {
         const r = await pool.query(
-            `SELECT id, action, detail, created_at AS at FROM admin_audit WHERE id < $1 ORDER BY id DESC LIMIT $2`,
+            `SELECT a.id, a.action, CASE WHEN o.id IS NULL THEN a.detail ELSE jsonb_build_object('order_id', o.order_id) || a.detail END AS detail, a.created_at AS at
+               FROM (SELECT * FROM admin_audit WHERE id < $1 ORDER BY id DESC LIMIT $2) a
+               LEFT JOIN orders o ON o.id = substring(
+                    CASE WHEN a.action = 'chat_state' THEN a.detail->>'orderId'
+                         WHEN a.action IN ('auto.target', 'auto.retry', 'auto.manual') THEN a.detail->>'order' END FROM '^[0-9]{1,9}$')::int
+              ORDER BY a.id DESC`,
             [Number.isInteger(before) && before > 0 ? Math.min(before, 2_147_483_647) : 2_147_483_647, limit + 1]);
         res.set('Cache-Control', 'no-store');
         res.json({ success: true, entries: r.rows.slice(0, limit), hasMore: r.rows.length > limit });

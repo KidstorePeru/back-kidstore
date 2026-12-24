@@ -1,0 +1,77 @@
+// Acceso a las cuentas del pedido: cuántas pide, cuáles faltan y qué dice el mensaje automático (dic 2026).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.DATABASE_URL ||= 'postgresql://nadie@127.0.0.1:1/nada'; // no se conecta: solo lo pide db.js al cargar
+const { accountsOf, accountsLeft } = await import('../src/lib/chat.js');
+const { autoText } = await import('../src/lib/chatAuto.js');
+
+const pavos = { id: 'pavos-2400', name: '2.400 V-Bucks' };
+const cristales = { id: 'cristales-300', name: '300 Cristales de Génesis' };
+const luna = { id: 'bendicion-welkin', name: 'Bendición de la Luna Welkin' };
+const hsr = { id: 'esquirla-300', name: '300 Esquirlas Oníricas' };
+const regalo = { id: 'v2:/17fe9b7908485ae800e611cbff3108d419b46d243de656a1678d62ebf1431087', name: 'Kim K festiva' };
+const porUsuario = { id: 'usuario-1000-robux', name: '1.000 Robux' };
+const porCuenta = { id: 'cuenta-1000-robux', name: '1.000 Robux' };
+const club = { id: 'club-turquia', name: 'Club de Fortnite' };
+const games = (list) => list.map((a) => a.game);
+
+test('una cuenta por juego, no por producto; los regalos y lo que va sin acceso no piden ninguna', () => {
+    assert.deepEqual(accountsOf([cristales, cristales, luna]), [{ game: 'genshin', ids: [cristales.id, luna.id], names: [cristales.name, luna.name] }]);
+    assert.deepEqual(games(accountsOf([cristales, pavos, hsr])), ['genshin', 'fortnite', 'hsr']);
+    assert.deepEqual(games(accountsOf([regalo, cristales, porUsuario])), ['genshin']);
+    assert.deepEqual(accountsOf([regalo]), []);
+    assert.equal(accountsOf([{ id: 'pavos-2400', name: `  Pavos\n${'x'.repeat(200)}` }])[0].names[0].length <= 80, true);
+});
+
+test('cada acceso con su producto cierra su cuenta', () => {
+    const all = accountsOf([cristales, luna, pavos]);
+    assert.deepEqual(games(accountsLeft(all, []).open), ['genshin', 'fortnite']);
+    // Cualquiera de los productos de esa cuenta vale por ella; repetirlo no cierra otra
+    for (const item of [cristales.name, luna.name]) assert.deepEqual(games(accountsLeft(all, [{ id: 1, item }, { id: 2, item }]).open), ['fortnite']);
+    assert.deepEqual(accountsLeft(all, [{ id: 1, item: luna.name }, { id: 2, item: pavos.name }]), { open: [], left: 0 });
+});
+
+test('un acceso de antes, sin producto, vale por uno cualquiera: se sabe cuántos faltan', () => {
+    const all = accountsOf([cristales, pavos, hsr]);
+    assert.equal(accountsLeft(all, [{ id: 1 }]).left, 2);
+    assert.equal(accountsLeft(all, [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }]).left, 0);
+    assert.equal(accountsLeft(accountsOf([pavos]), [{ id: 1 }]).left, 0);
+});
+
+test('Robux que pasan a «Vía Cuenta»: lo que llegó antes es de otra cuenta y falta la de Roblox', () => {
+    const all = accountsOf([pavos, porCuenta]);
+    assert.deepEqual(games(accountsLeft(all, [{ id: 3 }], { moved: 5 }).open), ['roblox']);
+    assert.deepEqual(games(accountsLeft(all, [{ id: 3, item: pavos.name }], { moved: 5 }).open), ['roblox']);
+    assert.equal(accountsLeft(all, [{ id: 3 }, { id: 9 }], { moved: 5 }).left, 0);
+});
+
+test('el Club que ya fue con un código no pide su cuenta', () => {
+    const all = accountsOf([club, cristales]);
+    assert.deepEqual(games(accountsLeft(all, [], { clubCode: true }).open), ['genshin']);
+    assert.deepEqual(games(accountsLeft(accountsOf([club, pavos, cristales]), [], { clubCode: true }).open), ['fortnite', 'genshin']);
+});
+
+test('mensaje automático: el primero dice cuál falta y los demás son cortos', () => {
+    const o = { kind: 'multi', games: ['Genshin Impact', 'Fortnite'] };
+    const one = { got: [[cristales.name]], open: [[pavos.name]], left: 1, first: true, news: true };
+    const first = autoText('access', { ...o, access: one });
+    assert.match(first, /Recibimos el acceso de 300 Cristales de Génesis de forma segura\. Falta el de 2\.400 V-Bucks: envíalo con el botón verde/);
+    assert.match(first, /código de verificación/);
+    assert.match(autoText('access', { ...o, lang: 'EN', access: one }), /We still need the one for 2\.400 V-Bucks: send it with the green/);
+
+    const last = { got: [[pavos.name]], open: [], left: 0, first: false, news: true };
+    assert.equal(autoText('access', { ...o, access: last }), '🔒 Recibimos también el acceso de 2.400 V-Bucks. Ya tenemos todo: ¡empezamos con tu pedido!');
+    assert.equal(autoText('access', { ...o, lang: 'EN', access: last }), "🔒 We also received the access for 2.400 V-Bucks. We have everything now: we're on it!");
+    assert.equal(autoText('access', { ...o, access: { ...last, news: false } }), '🔒 Recibimos de nuevo el acceso de 2.400 V-Bucks.');
+    assert.equal(autoText('access', { ...o, access: { got: [], open: [], left: 2, first: false, news: true } }), '🔒 Recibimos otro acceso. Faltan 2 más.');
+    // Dos juegos con la misma cuenta, y una cuenta con varios productos
+    assert.match(autoText('access', { ...o, access: { got: [[cristales.name, luna.name], [hsr.name]], open: [[pavos.name]], left: 1, first: true, news: true } }), /el acceso de 300 Cristales de Génesis y 300 Esquirlas Oníricas/);
+    assert.match(autoText('access', { ...o, access: { ...one, got: [['A', 'B', 'C']] } }), /el acceso de A y 2 más de forma segura/);
+});
+
+test('con una sola cuenta el mensaje es el de siempre', () => {
+    const text = autoText('access', { kind: 'genshin' });
+    assert.match(text, /^🔒 Recibimos tu acceso de forma segura\. ¡Ya estamos con tu pedido!/);
+    assert.equal(autoText('access', { kind: 'genshin', access: { got: [[cristales.name]], open: [], left: 0, first: true, news: true } }), text);
+});

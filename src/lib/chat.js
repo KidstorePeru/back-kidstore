@@ -3,12 +3,14 @@
 //   text   — texto
 //   image  — imagen (R2 / disco); el comprobante inicial también se muestra así
 //   status — cambio de estado (lo escribe el sistema): body = estado, meta.note = motivo
-//   access — acceso a la cuenta cifrado (ver accessVault.js); se borra al terminar el pedido
+//   access — acceso a la cuenta cifrado (ver accessVault.js); se borra al terminar el pedido. meta.item = para qué producto es
 // Club de Fortnite Global: status 'club_code' / 'club_access' = lo que eligió el cliente; el código
 // va como texto con meta.clubCode (ver club.js).
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { ACCESS_TTL_HOURS } from './accessVault.js';
+import { cleanLine } from './cleanText.js';
+import { CLUB_CODE_PRODUCT, deliveryKind, gameOf, needsAccess } from './paymentProof.js';
 
 export const MAX_TEXT = 1000;
 // Cada lado tiene su propio tope: un cliente que llena el chat no deja al equipo sin poder responderle.
@@ -154,11 +156,81 @@ export async function messageByClientId(orderId, clientId) {
     return r.rows[0] ? Number(r.rows[0].id) : null;
 }
 
-/** Productos del pedido (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
-export async function orderProductIds(orderId) {
-    const r = await pool.query('SELECT product_id FROM order_items WHERE order_id = $1 ORDER BY id', [orderId]);
-    return r.rows.map((x) => x.product_id);
+/** Productos del pedido, con su nombre. */
+export async function orderItems(orderId, db = pool) {
+    const r = await db.query('SELECT product_id AS id, name FROM order_items WHERE order_id = $1 ORDER BY order_items.id', [orderId]);
+    return r.rows;
 }
+/** Solo sus códigos (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
+export const orderProductIds = async (orderId) => (await orderItems(orderId)).map((i) => i.id);
+
+/* ── Acceso a las cuentas: cuántas hacen falta y cuáles llegaron ───────────── */
+
+/**
+ * Cuentas que pide el pedido: una por juego, no por producto ni por unidad. Los regalos de Fortnite y lo que se entrega
+ * sin acceso no piden ninguna. Igual en el front: components/orders/access.ts.
+ * @param {{ id: string, name: string }[]} items
+ * @returns {{ game: string, ids: string[], names: string[] }[]}
+ */
+export function accountsOf(items) {
+    const out = new Map();
+    for (const { id, name } of items) {
+        if (!needsAccess(deliveryKind([id]))) continue;
+        const game = gameOf(id) || 'fortnite';
+        if (!out.has(game)) out.set(game, { game, ids: [], names: [] });
+        const a = out.get(game), label = cleanLine(name, 80);
+        if (!a.ids.includes(id)) a.ids.push(id);
+        if (label && !a.names.includes(label)) a.names.push(label);
+    }
+    return [...out.values()];
+}
+
+/**
+ * Cuentas que faltan. Un acceso que no dice de qué producto es (mensajes de antes) vale por una cualquiera: se sabe
+ * cuántas faltan (`left`) pero no cuáles (`open` son las posibles). Igual en el front: components/orders/access.ts.
+ * @param {{ id: number, item?: string }[]} sent accesos que siguen guardados
+ * @param {{ moved?: number, clubCode?: boolean }} [o] moved: mensaje que pidió la cuenta de Roblox (lo que llegó antes sin
+ *   decir de qué era es de otra); clubCode: el Club ya fue con un código, sin su cuenta
+ */
+export function accountsLeft(accounts, sent, { moved = 0, clubCode = false } = {}) {
+    const is = (a, s) => !!s.item && a.names.includes(s.item);
+    let open = accounts.filter((a) => !sent.some((s) => is(a, s)));
+    if (clubCode && accounts.length > 1) open = open.filter((a) => a.ids.some((id) => id !== CLUB_CODE_PRODUCT));
+    const loose = sent.filter((s) => !accounts.some((a) => is(a, s)));
+    if (loose.some((s) => s.id < moved)) open = open.filter((a) => a.game === 'roblox');
+    const left = Math.max(0, open.length - loose.filter((s) => s.id > moved).length);
+    return { open: left ? open : [], left };
+}
+
+/**
+ * Guarda el acceso, una vez por cada cuenta para la que vale, y dice qué falta. `productIds`: para qué productos es, como lo
+ * manda el navegador (solo cuentan los de este pedido; si no hay ninguno, se guarda sin producto). Con el pedido bloqueado: dos envíos a la vez se cuentan uno tras otro.
+ * @returns {Promise<{ id: number, items: string[], got: string[][], first: boolean, news: boolean, left: number, open: string[][] }>}
+ *   items: lo que quedó anotado en cada mensaje; got y open: productos de cada cuenta que llegó y que falta (open vacío
+ *   si no se sabe cuál); first: no había ninguno; news: es de una cuenta que faltaba
+ */
+export const addAccess = (orderId, secret, productIds = [], db = pool) => withLockedOrder(orderId, db, async (client) => {
+    const products = await orderItems(orderId, client), accounts = accountsOf(products);
+    const forAccounts = accounts.filter((a) => a.ids.some((id) => productIds.includes(id)));
+    const r = await client.query(
+        `SELECT id, kind, meta->>'item' AS item, meta->>'auto' AS auto
+           FROM order_messages
+          WHERE order_id = $1 AND ((kind = 'access' AND secret_enc IS NOT NULL AND created_at > NOW() - make_interval(hours => $2))
+                                   OR meta->>'auto' = 'via_account' OR meta->>'clubCode' IS NOT NULL)
+          ORDER BY id`, [orderId, ACCESS_TTL_HOURS]);
+    const rows = r.rows.map((m) => ({ ...m, id: Number(m.id) }));
+    const sent = rows.filter((m) => m.kind === 'access');
+    const o = { moved: rows.findLast((m) => m.auto === 'via_account')?.id ?? 0, clubCode: rows.some((m) => m.kind !== 'access' && !m.auto) };
+    const before = accountsLeft(accounts, sent, o);
+    const added = [], items = forAccounts.map((a) => cleanLine(products.find((p) => a.ids.includes(p.id) && productIds.includes(p.id)).name, 80)).filter(Boolean);
+    for (const item of items.length ? items : [null]) {
+        const id = await addMessage(orderId, { sender: 'customer', kind: 'access', secret, meta: item ? { item } : null }, client);
+        added.push({ id, item });
+    }
+    const now = accountsLeft(accounts, [...sent, ...added], o);
+    return { id: added.at(-1).id, items, got: forAccounts.map((a) => a.names), first: !sent.length, news: now.left < before.left,
+        left: now.left, open: now.left === now.open.length ? now.open.map((a) => a.names) : [] };
+});
 
 /** ¿Ese lado llegó a su tope de mensajes en el pedido? */
 export async function chatFull(orderId, sender) {
@@ -198,6 +270,7 @@ export async function listMessages(orderId, after = 0) {
         activationLink: m.meta?.activationLink || undefined, // link de la prueba de Discord Nitro (ver lib/activationLink.js)
         hasImage: m.has_image || undefined,
         accessAvailable: m.kind === 'access' ? m.access_available : undefined,
+        item: (m.kind === 'access' && m.meta?.item) || undefined, // para qué producto es ese acceso
         at: m.created_at,
     }));
 }

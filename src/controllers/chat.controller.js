@@ -7,7 +7,8 @@ import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof, proofHash } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import {
-    addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, orderProductIds, hasOpenProblem, MAX_TEXT,
+    addAccess, addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, orderProductIds,
+    hasOpenProblem, MAX_TEXT,
 } from '../lib/chat.js';
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
 import { notifyCustomer } from '../lib/chatNotice.js';
@@ -432,11 +433,13 @@ export const customerAccessController = async (req, res) => {
         if (!login || login.length > 200) return res.status(400).json({ success: false, error: 'Escribe el correo o usuario de tu cuenta.' });
         if (!password || password.length > 200) return res.status(400).json({ success: false, error: 'Escribe la contraseña de tu cuenta.' });
         if (await isFull(res, order, 'customer')) return;
-        const id = await addMessage(order.id, { sender: 'customer', kind: 'access', secret: sealAccess({ login, password }) });
-        await addAutoMessage(order.id, 'access').catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
+        // Para qué productos es: el navegador manda sus códigos; el nombre sale siempre de la base.
+        const access = await addAccess(order.id, sealAccess({ login, password }), Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : []);
+        await addAutoMessage(order.id, 'access', pool, { access }).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
-        res.status(201).json({ success: true, id });
-        alertAdmins(adminTexts.access({ dbId: order.id, orderId: order.order_id, name: order.name }));
+        res.status(201).json({ success: true, id: access.id, items: access.items });
+        const note = adminTexts.access({ dbId: order.id, orderId: order.order_id, name: order.name });
+        alertAdmins(access.left ? { ...note, body: `${access.items.length ? `Llegó el acceso de ${access.items.join(' y ')}` : 'Llegó un acceso'}. ${access.left > 1 ? `Faltan ${access.left}` : 'Falta 1'} para completar el pedido.` } : note);
     } catch (err) {
         console.error('❌ Chat: acceso no guardado:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar. Inténtalo de nuevo.' });

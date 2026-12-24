@@ -18,9 +18,11 @@ import { supplierMode } from '../lib/eyad.js';
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
 ══════════════════════════════════════════ */
-/** Mensajes del cliente sin leer. La captura con la que hizo el pedido no es uno: quien confirma el pago desde la lista, sin
- *  abrir el chat, dejaba ese pedido «con un mensaje sin leer» para siempre. */
-const UNREAD = `order_messages m WHERE m.order_id = o.id AND m.id > o.admin_seen_msg AND m.sender = 'customer' AND m.meta->>'proof' IS NULL`;
+/** Mensajes del cliente sin leer. No lo son la captura con la que hizo el pedido (quien confirma el pago desde la lista, sin
+ *  abrir el chat, lo dejaba «con un mensaje sin leer» para siempre) ni los avisos «ya lo recibí» y «dejó su reseña»: ahí no
+ *  hay nada que responder. Un problema reportado, sí. */
+const UNREAD = `order_messages m WHERE m.order_id = o.id AND m.id > o.admin_seen_msg AND m.sender = 'customer' AND m.meta->>'proof' IS NULL
+                 AND NOT (m.kind = 'status' AND m.body IN ('received', 'reviewed'))`;
 /** Pedidos que siguen pidiendo algo al equipo (en curso, otra captura, un problema, mensajes sin leer, una reseña por
  *  revisar): siempre se cargan, aunque sean viejos. */
 const ACTIVE = `o.status IN ('pending', 'payment_review', 'processing') OR o.new_proof_at IS NOT NULL
@@ -291,7 +293,10 @@ export const adminUpdateStatusController = async (req, res) => {
   }
 
   try {
-    const prev = await pool.query('SELECT status, proof_key, total, currency, refunded_at, refund_amount, new_proof_at FROM orders WHERE id = $1', [id]);
+    const prev = await pool.query(
+      `SELECT status, proof_key, total, currency, refunded_at, refund_amount, new_proof_at,
+              (SELECT SUM(f.amount) FROM order_refunds f WHERE f.order_id = orders.id) AS refunded
+         FROM orders WHERE id = $1`, [id]);
     if (prev.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
     }
@@ -323,19 +328,22 @@ export const adminUpdateStatusController = async (req, res) => {
       if (!before.proof_key) {
         return res.status(400).json({ success: false, error: 'Este pedido no tiene chat: avisa del reembolso al cliente por WhatsApp.' });
       }
-      // Ya se le devolvió dinero una vez (aunque después se haya reabierto): hace falta confirmarlo a propósito.
+      const total = Number(before.total);
+      const asked = req.body?.amount;
+      // Redondeado antes de mirarlo: 0.004 se guardaría como un reembolso de 0.00.
+      const amount = asked == null || asked === '' ? total : ['number', 'string'].includes(typeof asked) ? round2(Number(asked)) : NaN;
+      // Ya se le devolvió dinero (aunque después se haya reabierto): hace falta confirmarlo a propósito. `previous.amount` es
+      // la suma de todo lo devuelto; `total` (el del pedido) solo viene si, con este, se le habría devuelto más de lo que pagó.
       if (before.refunded_at && req.body?.again !== true) {
+        const given = before.refunded ?? before.refund_amount, back = given != null ? Number(given) : null;
         return res.status(409).json({ success: false, code: 'REFUND_AGAIN',
-          previous: { amount: before.refund_amount != null ? Number(before.refund_amount) : null, currency: before.currency, at: before.refunded_at },
+          previous: { amount: back, currency: before.currency, at: before.refunded_at },
+          ...(Number.isFinite(amount) && round2((back ?? 0) + amount) > total + 0.005 ? { total } : {}),
           error: 'A este pedido ya le devolviste dinero antes. Confirma que quieres hacer otro reembolso.' });
       }
       if (images.list.length === 0) {
         return res.status(400).json({ success: false, error: 'Sube la captura del reembolso (el cliente la verá en el chat).' });
       }
-      const total = Number(before.total);
-      const asked = req.body?.amount;
-      // Redondeado antes de mirarlo: 0.004 se guardaría como un reembolso de 0.00.
-      const amount = asked == null || asked === '' ? total : ['number', 'string'].includes(typeof asked) ? round2(Number(asked)) : NaN;
       if (!Number.isFinite(amount) || amount <= 0) {
         return res.status(400).json({ success: false, error: 'Escribe cuánto le devolviste.' });
       }
