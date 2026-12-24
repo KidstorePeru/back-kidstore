@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { verificationEmail, noAccountEmail } from '../emails/templates.js';
+import { mailCounter } from '../lib/mailGuard.js';
 
 // Códigos pendientes por correo (en minúsculas): { code, expiresAt, sentAt, attempts, username, purpose }.
 const pendingVerifications = new Map();
@@ -12,13 +13,12 @@ const pendingVerifications = new Map();
 // basta para aprovechar el código que esa persona acaba de escribir. En memoria: si el backend
 // reinicia entre el código y el paso siguiente, el usuario pide otro código.
 const verifiedEmails = new Map();
-// Envíos por correo en la última hora (para que nadie llene de códigos el buzón de otra persona).
-const sendsPerEmail = new Map(); // email -> number[] (instantes)
 const VERIFIED_TTL = 15 * 60 * 1000;
 const CODE_TTL = 10 * 60 * 1000;
 const RESEND_WAIT = 60 * 1000;
 const MAX_ATTEMPTS = 5;
-const MAX_SENDS_PER_HOUR = 6;
+// Para que nadie llene de códigos el buzón de otra persona: por bandeja, aunque escriban el correo de otras formas.
+const takeCode = mailCounter([[6, 60 * 60 * 1000], [20, 24 * 60 * 60 * 1000]]);
 const PURPOSES = ['register', 'reset', 'email-change'];
 // Mismo formato que exige el registro (letras, números y _). Otro texto no sale en el correo.
 export const USERNAME_RE = /^[A-Za-z0-9_]{3,32}$/;
@@ -31,25 +31,30 @@ const cleanupExpired = () => {
     const now = Date.now();
     for (const [email, data] of pendingVerifications) if (data.expiresAt < now) pendingVerifications.delete(email);
     for (const [email, v] of verifiedEmails) if (v.exp < now) verifiedEmails.delete(email);
-    for (const [email, list] of sendsPerEmail) {
-        const recent = list.filter((t) => now - t < 60 * 60 * 1000);
-        if (recent.length) sendsPerEmail.set(email, recent); else sendsPerEmail.delete(email);
-    }
 };
 
 /**
- * Consume la verificación del correo (un solo uso) si el token coincide y es para lo mismo
- * (`purpose`). Un token equivocado NO borra la verificación (nadie puede estropear la de otro).
+ * ¿Ese correo superó el código, con ese token y para lo mismo (`purpose`)? No lo gasta: sirve para revisar antes lo que
+ * el cliente todavía puede corregir (usuario repetido…) sin obligarlo a pedir otro código.
  */
-export const consumeVerifiedEmail = (email, token, purpose) => {
+export const isEmailVerified = (email, token, purpose) => {
     const key = norm(email);
     const v = verifiedEmails.get(key);
     if (!v) return false;
     if (v.exp < Date.now()) { verifiedEmails.delete(key); return false; }
     if (!token || typeof token !== 'string' || v.purpose !== purpose) return false;
-    if (!crypto.timingSafeEqual(sha(token), v.tokenHash)) return false;
+    return crypto.timingSafeEqual(sha(token), v.tokenHash);
+};
+
+/**
+ * Gasta la verificación (un solo uso). Un token equivocado NO la borra (nadie puede estropear la de otro).
+ * Devuelve false o una función que la devuelve, por si lo que venía después falla por nuestra culpa.
+ */
+export const consumeVerifiedEmail = (email, token, purpose) => {
+    if (!isEmailVerified(email, token, purpose)) return false;
+    const key = norm(email), v = verifiedEmails.get(key);
     verifiedEmails.delete(key);
-    return true;
+    return () => { if (!verifiedEmails.has(key)) verifiedEmails.set(key, v); };
 };
 
 export const sendVerificationController = async (req, res) => {
@@ -58,17 +63,13 @@ export const sendVerificationController = async (req, res) => {
     const lang = String(req.body.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
     const purpose = PURPOSES.includes(req.body.purpose) ? req.body.purpose : 'register';
     const T = lang === 'EN'
-        ? { wait: 'Please wait 60 seconds before requesting a new code.', many: 'Too many codes for this email. Try again in an hour.', failed: 'Could not send the email. Please try again.', sent: (e) => `Code sent to ${e}` }
-        : { wait: 'Debes esperar 60 segundos antes de solicitar un nuevo código.', many: 'Demasiados códigos para este correo. Inténtalo dentro de una hora.', failed: 'No se pudo enviar el correo. Intenta de nuevo.', sent: (e) => `Código enviado a ${e}` };
+        ? { wait: 'Please wait 60 seconds before requesting a new code.', many: 'Too many codes for this email. Try again later or message us on WhatsApp.', failed: 'Could not send the email. Please try again.', sent: (e) => `Code sent to ${e}` }
+        : { wait: 'Debes esperar 60 segundos antes de solicitar un nuevo código.', many: 'Demasiados códigos para este correo. Inténtalo más tarde o escríbenos por WhatsApp.', failed: 'No se pudo enviar el correo. Intenta de nuevo.', sent: (e) => `Código enviado a ${e}` };
     cleanupExpired();
 
     const existing = pendingVerifications.get(key);
     if (existing && Date.now() - existing.sentAt < RESEND_WAIT) {
         return res.status(429).json({ success: false, error: T.wait });
-    }
-    const sends = sendsPerEmail.get(key) || [];
-    if (sends.length >= MAX_SENDS_PER_HOUR) {
-        return res.status(429).json({ success: false, error: T.many });
     }
 
     // Saludo: en el registro, el usuario elegido (si tiene formato válido); al restablecer, el de
@@ -96,13 +97,14 @@ export const sendVerificationController = async (req, res) => {
         }
     }
 
+    if (!takeCode(email)) return res.status(429).json({ success: false, error: T.many });
+
     const now = Date.now();
     const code = generateOTP();
     // Sin cuenta también queda un código, que nadie recibe y nunca vale (`fake`): al probar códigos, la respuesta es la
     // misma que con una cuenta de verdad.
     pendingVerifications.set(key, { code, fake: !!mail, expiresAt: now + CODE_TTL, sentAt: now, attempts: 0, username: name, purpose });
     mail ??= verificationEmail({ code, name, email, lang, purpose });
-    sendsPerEmail.set(key, [...sends, now]);
 
     try {
         await sendEmail(email, mail.subject, mail.html);

@@ -64,13 +64,13 @@ export function renderEmail({ preheader = '', content = '', lang = 'ES' }) {
         <tr><td style="padding:0;">${String(content).replace(/<td style="padding:([0-9]+px) 36px/g, '<td class="ks-px" style="padding:$1 36px')}</td></tr>
         <tr>
           <td class="ks-px" style="padding:24px 36px; background-color:#f6f7fb; border-top:1px solid #e6e9f1;">
-            <p style="margin:0 0 8px; font-size:12px; line-height:1.7; color:#868ca0;">
+            <p style="margin:0 0 8px; font-size:12px; line-height:1.7; color:#666c80;">
               <a href="mailto:${BRAND.supportEmail}" style="color:#6846c5; text-decoration:none;">${BRAND.supportEmail}</a>
               &nbsp;&nbsp;·&nbsp;&nbsp;
               <a href="https://wa.me/${BRAND.waNumber}" style="color:#6846c5; text-decoration:none;">WhatsApp ${BRAND.waHuman}</a>
             </p>
-            <p style="margin:0 0 10px; font-size:12px; line-height:1.6; color:#9aa0b2;">${t.reason}</p>
-            <p style="margin:0; font-size:11px; line-height:1.6; color:#b4b9c8;">© ${year} KidStore · ${BRAND.site} · Lima, Perú · ${t.rights}</p>
+            <p style="margin:0 0 10px; font-size:12px; line-height:1.6; color:#666c80;">${t.reason}</p>
+            <p style="margin:0; font-size:11px; line-height:1.6; color:#666c80;">© ${year} KidStore · ${BRAND.site} · Lima, Perú · ${t.rights}</p>
           </td>
         </tr>
       </table>

@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { sign } from './session.js';
+import { network } from './network.js';
 
 const WINDOW_MS = 15 * 60_000;
 const MAX_FAILS = 10;
@@ -15,16 +16,6 @@ const clean = (now = Date.now()) => { for (const [k, v] of fails) if (v.resetAt 
 setInterval(clean, 5 * 60_000).unref();
 
 const print = (kind, value) => crypto.createHash('sha256').update(sign(`${kind}:${value}`)).digest('base64url');
-
-/** IPv6: cuenta la red (/64), que es lo que tiene cada casa; el resto cambia solo cada rato. */
-export function network(ip) {
-    const s = String(ip || '').replace(/^::ffff:/i, '');
-    if (!s.includes(':')) return s;
-    const [head, tail = ''] = s.split('::');
-    const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
-    const full = s.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
-    return `${full.slice(0, 4).map((x) => x.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/64`;
-}
 
 /** Código que el navegador guarda al entrar bien y manda en el próximo inicio de sesión (opcional). No abre nada por sí solo. */
 export function deviceToken(userId, now = Date.now()) {

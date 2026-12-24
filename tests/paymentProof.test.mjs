@@ -24,6 +24,11 @@ test('la captura del pago tiene que poder abrirse y leerse; las recortadas y las
         assert.match(parseProof({ data: b64(make({ width: 150, height: 150 })) }, { sides }).error, /pequeña/);
         assert.equal(parseProof({ data: b64(make({ width: 60, height: 60 })) }).error, undefined, 'en el chat no se piden medidas');
     }
+    // Pesan poco, pero abiertas ocuparían gigas en el navegador del equipo. Una captura larga de celular sí vale.
+    assert.equal(parseProof({ data: b64(png({ width: 1440, height: 16000 })) }, { sides }).error, undefined);
+    for (const [width, height] of [[65535, 65535], [30000, 30000], [1, 60000]]) {
+        assert.match(parseProof({ data: b64(png({ width, height })) }).error, /mide demasiado/);
+    }
     // Tiene la firma de un JPG, pero no es una imagen.
     const broken = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(396, 7)]);
     assert.match(parseProof({ data: b64(broken) }).error, /No pudimos abrir tu captura/);

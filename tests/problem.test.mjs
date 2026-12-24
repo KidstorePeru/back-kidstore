@@ -200,7 +200,7 @@ test('si el correo del problema no llega a salir, lo que escribe el cliente sí 
         const from = mails();
         if (before) { await msg(who); await pause(5); }
         off();
-        const problem = alertAdmins(adminTexts.problem(who), { retryMs: [40] });
+        const problem = alertAdmins(adminTexts.problem(who), { retryMs: [300] });
         await pause(10);
         on(); await msg(who); off();
         await problem;

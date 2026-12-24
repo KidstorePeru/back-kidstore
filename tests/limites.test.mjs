@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { perOrder, rateLimit } from '../src/middlewares/rateLimit.middleware.js';
 import { closeGently } from '../src/lib/shutdown.js';
-import { deviceToken, network } from '../src/lib/loginGuard.js';
+import { deviceToken } from '../src/lib/loginGuard.js';
+import { network } from '../src/lib/network.js';
+import { rowId } from '../src/lib/ids.js';
 
 /** Pasa una petición por los límites; devuelve su código. `status`: con qué termina si la dejan pasar. */
 function hit(chain, { ip = '1.1.1.1', token, status = 200 } = {}) {
@@ -39,6 +41,15 @@ test('red de casa: la IPv4 entera; de la IPv6, su mitad fija', () => {
     assert.equal(network('2001:db8::1'), network('2001:db8:0:0::99'));
     assert.equal(network(undefined), '');
     assert.notEqual(deviceToken(1), deviceToken(1));
+    // Una casa con IPv6 tiene millones de direcciones: todas gastan el mismo cupo.
+    const limit = rateLimit({ windowMs: 60_000, max: 3, message: 'x' });
+    assert.deepEqual([1, 2, 3, 4].map((n) => hit(limit, { ip: `2001:db8:9:9::${n}` })), [200, 200, 200, 429]);
+    assert.equal(hit(limit, { ip: '2001:db8:9:8::1' }), 200);
+});
+
+test('id de una fila: solo enteros que caben; lo demás no es un pedido', () => {
+    assert.deepEqual([7, '7', '2147483647'].map(rowId), [7, 7, 2147483647]);
+    for (const v of ['0', '-1', '1.5', '1e3', ' 7', '2147483648', '9'.repeat(30), 'abc', '', null, undefined, true, [7], { a: 1 }, NaN, Infinity, 1.5]) assert.equal(rowId(v), 0, String(v));
 });
 
 test('apagado: con una petición que nunca termina, no pasa del tiempo máximo', async () => {

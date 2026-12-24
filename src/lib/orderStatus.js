@@ -50,14 +50,16 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
 /**
  * Guarda el estado nuevo y deja en el chat el aviso, el link, las capturas y el mensaje automático.
  * @param {{ id: number|string, from: string, status: string, note?: string, refundAmount?: number|null,
- *           stored?: { key: string, type: string }[], link?: string|null, onlyFrom?: string, auto?: boolean, onlyRefundAt?: Date|null }} o
+ *           stored?: { key: string, type: string }[], link?: string|null, onlyFrom?: string, auto?: boolean, onlyRefundAt?: Date|null,
+ *           quiet?: boolean }} o
  *   from: estado anterior · stored: capturas ya guardadas · onlyFrom: solo si el pedido sigue en ese estado
  *   (devuelve null si ya cambió) · auto: lo hizo el sistema (queda en la auditoría) · onlyRefundAt: al reembolsar, solo si
- *   su último reembolso sigue siendo el de esa hora (dos toques o dos administradores a la vez no lo anotan dos veces).
+ *   su último reembolso sigue siendo el de esa hora (dos toques o dos administradores a la vez no lo anotan dos veces) ·
+ *   quiet: no se le escribe al cliente (pedidos de prueba, repetidos o viejos que se limpian); en su página sí se ve.
  * @returns {Promise<null | { order: any, changed: boolean, announce: () => void }>} `announce` manda el correo y el
  *   aviso push: se llama al final para no hacer esperar a quien cambió el estado.
  */
-export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt }) {
+export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false }) {
   const refund = status === 'refunded' && refundAmount != null;
   const params = [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount];
   const guards = [];
@@ -77,7 +79,8 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
             refunded_at   = CASE WHEN $1::varchar = 'refunded' AND (status <> 'refunded' OR $4::numeric IS NOT NULL) THEN NOW() ELSE refunded_at END,
             refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
             chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END,
-            new_proof_at  = CASE WHEN status <> $1::varchar THEN NULL ELSE new_proof_at END
+            new_proof_at  = CASE WHEN status <> $1::varchar THEN NULL ELSE new_proof_at END${quiet ? `,
+            chat_notice_at = NULL -- tampoco el correo de un mensaje anterior que estaba por salir` : ''}
       WHERE id = $2${guards.map((g) => ` AND ${g}`).join('')}
   RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at,
             total, currency, refund_amount),
@@ -130,16 +133,16 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
   const announce = () => {
     // Aviso al cliente por correo y push, sin bloquear la respuesta y solo si el estado cambió de verdad.
     if (changed) {
-      notifyStatusChange(order, { shots }).catch((err) =>
+      if (!quiet) notifyStatusChange(order, { shots }).catch((err) =>
         console.error(`❌ Aviso de estado del pedido #${order.order_id} no enviado:`, err?.message || err),
       );
       // Y aviso push al celular/PC del cliente, si lo activó en la página de su pedido.
-      const push = order.access_token && customerTexts.status({
+      const push = !quiet && order.access_token && customerTexts.status({
         status, orderId: order.order_id, token: order.access_token, note: order.status_note, lang: order.lang === 'EN' ? 'EN' : 'ES',
         amount: refundAmount != null ? moneyText(refundAmount, order.currency) : '' });
       if (push) pushToOrder(order.id, push);
       pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
-        ['order_status', JSON.stringify({ orderId: order.order_id, from, to: status, ...(auto ? { auto: true } : {}), ...(refundAmount != null ? { amount: refundAmount } : {}) })]).catch(() => {});
+        ['order_status', JSON.stringify({ orderId: order.order_id, from, to: status, ...(auto ? { auto: true } : {}), ...(quiet ? { silent: true } : {}), ...(refundAmount != null ? { amount: refundAmount } : {}) })]).catch(() => {});
     }
   };
   return { order, changed, announce };

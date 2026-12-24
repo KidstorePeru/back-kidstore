@@ -7,18 +7,19 @@ import {
 } from '../controllers/chat.controller.js';
 import { requireUser } from '../lib/session.js';
 import { perOrder, rateLimit } from '../middlewares/rateLimit.middleware.js';
-import { noNul } from '../lib/cleanText.js';
+import { safeBody } from '../lib/cleanText.js';
 
 const router = Router();
-const MIN10 = 10 * 60 * 1000;
+const MIN1 = 60 * 1000, MIN10 = 10 * MIN1;
 // Cuerpos con una captura (base64, ~3 MB máx.): se leen DESPUÉS de mirar el límite.
-const withImage = express.json({ limit: '4.5mb', reviver: noNul });
+const withImage = express.json({ limit: '4.5mb', reviver: safeBody });
 
 // Guardar pedido (lo llama el checkout del front al confirmar la compra; también para
 // invitados sin cuenta). El límite es por IP del cliente.
 router.post(
     '/orders',
     rateLimit({ windowMs: MIN10, max: 30, message: 'Demasiados pedidos seguidos. Espera unos minutos.' }),
+    rateLimit({ windowMs: 24 * 60 * MIN1, max: 200, message: 'Llegaron demasiados pedidos desde tu conexión. Escríbenos por WhatsApp y lo hacemos contigo.' }),
     withImage,
     saveOrderController,
 );

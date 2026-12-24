@@ -42,9 +42,18 @@ async function backfillReviewGames(client) {
     }
 }
 
-export const initDB = async () => {
+// Preparar la base al arrancar: todo o nada, y sin frenar a la versión que sigue atendiendo. Cambiar una tabla pide tenerla
+// un momento para una sola; si está ocupada (un respaldo, una consulta larga), quien llega después también se queda
+// esperando. Por eso se suelta enseguida y se vuelve a intentar un poco más tarde.
+const LOCK_WAIT = '800ms', RETRY_MS = 2_500, GIVE_UP_MS = 4 * 60_000;
+const BUSY = new Set(['55P03', '40P01']); // no se consiguió la tabla a tiempo · dos se esperaban entre sí
+
+async function prepare() {
     const client = await pool.connect();
     try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL lock_timeout = '${LOCK_WAIT}'`);
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('ks_init'))"); // dos servidores arrancando a la vez: uno tras otro
         await client.query(`
             -- Tabla de usuarios normales
             CREATE TABLE IF NOT EXISTS users (
@@ -382,13 +391,30 @@ export const initDB = async () => {
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
         `);
+        await client.query('COMMIT');
         await backfillReviewGames(client);
-        console.log('✅ Base de datos inicializada correctamente');
     } catch (err) {
-        console.error('❌ Error inicializando la BD:', err.message);
+        await client.query('ROLLBACK').catch(() => {});
         throw err;
     } finally {
         client.release();
+    }
+}
+
+export const initDB = async () => {
+    for (const started = Date.now(); ;) {
+        try {
+            await prepare();
+            console.log('✅ Base de datos inicializada correctamente');
+            return;
+        } catch (err) {
+            if (!BUSY.has(err.code) || Date.now() - started > GIVE_UP_MS) {
+                console.error('❌ Error inicializando la BD:', err.message);
+                throw err;
+            }
+            console.log('⏳ La base está ocupada (¿un respaldo?): se vuelve a intentar en un momento.');
+            await new Promise((r) => { setTimeout(r, RETRY_MS); });
+        }
     }
 };
 

@@ -5,6 +5,8 @@
 //    solo se retiene para el panel si podría tener insultos o datos personales (lib/reviewCheck.js).
 import pool from '../db.js';
 import { getObject } from '../lib/storage.js';
+import { rowId } from '../lib/ids.js';
+import { sendImageFile } from '../lib/sendImage.js';
 import { addMessage, reportProblem, setChatState } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { orderByToken, orderById } from './chat.controller.js';
@@ -141,23 +143,27 @@ export const customerReviewController = async (req, res) => {
         const flag = consent ? (reviewHoldReason(comment) || reviewHoldReason(`${publicName(order.name) || ''}\n${product || ''}`)) : null;
         const status = !consent ? 'private' : flag ? 'pending' : 'approved';
 
-        await pool.query(
+        const saved = await pool.query(
             `INSERT INTO order_reviews (order_id, rating, comment, image_key, image_type, display_name, product, consent, lang, games, status, flag)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (order_id) DO UPDATE
                 SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, image_key = EXCLUDED.image_key,
                     image_type = EXCLUDED.image_type, consent = EXCLUDED.consent, status = EXCLUDED.status,
                     flag = EXCLUDED.flag, created_at = NOW()
-              WHERE order_reviews.status = 'pending'`,
+              WHERE order_reviews.status = 'pending'
+             RETURNING (xmax = 0) AS added`,
             [order.id, rating, comment || null, imageKey, imageType, publicName(order.name), product, consent, order.lang === 'EN' ? 'EN' : 'ES', games, status, flag],
         );
+        // Dos toques a la vez: la otra ya entró y salió publicada (o privada).
+        if (!saved.rowCount) return res.status(409).json({ success: false, error: 'Ya dejaste tu reseña. ¡Gracias!' });
+        const { added } = saved.rows[0];
         // Dejar la reseña también confirma la recepción.
         await pool.query(
             `UPDATE orders SET received_at = NOW(), chat_state = CASE WHEN chat_state = 'open' THEN NULL ELSE chat_state END
               WHERE id = $1 AND received_at IS NULL`, [order.id]);
-        if (!prev.rows[0]) await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'reviewed', meta: { rating } });
+        if (added) await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'reviewed', meta: { rating } });
         notifyOrder(order.id);
-        res.status(prev.rows[0] ? 200 : 201).json({ success: true, status });
+        res.status(added ? 201 : 200).json({ success: true, status });
         // Aviso al equipo: las retenidas (hay que mirarlas) y las de 1–2 estrellas (cliente descontento), también las
         // privadas: pasadas las 48 h es la única forma de decir en la web que algo salió mal.
         if (status === 'pending' || rating <= 2) {
@@ -220,9 +226,9 @@ export const adminReviewsController = async (req, res) => {
 };
 
 export const adminReviewStatusController = async (req, res) => {
-    const id = Number(req.params.id);
+    const id = rowId(req.params.id);
     const status = req.body?.status;
-    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ success: false, error: 'id no válido.' });
+    if (!id) return res.status(400).json({ success: false, error: 'id no válido.' });
     // Destacar / quitar de destacadas (sale primero en la web). Solo reseñas publicadas.
     if (typeof req.body?.featured === 'boolean' && status === undefined) {
         try {
@@ -265,18 +271,12 @@ async function sendReviewImage(res, where, params, cache) {
     if (!row) return res.status(404).json({ success: false, error: 'Imagen no encontrada.' });
     const file = await getObject(row.image_key);
     if (!file) return res.status(404).json({ success: false, error: 'Imagen no encontrada.' });
-    res.set({
-        'Content-Type': row.image_type || 'application/octet-stream',
-        'Cache-Control': cache,
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'",
-    });
-    res.status(200).send(file.body);
+    sendImageFile(res, file.body, row.image_type, cache);
 }
 
 export const adminReviewImageController = async (req, res) => {
     try {
-        await sendReviewImage(res, 'id = $1', [Number(req.params.id) || 0], 'private, max-age=3600');
+        await sendReviewImage(res, 'id = $1', [rowId(req.params.id)], 'private, max-age=3600');
     } catch (err) {
         console.error('❌ Reseña: imagen (panel):', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar la imagen.' });
@@ -294,8 +294,8 @@ export const adminReviewImageController = async (req, res) => {
  * stats.dist = cuántas hay de 5, 4, 3, 2 y 1 estrellas (para las barras). games = cuántas por juego.
  */
 export const publicReviewsController = async (req, res) => {
-    const limit = Math.min(Math.max(Number(req.query.limit) || 12, 1), 30);
-    const offset = Math.min(Math.max(Number(req.query.offset) || 0, 0), 5000);
+    const limit = Math.min(Math.max(Math.floor(Number(req.query.limit)) || 12, 1), 30);
+    const offset = Math.min(Math.max(Math.floor(Number(req.query.offset)) || 0, 0), 5000);
     const game = typeof req.query.game === 'string' && isReviewGame(req.query.game) ? req.query.game : null;
     const rating = [1, 2, 3, 4, 5].includes(Number(req.query.rating)) ? Number(req.query.rating) : null;
     const scope = `status = 'approved'${game ? ' AND $1 = ANY(games)' : ''}`;
@@ -341,7 +341,7 @@ export const publicReviewsController = async (req, res) => {
 
 export const publicReviewImageController = async (req, res) => {
     try {
-        await sendReviewImage(res, "id = $1 AND status = 'approved'", [Number(req.params.id) || 0], 'public, max-age=86400');
+        await sendReviewImage(res, "id = $1 AND status = 'approved'", [rowId(req.params.id)], 'public, max-age=86400');
     } catch (err) {
         console.error('❌ Reseña: imagen pública:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'Error al cargar la imagen.' });

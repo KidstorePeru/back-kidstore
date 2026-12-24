@@ -46,7 +46,7 @@ test('el código correcto entrega un token; el token es de un solo uso y solo pa
     assert.equal(consumeVerifiedEmail(email, 'x'.repeat(43), 'register'), false);
     assert.equal(consumeVerifiedEmail(email, token, 'reset'), false);
     // El dueño del token sí; una sola vez.
-    assert.equal(consumeVerifiedEmail(email, token, 'register'), true);
+    assert.ok(consumeVerifiedEmail(email, token, 'register'));
     assert.equal(consumeVerifiedEmail(email, token, 'register'), false);
 });
 

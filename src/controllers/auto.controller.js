@@ -9,7 +9,8 @@
 // POST /admin/auto/orders/:id/manual panel: { row } = esa recarga ya la hizo el equipo a mano
 import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
-import { network } from '../lib/loginGuard.js';
+import { network } from '../lib/network.js';
+import { rowId } from '../lib/ids.js';
 import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
 import {
     DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, testBuying, spentToday, checkPlayer, queueAutoDelivery, correctTarget, markManual,
@@ -195,7 +196,7 @@ const readFix = ({ uid, server }) => (typeof uid !== 'string' || uid.length > 30
     ? null : { uid, server: server || null });
 
 export const targetAutoController = async (req, res) => {
-    const id = Number(req.params.id), { item } = req.body || {}, fix = readFix(req.body || {});
+    const id = rowId(req.params.id), { item } = req.body || {}, fix = readFix(req.body || {});
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(item)) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     if (!fix) return res.status(400).json({ success: false, error: WHY.fix });
     try {
@@ -209,7 +210,7 @@ export const targetAutoController = async (req, res) => {
 };
 
 export const retryAutoController = async (req, res) => {
-    const id = Number(req.params.id);
+    const id = rowId(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     const { row, uid, server } = req.body || {};
     if (row !== undefined && !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: WHY.row });
@@ -229,7 +230,7 @@ export const retryAutoController = async (req, res) => {
 };
 
 export const manualAutoController = async (req, res) => {
-    const id = Number(req.params.id), row = req.body?.row;
+    const id = rowId(req.params.id), row = req.body?.row;
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     try {
         if (!(await markManual(id, row))) return res.status(409).json({ success: false, error: WHY.row });

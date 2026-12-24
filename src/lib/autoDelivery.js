@@ -737,7 +737,9 @@ async function stepQueued(row) {
         await c.query('SELECT pg_advisory_xact_lock($1)', [LOCK_SPEND]);
         const needed = await stillNeeded(row, c, 'FOR UPDATE OF o');
         const mine = (await c.query('SELECT status, reference FROM supplier_orders WHERE id = $1 FOR UPDATE', [row.id])).rows[0];
-        if (!needed || mine?.status !== 'queued') return { cancelled: true };
+        // Otra vuelta ya la envió o la anuló: es suya. Anularla aquí dejaría sin entregar, y sin avisar a nadie, un pedido pagado.
+        if (mine?.status !== 'queued') return { fixed: true };
+        if (!needed) return { cancelled: true };
         // ¿Corrigieron el ID mientras se comprobaba el anterior? Se empieza otra vez con el bueno.
         if (mine.reference !== row.reference) return { fixed: true };
         const target = await newTarget(row, c);

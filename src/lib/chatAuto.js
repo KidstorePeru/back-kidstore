@@ -11,7 +11,7 @@
 //   new_proof — tras el rechazo, el cliente mandó otra captura: la recibimos (una vez por rechazo)
 //   refunded  — le devolvimos el dinero (con la captura del reembolso arriba)
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
-// Cortos: casi todos los leen en el celular, y la tarjeta de arriba del chat ya explica qué toca hacer.
+// Cortos: casi todos los leen en el celular, y la tarjeta de su pedido ya explica qué toca hacer.
 import pool from '../db.js';
 import { addMessage } from './chat.js';
 import { GAMES, accessGames, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
@@ -252,7 +252,7 @@ const SAFE = {
 };
 
 // Al entregar, una línea para que la próxima vez compre en la web automática (a quién y qué página: lib/netInvite.js).
-// La página del pedido convierte «kidstoreperu.net/…» en enlace (front: components/orders/OrderChat.tsx → TeamText).
+// La página del pedido convierte «kidstoreperu.net/…» en enlace (front: components/orders/chat/Bubble.tsx → TeamText).
 // Los precios de pavos, paquetes y Club no son los de aquí: no decir que cuestan lo mismo ni menos.
 const NET_LINE = {
     ES: {
@@ -285,7 +285,7 @@ const T = {
             ? '✅ ¡Pago confirmado! Ahora elige cómo quieres activar tu Club de Fortnite:\n\n' +
               '🎟️ Activarlo tú mismo: te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
               '🔐 Que lo activemos nosotros: nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
-              '👉 Toca la opción que prefieras, arriba de este chat.'
+              '👉 Toca la opción que prefieras en esta página.'
             : kind === 'uid'
             ? (mode === 'mixed'
               ? '✅ ¡Pago confirmado! Ya estamos con tu pedido.\n\n' +
@@ -316,7 +316,7 @@ const T = {
         club_code: ({ off }) =>
             '🎟️ ¡Perfecto! Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
             (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${off.when}, apenas abramos.` : ': te llega en unos minutos.') +
-            '\n\nLo canjeas en kidstoreperu.net/club. Si cambias de opinión, puedes elegir la otra opción arriba del chat.',
+            '\n\nLo canjeas en kidstoreperu.net/club. Si cambias de opinión, puedes elegir la otra opción en esta página.',
         club_access: () =>
             `🔐 ¡Perfecto! Para activar tu Club de Fortnite necesitamos entrar a ${ACCOUNT.ES.access}.\n\n${SAFE.ES}`,
         via_account: ({ some, already }) =>
@@ -365,7 +365,7 @@ const T = {
             ? '✅ Payment confirmed! Now choose how you want to activate your Fortnite Crew:\n\n' +
               "🎟️ Activate it yourself: we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
               '🔐 Let us activate it: send us your Epic Games account access with the secure button.\n\n' +
-              '👉 Tap the option you prefer, above this chat.'
+              '👉 Tap the option you prefer on this page.'
             : kind === 'uid'
             ? (mode === 'mixed'
               ? "✅ Payment confirmed! We're working on your order.\n\n" +
@@ -396,7 +396,7 @@ const T = {
         club_code: ({ off }) =>
             "🎟️ Great! We'll leave your code to activate the Fortnite Crew right here" +
             (off ? `.\n\n🌙 We're closed right now: we'll send it ${off.when}, as soon as we open.` : ': it arrives in a few minutes.') +
-            '\n\nYou redeem it at kidstoreperu.net/club. If you change your mind, you can pick the other option above the chat.',
+            '\n\nYou redeem it at kidstoreperu.net/club. If you change your mind, you can pick the other option on this page.',
         club_access: () =>
             `🔐 Great! To activate your Fortnite Crew we need to log in to ${ACCOUNT.EN.access}.\n\n${SAFE.EN}`,
         via_account: ({ some, already }) =>

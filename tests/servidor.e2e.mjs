@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import EmbeddedPostgres from 'embedded-postgres';
 import bcrypt from 'bcrypt';
 import { b64, jpg, png } from './imagen.mjs';
+import { CLUB_CODE_PRODUCT as CLUB } from '../src/lib/paymentProof.js';
 
 const PORT = 5444, WEB = 3944, URL = `http://localhost:${WEB}`;
 const dir = mkdtempSync(join(tmpdir(), 'ks-srv-pg-'));
@@ -82,6 +83,26 @@ test('arranca con las tablas nuevas y otra vez encima sin romper nada', async ()
     for (const c of ['guest', 'proof_hash', 'new_proof_at', 'chat_notice_at']) assert.ok(cols.rows.some((r) => r.column_name === c), c);
     assert.deepEqual({ ...(await (await fetch(`${URL}/health`)).json()) }, { status: 'up' });
     assert.deepEqual({ ...(await (await fetch(`${URL}/ready`)).json()) }, { status: 'ready' });
+});
+
+test('arrancar mientras un respaldo ocupa los pedidos: la tienda no se queda esperando y al soltarla termina', async () => {
+    const { initDB } = await import('../src/db.js');
+    const backup = await pool.connect();
+    await backup.query('BEGIN');
+    await backup.query('SELECT COUNT(*) FROM orders');
+    let ready = false;
+    const boot = initDB().then(() => { ready = true; });
+    let worst = 0;
+    for (const end = Date.now() + 2500; Date.now() < end; await sleep(40)) {
+        const t = Date.now();
+        await pool.query('SELECT 1 FROM orders LIMIT 1');
+        worst = Math.max(worst, Date.now() - t);
+    }
+    assert.equal(ready, false);
+    assert.ok(worst < 2000, `${worst} ms`); // antes: lo que durara el respaldo
+    await backup.query('COMMIT');
+    backup.release();
+    await boot;
 });
 
 test('cabeceras: el permiso del navegador se recuerda y las respuestas grandes van comprimidas', async () => {
@@ -349,6 +370,147 @@ test('C1: no se pisa el cambio de otro administrador, y un pedido reembolsado no
     assert.equal((await setStatus(c.dbId, 'rejected', { note: 'x' })).code, 'ALREADY_CANCELLED');
 });
 
+test('cancelar sin avisar: ni correo ni aviso, y queda anotado; en los demás estados el cliente se entera siempre', async () => {
+    const o = await buy({ email: 'sin.aviso@example.com' });
+    await until(() => mails('sin.aviso').length);
+    // Un mensaje sin leer que estaba por avisarse también se queda sin correo.
+    await call(`/orders/track/${o.token}/messages`);
+    await post(`/admin/orders/${o.dbId}/messages`, { text: 'hola' }, { admin: true });
+    await until(async () => (await one('SELECT chat_notice_at FROM orders WHERE id = $1', [o.dbId])).chat_notice_at);
+    const n = mails('sin.aviso').length;
+    assert.equal((await setStatus(o.dbId, 'cancelled', { from: 'payment_review', notify: false })).status, 200);
+    await pool.query(`UPDATE orders SET chat_notice_at = chat_notice_at - INTERVAL '1 hour' WHERE id = $1`, [o.dbId]);
+    await (await import('../src/lib/chatNotice.js')).sweepChatNotices();
+    await sleep(300);
+    assert.equal(mails('sin.aviso').length, n);
+    assert.equal((await call(`/orders/track/${o.token}`)).order.status, 'cancelled');
+    const last = async () => (await one(`SELECT detail FROM admin_audit WHERE action = 'order_status' ORDER BY id DESC LIMIT 1`)).detail;
+    assert.deepEqual(await last(), { orderId: o.orderId, from: 'payment_review', to: 'cancelled', silent: true });
+    // `notify: false` no vale para otra cosa.
+    const p = await buy({ email: 'con.aviso@example.com' });
+    await setStatus(p.dbId, 'processing', { notify: false });
+    assert.ok(await until(() => mails('con.aviso').some((m) => /Pago confirmado/.test(m.subject))));
+    assert.equal((await last()).silent, undefined);
+});
+
+test('en la página del pedido: a qué cuenta va cada producto, sin enlaces ni otros datos', async () => {
+    const o = await buy({ total: 45.8, items: [
+        { id: 'pavos-800', name: '800 V-Bucks', price: 22.9, quantity: 1, details: { platform: 'Xbox', user: 'correo@example.com', link: 'https://ejemplo.com/x' } },
+        { id: 'tokens-80', name: '80 Tokens', price: 22.9, quantity: 1, details: { uid: '123456789', server: '2001', gameName: 'Ana' } }] });
+    const { items } = (await call(`/orders/track/${o.token}`)).order;
+    assert.deepEqual(items.map((i) => i.details), [{ platform: 'Xbox' }, { gameName: 'Ana', uid: '123456789', server: '2001' }]);
+    const plain = await buy();
+    assert.equal((await call(`/orders/track/${plain.token}`)).order.items[0].details, undefined);
+});
+
+test('una captura sale siempre como imagen: ni se ejecuta ni se interpreta', async () => {
+    const o = await buy();
+    const { messages } = await call(`/orders/track/${o.token}/messages`);
+    const sent = await post(`/orders/track/${o.token}/messages`, { image: { data: b64(Buffer.concat([jpg(), Buffer.from('<script>alert(1)</script>')])) } });
+    assert.equal(sent.status, 201, sent.error);
+    assert.ok(Array.isArray(messages));
+    for (const [path, admin] of [[`/admin/orders/${o.dbId}/proof`, true], [`/orders/track/${o.token}/messages/${sent.id}/image`, false]]) {
+        const h = (await fetch(`${URL}${path}`, { headers: admin ? { 'x-admin-key': 'prueba' } : {} })).headers;
+        assert.deepEqual(['content-type', 'x-content-type-options', 'content-security-policy', 'content-disposition'].map((k) => h.get(k)),
+            ['image/jpeg', 'nosniff', "default-src 'none'; sandbox", 'inline; filename="kidstore.jpg"'], path);
+    }
+});
+
+test('datos raros en cualquier campo: se rechazan o se ignoran, nunca error 500', async () => {
+    const o = await buy();
+    const odd = [null, true, -1, 1.5, 1e400, 9e15, '9'.repeat(30), '', ' ', 'NaN', "' OR 1=1 --", [], [[1]], {}, { toString: 1, valueOf: 1 }, { trim: 1, toString: null }, { length: 5 }];
+    const track = `/orders/track/${o.token}`;
+    const forms = [
+        ['POST', '/send-verification', { email: 'raro@example.com', purpose: 'register', username: 'x', lang: 'ES' }],
+        ['POST', '/verify-code', { email: 'raro@example.com', code: '1', lang: 'ES' }],
+        ['POST', '/auth/register', { username: 'raro_1', email: 'raro@example.com', password: 'clave-1234', verifyToken: 'x' }],
+        ['POST', '/auth/login', { identifier: 'raro', password: 'x', lang: 'ES' }],
+        ['POST', '/auth/reset-password', { email: 'raro@example.com', newPassword: 'clave-1234', verifyToken: 'x', lang: 'ES' }],
+        ['POST', '/orders/track/resend', { email: 'raro@example.com', lang: 'ES' }],
+        ['POST', `${track}/messages`, { text: 'hola', image: null, clientId: 'abcdefgh1' }],
+        ['POST', `${track}/club`, { choice: 'code' }],
+        ['POST', `${track}/review`, { rating: 5, comment: 'x', consent: true }],
+        ['POST', '/push/off', { endpoint: 'https://example.com/x' }],
+        ['POST', '/complaints', { requestId: 'r'.repeat(20), kind: 'queja', name: 'Ana', docType: 'DNI', docNumber: '12345678', amount: '5', email: 'raro@example.com', detail: 'x', request: 'y' }],
+        ['PATCH', '/admin/orders/status', { id: '1', status: 'nada', from: 'x', amount: 5, notify: false, again: true }],
+        ['POST', '/admin/login-alert', { ip: '1.1.1.1', kind: 'x' }],
+    ];
+    const bad = [];
+    const send = async (method, path, body) => {
+        const res = await fetch(`${URL}${path}`, { method, body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'x-forwarded-for': newIp(), 'x-admin-key': 'prueba' } });
+        if (res.status >= 500 && res.status !== 503) bad.push(`${res.status} ${method} ${path} ${JSON.stringify(body)?.slice(0, 160)}`);
+        await res.arrayBuffer();
+    };
+    for (const [method, path, form] of forms) for (const key of Object.keys(form)) for (const v of odd) await send(method, path, { ...form, [key]: v });
+    const base = body();
+    for (const v of odd) {
+        for (const key of ['orderId', 'total', 'currency', 'paymentMethod', 'lang', 'formData', 'items', 'proof']) await send('POST', '/orders', { ...base, order: { ...base.order, [key]: v } });
+        for (const key of ['id', 'name', 'price', 'quantity', 'image', 'details']) await send('POST', '/orders', { ...base, order: { ...base.order, items: [{ ...base.order.items[0], [key]: v }] } });
+    }
+    for (const id of ['0', '-1', '1.5', '2147483648', '9'.repeat(30), 'abc', 'Infinity', '%27', '1e3']) {
+        for (const path of [`/reviews/${id}/image`, `/reviews?limit=${id}&offset=${id}&rating=${id}&game=${id}`, `${track}/messages/${id}/image`, `${track}/messages?after=${id}&since=${id}`,
+            `/admin/orders/${id}/proof`, `/admin/orders/${id}/messages`, `/admin/orders/${id}/messages/${id}/image`, `/admin/reviews/${id}/image`, `/admin/orders?id=${id}&limit=${id}&days=${id}&q=${id}`]) await send('GET', path);
+        await send('PATCH', '/admin/orders/status', { id, status: 'cancelled' });
+        await send('PATCH', `/admin/reviews/${id}`, { status: 'approved' });
+        await send('PATCH', `/admin/orders/${id}/chat`, { state: 'open' });
+    }
+    assert.deepEqual(bad, []);
+}, { timeout: 60_000 });
+
+test('dos toques a la vez: la reseña y la elección del Club se avisan una sola vez', async () => {
+    const count = async (dbId, where) => Number((await one(`SELECT COUNT(*) AS n FROM order_messages WHERE order_id = $1 AND ${where}`, [dbId])).n);
+    const o = await buy();
+    await setStatus(o.dbId, 'delivered');
+    const got = await Promise.all(Array.from({ length: 6 }, () => post(`/orders/track/${o.token}/review`, { rating: 5, comment: 'todo bien', consent: true })));
+    assert.deepEqual(got.map((r) => r.status).sort(), [201, 409, 409, 409, 409, 409]);
+    assert.equal(await count(o.dbId, "body = 'reviewed'"), 1);
+    await pool.query('DELETE FROM order_reviews WHERE order_id = $1', [o.dbId]); // otra prueba cuenta las publicadas
+    const c = await buy({ total: 19.9, items: [{ id: CLUB, name: 'Club de Fortnite', price: 19.9, quantity: 1 }] });
+    await setStatus(c.dbId, 'processing');
+    const auto = () => count(c.dbId, "meta->>'auto' IS NOT NULL");
+    const n = await auto();
+    const picks = await Promise.all(Array.from({ length: 6 }, () => post(`/orders/track/${c.token}/club`, { choice: 'code' })));
+    assert.ok(picks.every((r) => r.status === 200 && r.choice === 'code'), JSON.stringify(picks[0]));
+    assert.equal(await count(c.dbId, "body = 'club_code'"), 1);
+    assert.equal(await auto() - n, 1);
+    assert.equal((await post(`/orders/track/${c.token}/club`, { choice: 'access' })).status, 200, 'puede cambiar de idea');
+    assert.equal(await count(c.dbId, "body = 'club_access'"), 1);
+});
+
+test('reembolso: el monto se redondea antes de mirarlo (0.004 quedaba como reembolsado por 0.00)', async () => {
+    const o = await buy();
+    await setStatus(o.dbId, 'processing');
+    const refund = (amount) => setStatus(o.dbId, 'refunded', { amount, image: { data: b64(png()) } });
+    for (const amount of [0.004, '0.001', 1e-9, -5, 'abc', true, [5], { a: 1 }]) {
+        const r = await refund(amount);
+        assert.deepEqual([r.status, r.error], [400, 'Escribe cuánto le devolviste.'], JSON.stringify(amount));
+    }
+    assert.equal((await listed(o.dbId)).status, 'processing');
+    assert.equal((await refund('10.50')).status, 200);
+    assert.equal((await one('SELECT refund_amount FROM orders WHERE id = $1', [o.dbId])).refund_amount, '10.50');
+});
+
+test('un pedido abierto en demasiadas pestañas: las de más esperan; las primeras y el panel siguen', async () => {
+    const o = await buy();
+    const path = `/orders/track/${o.token}/messages`;
+    await sleep(400); // el mensaje automático de «recibimos tu pago»
+    const top = (await call(path)).messages.at(-1).id;
+    const ask = () => call(`${path}?after=${top}&wait=1`);
+    const early = [];
+    const waiting = Array.from({ length: 34 }, () => ask().then((r) => { early.push(r.status); return r; }));
+    await until(() => early.length >= 4);
+    assert.deepEqual(early, [429, 429, 429, 429]);
+    assert.equal((await call(path)).status, 200, 'sin esperar siempre responde');
+    await post(`/admin/orders/${o.dbId}/messages`, { text: 'hola' }, { admin: true });
+    const codes = (await Promise.all(waiting)).map((r) => r.status);
+    assert.deepEqual([codes.filter((c) => c === 200).length, codes.filter((c) => c === 429).length], [30, 4]);
+    // Al soltarse, vuelve a haber sitio.
+    const again = ask();
+    await sleep(200);
+    await post(`/admin/orders/${o.dbId}/messages`, { text: 'otra' }, { admin: true });
+    assert.equal((await again).status, 200);
+});
+
 test('novedades del panel: dice qué pedidos cambiaron', async () => {
     const o = await buy();
     const { at } = await call('/admin/orders/events', { admin: true });
@@ -445,6 +607,57 @@ test('C5: cambiar el correo pide la contraseña y avisa al correo anterior', asy
     assert.equal((await call('/auth/update-profile', { method: 'PUT', token: reg.token, body: { newEmail: 'x@example.com', currentPassword: password } })).status, 429);
 });
 
+test('con el usuario ya ocupado el código no se gasta: elige otro y sigue', async () => {
+    const email = 'ocupado@example.com', password = 'mi-clave-123';
+    const verifyToken = await verified(email, 'register');
+    const reg = (username, extra = {}) => post('/auth/register', { username, email, password, verifyToken, ...extra });
+    assert.equal((await reg('DUENA')).error, 'El usuario o correo ya existe.');
+    assert.equal((await reg('libre_1', { verifyToken: 'x'.repeat(43) })).status, 403);
+    // Dos toques a la vez: una sola cuenta.
+    const twice = await Promise.all([reg('libre_1'), reg('libre_1')]);
+    assert.equal(twice.filter((r) => r.status === 201).length, 1);
+    assert.equal((await reg('libre_2')).status, 403, 'y el código ya no vale');
+    // Lo mismo al cambiar el correo: un nombre o un correo ocupados se dicen sin pedir otro código.
+    const { token } = twice.find((r) => r.status === 201);
+    const moveTo = await verified('ocupado2@example.com', 'email-change');
+    const put = (body) => call('/auth/update-profile', { method: 'PUT', token, body: { newEmail: 'ocupado2@example.com', verifyToken: moveTo, currentPassword: password, ...body } });
+    assert.equal((await put({ username: 'no vale' })).status, 400);
+    assert.equal((await put({ username: 'duena' })).error, 'Ese usuario o correo ya está en uso.');
+    const ok = await Promise.all([put(), put()]);
+    assert.deepEqual(ok.map((r) => r.status).sort(), [200, 403]);
+});
+
+test('al cambiar el correo, los pedidos de la cuenta se van con ella; los que hizo otra persona con ese correo, no', async () => {
+    const from = 'Muda.Correo@example.com', to = 'muda.nuevo@example.com', password = 'mi-clave-123';
+    const before = await buy({ email: from.toLowerCase() });            // compró antes de crear su cuenta
+    const reg = await post('/auth/register', { username: 'muda_1', email: from, password, verifyToken: await verified(from, 'register') });
+    assert.equal(reg.status, 201, reg.error);
+    const mine = await buy({ email: from }, { token: reg.token });
+    const other = await buy({ email: from });                            // otra persona, sin sesión
+    const same = await buy({ email: from }, { token: reg.token });
+    await pool.query('UPDATE orders SET order_id = $2 WHERE id = $1', [(await buy({ email: to })).dbId, same.orderId]); // número que el correo nuevo ya tiene
+    const legacy = await buy({ email: from });
+    await pool.query('UPDATE orders SET guest = NULL WHERE id = $1', [legacy.dbId]);                                   // pedido de antes de esa columna
+    const upper = await buy({ email: from.toUpperCase() }, { token: reg.token });
+    await pool.query('UPDATE orders SET order_id = $2 WHERE id = $1', [upper.dbId, mine.orderId]);                     // mismo número con otras mayúsculas
+
+    const changed = await call('/auth/update-profile', { method: 'PUT', token: reg.token, body: { newEmail: to, currentPassword: password, verifyToken: await verified(to, 'email-change') } });
+    assert.deepEqual([changed.status, changed.user?.email], [200, to], changed.error);
+    const emailOf = async (o) => (await one('SELECT user_email FROM orders WHERE id = $1', [o.dbId])).user_email;
+    assert.deepEqual(await Promise.all([before, mine, legacy].map(emailOf)), [to, to, to]);
+    assert.equal(await emailOf(other), from, 'el de otra persona no se mueve');
+    assert.equal(await emailOf(same), from, 'número repetido: se queda');
+    assert.equal(await emailOf(upper), from.toUpperCase());
+    const me = await call('/orders/me', { token: reg.token });
+    assert.deepEqual(me.orders.map((o) => o.trackToken).filter((t) => [before, mine, legacy, other, same].some((o) => o.token === t)).sort(), [before, mine, legacy].map((o) => o.token).sort());
+    assert.equal((await call(`/orders/track/${same.token}`)).status, 200, 'el que se queda sigue abriendo');
+    const log = await one(`SELECT detail FROM admin_audit WHERE action = 'user_email' ORDER BY id DESC LIMIT 1`);
+    assert.deepEqual([log.detail.from, log.detail.to, log.detail.orders], [from, to, 3]);
+    // Los avisos de esos pedidos ya van al correo nuevo.
+    await setStatus(mine.dbId, 'processing');
+    assert.ok(await until(() => mails(to).some((m) => m.subject.includes(mine.orderId))));
+});
+
 test('freno de contraseñas: por cuenta, sin dejar fuera a quien ya entró desde su equipo', async () => {
     const pass = 'clave-correcta-1';
     await pool.query('INSERT INTO users (username, email, password) VALUES ($1, $2, $3)', ['victima', 'victima@example.com', await bcrypt.hash(pass, 4)]);
@@ -486,6 +699,13 @@ test('límite por IP: solo cuentan los fallos; textos larguísimos no llegan a l
         assert.equal((await post('/auth/login', b)).status, 400);
     }
     assert.equal((await post('/auth/reset-password', { email: 'duena@example.com', newPassword: 'x'.repeat(256) })).status, 400);
+});
+
+test('códigos por correo: seis por hora a la misma bandeja, aunque la escriban de otra forma', async () => {
+    const same = ['ana.bandeja@gmail.com', 'anabandeja@gmail.com', 'a.nabandeja@gmail.com', 'anabandeja+1@gmail.com', 'an.abandeja@googlemail.com', 'ANA.BANDEJA+x@gmail.com', 'anaban.deja@gmail.com', 'anabandeja+2@gmail.com'];
+    const got = [];
+    for (const email of same) got.push((await post('/send-verification', { email, purpose: 'register' })).status);
+    assert.deepEqual(got, [200, 200, 200, 200, 200, 200, 429, 429]);
 });
 
 test('restablecer con un correo sin cuenta responde exactamente igual que con cuenta', async () => {

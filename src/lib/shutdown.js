@@ -7,8 +7,18 @@ const wait = (ms) => new Promise((r) => { setTimeout(r, ms).unref(); });
 let closing = false;
 export const isClosing = () => closing;
 
-/** Las respuestas de este momento cierran su conexión: el navegador abre la próxima con el servidor nuevo. */
-export const closeConnections = (req, res, next) => { if (closing) res.setHeader('Connection', 'close'); next(); };
+/**
+ * Las respuestas de este momento cierran su conexión: la próxima petición va al servidor nuevo. Se mira al contestar y no
+ * al llegar: quien esperaba novedades desde antes también tiene que soltarla.
+ */
+export const closeConnections = (req, res, next) => {
+    const writeHead = res.writeHead;
+    res.writeHead = function (...args) {
+        if (closing && !res.headersSent) res.setHeader('Connection', 'close');
+        return writeHead.apply(this, args);
+    };
+    next();
+};
 
 /**
  * @param {import('node:http').Server} server

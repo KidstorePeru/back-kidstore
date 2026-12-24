@@ -22,7 +22,7 @@ const LEAD = (html) =>
     `<p style="margin:0 0 8px; font-size:15px; line-height:1.7; color:#5e6578;">${html}</p>`;
 
 const MUTED = (html) =>
-    `<p style="margin:0; font-size:13px; line-height:1.65; color:#9aa0b2;">${html}</p>`;
+    `<p style="margin:0; font-size:13px; line-height:1.65; color:#666c80;">${html}</p>`;
 
 const button = (href, label, kind = 'primary') => {
     const bg = kind === 'whatsapp' ? '#16a34a' : '#6846c5';
@@ -114,11 +114,11 @@ export function verificationEmail({ code, name, email, lang = 'ES', purpose = 'r
       <tr><td style="padding:22px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px dashed #c4c9d8; border-radius:12px;">
           <tr><td align="center" style="padding:24px 16px;">
-            <div style="font-size:11px; font-weight:700; letter-spacing:0.16em; text-transform:uppercase; color:#868ca0; margin-bottom:10px;">${L.codeLabel}</div>
+            <div style="font-size:11px; font-weight:700; letter-spacing:0.16em; text-transform:uppercase; color:#666c80; margin-bottom:10px;">${L.codeLabel}</div>
             <div style="font-family:'SFMono-Regular',Consolas,Menlo,monospace; font-size:36px; font-weight:700; letter-spacing:0.32em; color:#171b2a;">${safeCode}</div>
           </td></tr>
         </table>
-        <p style="margin:12px 0 0; font-size:13px; line-height:1.6; color:#9aa0b2;">${L.expires}</p>
+        <p style="margin:12px 0 0; font-size:13px; line-height:1.6; color:#666c80;">${L.expires}</p>
       </td></tr>
       <tr><td style="padding:22px 36px 40px;">
         ${MUTED(p.security)}
@@ -193,7 +193,7 @@ const itemRows = (items, sym, withDetails = false) => items.map((it, i) => {
     return `
     <tr>
       <td width="64" valign="middle" style="padding:12px 0 12px 18px; ${border}">${thumb}</td>
-      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${withDetails && itemDetailsLine(it.details, it.id) ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(itemDetailsLine(it.details, it.id))}</span>` : ''}</td>
+      <td valign="middle" style="padding:12px 14px; font-size:14px; line-height:1.4; color:#171b2a; ${border}">${esc(it.name)}<span style="color:#666c80;">&nbsp;·&nbsp;×${Number(it.quantity)}</span>${withDetails && itemDetailsLine(it.details, it.id) ? `<br><span style="font-size:12px; color:#9a4f22;">${esc(itemDetailsLine(it.details, it.id))}</span>` : ''}</td>
       <td valign="middle" align="right" style="padding:12px 18px 12px 0; font-size:14px; font-weight:700; color:#171b2a; white-space:nowrap; ${border}">${sym} ${(Number(it.price) * Number(it.quantity)).toFixed(2)}</td>
     </tr>`;
 }).join('');
@@ -203,7 +203,7 @@ const formDataBlock = (formData, lang, title, items) => {
         .filter(([k, v]) => !['notes', 'name', 'phone', 'email'].includes(k) && v)
         .map(([k, v]) => `
           <tr>
-            <td style="padding:7px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${esc(formLabel(lang, k, v, items))}</td>
+            <td style="padding:7px 0; font-size:13px; color:#666c80; white-space:nowrap;">${esc(formLabel(lang, k, v, items))}</td>
             <td style="padding:7px 0 7px 18px; font-size:13px; font-weight:600; color:#171b2a; word-break:break-word;">${esc(v)}</td>
           </tr>`).join('');
     if (!rows) return '';
@@ -211,7 +211,7 @@ const formDataBlock = (formData, lang, title, items) => {
     <tr><td style="padding:18px 36px 0;">
       <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
         <tr><td style="padding:14px 20px;">
-          <p style="margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#868ca0;">${esc(title)}</p>
+          <p style="margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#666c80;">${esc(title)}</p>
           <table role="presentation" border="0" cellpadding="0" cellspacing="0">${rows}</table>
         </td></tr>
       </table>
@@ -296,8 +296,8 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
             <p style="margin:0; font-size:13px; color:#5e6578; line-height:1.6;">${lang === 'EN'
                 ? `It's in line and we'll handle it ${esc(offHours.when)}, as soon as we open.`
                 : `Ya está en la lista y lo atendemos ${esc(offHours.when)}, apenas abramos.`}</p>
-            <p style="margin:4px 0 0; font-size:12px; color:#868ca0; line-height:1.5;">${lang === 'EN' ? 'Hours' : 'Horario'}: ${esc(offHours.hours)}</p>
-            <p style="margin:6px 0 0; font-size:12px; color:#868ca0; font-style:italic; line-height:1.5;">${esc(offHours.joke)}</p>
+            <p style="margin:4px 0 0; font-size:12px; color:#666c80; line-height:1.5;">${lang === 'EN' ? 'Hours' : 'Horario'}: ${esc(offHours.hours)}</p>
+            <p style="margin:6px 0 0; font-size:12px; color:#666c80; font-style:italic; line-height:1.5;">${esc(offHours.joke)}</p>
           </td></tr>
         </table>
       </td></tr>` : ''}
@@ -318,7 +318,7 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
 
       ${currency === 'USD' ? `<tr><td style="padding:10px 36px 0;">${MUTED(L.usdNote)}</td></tr>` : ''}
 
-      <tr><td style="padding:16px 36px 0; font-size:13px; color:#868ca0;">
+      <tr><td style="padding:16px 36px 0; font-size:13px; color:#666c80;">
         ${L.payLabel}: <strong style="color:#6846c5;">${esc(payMethodName(paymentMethod, lang))}</strong>
       </td></tr>
 
@@ -357,7 +357,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
 
     const infoRow = (label, value) => `
       <tr>
-        <td style="padding:8px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${esc(label)}</td>
+        <td style="padding:8px 0; font-size:13px; color:#666c80; white-space:nowrap;">${esc(label)}</td>
         <td style="padding:8px 0 8px 18px; font-size:13px; font-weight:600; color:#171b2a; word-break:break-word;">${value}</td>
       </tr>`;
 
@@ -377,7 +377,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
       <tr><td style="padding:20px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
           <tr><td style="padding:16px 20px;">
-            <p style="margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#868ca0;">Cliente</p>
+            <p style="margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#666c80;">Cliente</p>
             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
               ${infoRow('Nombre', typed(name || '—'))}
               ${infoRow('Correo', `<a href="mailto:${esc(email)}" style="color:#6846c5; text-decoration:none;">${esc(email)}</a>`)}
@@ -402,7 +402,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
         </table>
       </td></tr>
 
-      <tr><td style="padding:16px 36px 0; font-size:13px; color:#868ca0;">
+      <tr><td style="padding:16px 36px 0; font-size:13px; color:#666c80;">
         Método de pago: <strong style="color:#6846c5;">${esc(payMethodName(paymentMethod))}</strong>
       </td></tr>
 
@@ -410,7 +410,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
       <tr><td style="padding:18px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
           <tr><td style="padding:14px 20px;">
-            <p style="margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#868ca0;">Datos del pedido</p>
+            <p style="margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#666c80;">Datos del pedido</p>
             <table role="presentation" border="0" cellpadding="0" cellspacing="0">${formRows}</table>
           </td></tr>
         </table>
@@ -450,7 +450,7 @@ export function ordersBurstEmail({ orders }) {
           <tr>
             <td style="padding:12px 18px; border-top:1px solid #e6e9f1;">
               <p style="margin:0; font-size:14px; font-weight:700; color:#171b2a;">#${esc(o.orderId)} · ${currencySymbol(o.currency)} ${Number(o.total).toFixed(2)}</p>
-              <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#868ca0;">${esc(teamText(String(o.customerName || o.email).slice(0, 60)))} · ${esc(payMethodName(o.paymentMethod))}${o.review ? ' · con captura' : ''}</p>
+              <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#666c80;">${esc(teamText(String(o.customerName || o.email).slice(0, 60)))} · ${esc(payMethodName(o.paymentMethod))}${o.review ? ' · con captura' : ''}</p>
               <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#5e6578;">${esc(teamText((o.items || []).map(nameWithRegion).join(', ').slice(0, 140)))}</p>
             </td>
             <td align="right" style="padding:12px 18px; border-top:1px solid #e6e9f1;">
@@ -489,7 +489,7 @@ const STATUS_T = {
         processing: {
             subject: (id) => `Tu pedido #${id} está en proceso — KidStore`,
             pre: (id) => `Verificamos tu pago y estamos procesando tu pedido #${id}.`,
-            eyebrow: 'Pedido en proceso',
+            eyebrow: 'Pago confirmado', // el nombre del estado en la web (front: src/lib/orderStatus.ts)
             h1: 'Estamos procesando tu pedido',
             lead: (id) => `Verificamos tu pago y ya estamos trabajando en tu pedido <strong style="color:#171b2a;">#${id}</strong>. Te avisaremos por este medio en cuanto esté entregado.`,
         },
@@ -587,7 +587,7 @@ const STATUS_T = {
         processing: {
             subject: (id) => `Your order #${id} is being processed — KidStore`,
             pre: (id) => `We verified your payment and are processing order #${id}.`,
-            eyebrow: 'Order in progress',
+            eyebrow: 'Payment confirmed',
             h1: "We're processing your order",
             lead: (id) => `We verified your payment and are working on your order <strong style="color:#171b2a;">#${id}</strong>. We'll let you know here as soon as it's delivered.`,
         },
@@ -696,7 +696,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items
-        .map((it) => `<li style="margin:0 0 4px;">${esc(publicName({ id: it.product_id ?? it.id, name: it.name }, lang))}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity) || 1}</span></li>`)
+        .map((it) => `<li style="margin:0 0 4px;">${esc(publicName({ id: it.product_id ?? it.id, name: it.name }, lang))}<span style="color:#666c80;">&nbsp;·&nbsp;×${Number(it.quantity) || 1}</span></li>`)
         .join('');
 
     const content = `
@@ -727,7 +727,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
       <tr><td style="padding:18px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
           <tr><td style="padding:14px 20px;">
-            <p style="margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#868ca0;">${T.itemsTitle}</p>
+            <p style="margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#666c80;">${T.itemsTitle}</p>
             <ul style="margin:0; padding:0 0 0 18px; font-size:14px; line-height:1.5; color:#171b2a;">${list}</ul>
           </td></tr>
         </table>
@@ -847,7 +847,7 @@ export function trackLinksEmail({ orders, lang = 'ES' }) {
           <tr>
             <td style="padding:12px 18px; border-top:1px solid #e6e9f1;">
               <p style="margin:0; font-size:14px; font-weight:700; color:#171b2a;">${esc(T.order(o.orderId))}</p>
-              <p style="margin:2px 0 0; font-size:12px; color:#868ca0;">${esc(o.date)} · ${esc(o.status)}</p>
+              <p style="margin:2px 0 0; font-size:12px; color:#666c80;">${esc(o.date)} · ${esc(o.status)}</p>
             </td>
             <td align="right" style="padding:12px 18px; border-top:1px solid #e6e9f1;">
               <a href="${esc(o.url)}" style="display:inline-block; padding:8px 16px; border-radius:8px; background-color:#6846c5; color:#ffffff; font-size:13px; font-weight:700; text-decoration:none;">${T.open}</a>
@@ -1021,7 +1021,7 @@ export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() })
     const when = new Date(at).toLocaleString('es-PE', { dateStyle: 'full', timeStyle: 'short', timeZone: 'America/Lima' });
     const row = (label, value) => `
           <tr>
-            <td style="padding:7px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${label}</td>
+            <td style="padding:7px 0; font-size:13px; color:#666c80; white-space:nowrap;">${label}</td>
             <td style="padding:7px 0 7px 18px; font-size:13px; font-weight:600; color:#171b2a;">${esc(breakLinks(value))}</td>
           </tr>`;
     const content = `

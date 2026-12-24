@@ -39,6 +39,13 @@ function itemDetails(raw) {
     return Object.keys(out).length ? out : null;
 }
 
+/** Lo que la página del pedido enseña de cada producto: a qué cuenta va. Ni enlaces ni otros datos de acceso. */
+const SHOWN_DETAILS = ['gameName', 'uid', 'server', 'platform'];
+const shownDetails = (d) => {
+    const shown = SHOWN_DETAILS.filter((k) => typeof d?.[k] === 'string' && d[k]).map((k) => [k, d[k]]);
+    return shown.length ? Object.fromEntries(shown) : undefined;
+};
+
 const FRONT_URL = (process.env.FRONT_URL || 'https://www.kidstoreperu.com').replace(/\/$/, '');
 export const trackUrl = (token) => `${FRONT_URL}/mi-pedido?c=${encodeURIComponent(token)}`;
 
@@ -338,7 +345,7 @@ export const trackOrderController = async (req, res) => {
                     o.received_at, o.delivered_at, o.chat_state,
                     o.form_data->>'name' AS name, o.form_data->>'platform' AS platform,
                     COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'price', oi.price,
-                             'quantity', oi.quantity, 'image', oi.image) ORDER BY oi.id)
+                             'quantity', oi.quantity, 'image', oi.image, 'details', oi.details) ORDER BY oi.id)
                              FILTER (WHERE oi.id IS NOT NULL), '[]') AS items
                FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
               WHERE o.access_token = $1
@@ -367,7 +374,7 @@ export const trackOrderController = async (req, res) => {
                 platform:      row.platform || null,
                 createdAt:     row.created_at,
                 updatedAt:     row.updated_at,
-                items:         row.items.map((i) => ({ ...i, price: parseFloat(i.price) })),
+                items:         row.items.map((i) => ({ ...i, price: parseFloat(i.price), details: shownDetails(i.details) })),
             },
         });
     } catch (err) {
@@ -379,9 +386,10 @@ export const trackOrderController = async (req, res) => {
 /* ── Reenviar los enlaces de seguimiento (cliente sin cuenta que perdió el correo) ──
    Se envían SOLO al correo del pedido; la respuesta es siempre la misma, exista o no, para
    no revelar qué correos compraron. */
+// Los mismos nombres que en la web (front: src/lib/orderStatus.ts).
 const LINK_STATUS = {
-    ES: { pending: 'Esperando pago', payment_review: 'Verificando el pago', processing: 'Pago confirmado', delivered: 'Entregado', rejected: 'Pago no confirmado', cancelled: 'Cancelado', refunded: 'Reembolsado' },
-    EN: { pending: 'Awaiting payment', payment_review: 'Verifying payment', processing: 'Payment confirmed', delivered: 'Delivered', rejected: 'Payment not confirmed', cancelled: 'Cancelled', refunded: 'Refunded' },
+    ES: { pending: 'Esperando pago', payment_review: 'Verificando tu pago', processing: 'Pago confirmado', delivered: 'Entregado', rejected: 'Pago no confirmado', cancelled: 'Cancelado', refunded: 'Reembolsado' },
+    EN: { pending: 'Awaiting payment', payment_review: 'Verifying your payment', processing: 'Payment confirmed', delivered: 'Delivered', rejected: 'Payment not confirmed', cancelled: 'Cancelled', refunded: 'Refunded' },
 };
 
 export const resendTrackLinksController = async (req, res) => {

@@ -1,7 +1,7 @@
 // src/controllers/auth.controller.js
 import pool from '../db.js';
 import bcrypt from 'bcrypt';
-import { consumeVerifiedEmail, USERNAME_RE } from './verification.controller.js';
+import { consumeVerifiedEmail, isEmailVerified, USERNAME_RE } from './verification.controller.js';
 import { createUserToken } from '../lib/session.js';
 import { clearTries, clearUser, deviceToken, guardKey, isLocked, rememberLogin, takeTry } from '../lib/loginGuard.js';
 import { cleanLine } from '../lib/cleanText.js';
@@ -39,9 +39,10 @@ const langOf = (req) => (String(req.body?.lang || '').toUpperCase() === 'EN' ? '
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const validEmail = (e) => String(e).length <= 255 && EMAIL_RE.test(String(e));
 
-// Texto opcional del cuerpo, limpio y recortado al tamaño de su columna (teléfono 30, nombre completo 120); null si viene
-// vacío o no viene.
-const text = (v, max = MAX_LEN) => (v === undefined || v === null ? null : cleanLine(String(v), max) || null);
+// Texto del cuerpo, limpio y recortado al tamaño de su columna (teléfono 30, nombre completo 120). Lo que no sea texto ni
+// número (una lista, un objeto) cuenta como vacío.
+const line = (v, max = MAX_LEN) => (typeof v === 'string' || typeof v === 'number' ? cleanLine(String(v), max) : '');
+const text = (v, max) => line(v, max) || null;
 
 // Datos públicos del usuario que se devuelven al front (nunca la contraseña).
 const publicUser = (u) => ({
@@ -70,14 +71,17 @@ export const registerController = async (req, res) => {
     }
 
     // El correo tiene que haber superado un código en los últimos 15 min.
-    if (!consumeVerifiedEmail(email, verifyToken, 'register')) {
-        return res.status(403).json({ success: false, error: 'Debes verificar tu correo con el código antes de crear la cuenta.' });
-    }
+    const unverified = () => res.status(403).json({ success: false, error: 'Debes verificar tu correo con el código antes de crear la cuenta.' });
+    if (!isEmailVerified(email, verifyToken, 'register')) return unverified();
 
+    let giveBack = null;
     try {
-        const dup = await pool.query('SELECT 1 FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1', [String(username).trim()]);
+        // Antes de gastar el código: con el usuario ocupado basta con elegir otro.
+        const dup = await pool.query('SELECT 1 FROM users WHERE LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2) LIMIT 1', [String(username).trim(), String(email).trim()]);
         if (dup.rowCount) return res.status(400).json({ success: false, error: 'El usuario o correo ya existe.' });
         const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
+        giveBack = consumeVerifiedEmail(email, verifyToken, 'register');
+        if (!giveBack) return unverified();
         const result = await pool.query(
             `INSERT INTO users (username, email, password, phone, full_name, verified)
              VALUES ($1, $2, $3, $4, $5, TRUE)
@@ -89,6 +93,7 @@ export const registerController = async (req, res) => {
         res.status(201).json({ success: true, user: publicUser(user), token: createUserToken(user), device: deviceToken(user.id) });
     } catch (error) {
         console.error('Error en registro:', error.message);
+        giveBack?.(); // la cuenta no se creó: el código sigue valiendo
         if (error.code === '23505') {
             return res.status(400).json({ success: false, error: 'El usuario o correo ya existe.' });
         }
@@ -122,6 +127,18 @@ export const checkAvailabilityController = async (req, res) => {
     }
 };
 
+/**
+ * Pasa al correo nuevo los pedidos de la cuenta, para que «Mis pedidos» no se vacíe y los avisos lleguen al correo que usa.
+ * Los que hizo otra persona escribiendo ese correo (guest) no: no son suyos. Un número que el correo nuevo ya tenga se
+ * queda donde está (UNIQUE user_email + order_id); se sigue abriendo desde su enlace.
+ */
+const moveOrders = (client, from, to) => client.query(
+    `UPDATE orders o SET user_email = $2::varchar
+      WHERE LOWER(o.user_email) = LOWER($1) AND o.guest IS NOT TRUE
+        AND NOT EXISTS (SELECT 1 FROM orders x WHERE x.order_id = o.order_id AND x.id <> o.id AND x.user_email = $2::varchar)
+        AND NOT EXISTS (SELECT 1 FROM orders x WHERE x.order_id = o.order_id AND x.id < o.id AND LOWER(x.user_email) = LOWER($1) AND x.guest IS NOT TRUE)`,
+    [from, to]).then((r) => r.rowCount);
+
 /* ── Actualización de perfil (requiere sesión) ── */
 export const updateUserController = async (req, res) => {
     // El usuario sale del token (req.user). `newEmail` (opcional) cambia el correo y debe
@@ -146,22 +163,32 @@ export const updateUserController = async (req, res) => {
             return res.status(400).json({ code: 'PASSWORD_WRONG', error: EN ? 'That is not your current password.' : 'Esa no es tu contraseña actual.' });
         }
         clearTries(tries);
-        if (!consumeVerifiedEmail(newEmail, verifyToken, 'email-change')) {
-            return res.status(403).json({ code: 'VERIFY_EXPIRED', error: EN ? 'Verify the new email with the code before changing it.' : 'Verifica el nuevo correo con el código antes de cambiarlo.' });
-        }
         emailToSet = String(newEmail).trim();
     }
+    const newName = username !== undefined && String(username).trim() !== req.user.username ? String(username).trim() : null;
     // Solo se valida si cambia (hay cuentas antiguas con otro formato que siguen funcionando).
-    if (username !== undefined && String(username).trim() !== req.user.username && !USERNAME_RE.test(String(username).trim())) {
+    if (newName !== null && !USERNAME_RE.test(newName)) {
         return res.status(400).json({ error: 'El usuario lleva de 3 a 32 letras, números o _ (sin espacios).' });
     }
+    const unverified = () => res.status(403).json({ code: 'VERIFY_EXPIRED', error: EN ? 'Verify the new email with the code before changing it.' : 'Verifica el nuevo correo con el código antes de cambiarlo.' });
+    if (emailToSet && !isEmailVerified(emailToSet, verifyToken, 'email-change')) return unverified();
 
+    let client = null, giveBack = null;
     try {
-        if (username !== undefined && String(username).trim() !== req.user.username) {
-            const dup = await pool.query('SELECT 1 FROM users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1', [String(username).trim(), req.user.id]);
+        // Antes de gastar el código: si algo está ocupado, basta con corregirlo.
+        if (newName !== null || emailToSet) {
+            const dup = await pool.query('SELECT 1 FROM users WHERE (LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($2)) AND id <> $3 LIMIT 1', [newName, emailToSet, req.user.id]);
             if (dup.rowCount) return res.status(400).json({ error: 'Ese usuario o correo ya está en uso.' });
         }
-        const result = await pool.query(
+        if (emailToSet) {
+            giveBack = consumeVerifiedEmail(emailToSet, verifyToken, 'email-change');
+            if (!giveBack) return unverified();
+        }
+        client = await pool.connect();
+        await client.query('BEGIN');
+        // El correo de ahora mismo, con la cuenta bloqueada: dos cambios seguidos no dejan pedidos por el camino.
+        const before = (await client.query('SELECT username, email FROM users WHERE id = $1 FOR UPDATE', [req.user.id])).rows[0];
+        const result = await client.query(
             `UPDATE users
                 SET username  = COALESCE($1, username),
                     phone     = COALESCE($2, phone),
@@ -169,19 +196,31 @@ export const updateUserController = async (req, res) => {
                     email     = COALESCE($4, email)
               WHERE id = $5
             RETURNING id, username, email, phone, full_name, created_at`,
-            [text(username), phone === undefined ? null : cleanLine(String(phone ?? ''), 30), fullName === undefined ? null : cleanLine(String(fullName ?? ''), 120), emailToSet, req.user.id],
+            [text(username), phone === undefined ? null : line(phone, 30), fullName === undefined ? null : line(fullName, 120), emailToSet, req.user.id],
         );
         if (result.rowCount === 0) {
+            await client.query('ROLLBACK');
             return res.status(404).json({ error: 'Usuario no encontrado.' });
         }
-        if (emailToSet) notifyEmailMoved(req.user, emailToSet, EN ? 'EN' : 'ES');
+        if (emailToSet) {
+            const orders = await moveOrders(client, before.email, emailToSet);
+            // Si no fue el dueño, el equipo necesita saber cuál era su correo para devolverle la cuenta y sus pedidos.
+            await client.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)',
+                ['user_email', JSON.stringify({ userId: req.user.id, username: before.username, from: before.email, to: emailToSet, orders })]);
+        }
+        await client.query('COMMIT');
+        if (emailToSet) notifyEmailMoved(before, emailToSet, EN ? 'EN' : 'ES');
         res.json({ message: 'Perfil actualizado correctamente', user: publicUser(result.rows[0]) });
     } catch (error) {
+        await client?.query('ROLLBACK').catch(() => {});
+        giveBack?.(); // no se cambió nada: el código sigue valiendo
         console.error('Error al actualizar usuario:', error.message);
-        if (error.code === '23505') {
+        if (error.code === '23505' && error.table === 'users') {
             return res.status(400).json({ error: 'Ese usuario o correo ya está en uso.' });
         }
         res.status(500).json({ error: 'Error interno del servidor.' });
+    } finally {
+        client?.release();
     }
 };
 
@@ -279,7 +318,8 @@ export const resetPasswordController = async (req, res) => {
         return res.status(400).json({ success: false, error: `La nueva contraseña debe tener al menos ${MIN_PASSWORD} caracteres.` });
     }
     // Sin esto cualquiera podría cambiar la contraseña de otra cuenta sabiendo solo su correo.
-    if (!consumeVerifiedEmail(email, verifyToken, 'reset')) {
+    const giveBack = consumeVerifiedEmail(email, verifyToken, 'reset');
+    if (!giveBack) {
         return res.status(403).json({
             success: false,
             code: 'VERIFY_EXPIRED',
@@ -304,6 +344,7 @@ export const resetPasswordController = async (req, res) => {
         res.status(200).json({ success: true, message: 'Contraseña actualizada correctamente.' });
     } catch (err) {
         console.error('❌ Error reseteando contraseña:', err.message);
+        giveBack(); // la contraseña no se cambió: el código sigue valiendo
         res.status(500).json({ success: false, error: 'Error interno del servidor.' });
     }
 };

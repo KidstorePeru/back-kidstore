@@ -113,6 +113,16 @@ export const setChatState = (orderId, state, db = pool) => withLockedOrder(order
     return true;
 });
 
+/**
+ * Guarda un aviso del cliente en el chat (`body`) si `check(client)` da true. Con el pedido bloqueado: dos toques a la
+ * vez no lo guardan dos veces. Devuelve si lo guardó.
+ */
+export const addStatusOnce = (orderId, body, check, db = pool) => withLockedOrder(orderId, db, async (client) => {
+    if (!await check(client)) return false;
+    await addMessage(orderId, { sender: 'customer', kind: 'status', body }, client);
+    return true;
+});
+
 /** Ruta de una imagen del chat en el almacenamiento (R2 / disco). */
 export function chatImageKey(ext) {
     const d = new Date();

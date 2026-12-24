@@ -391,6 +391,39 @@ test('no había stock al enviar: vuelve a la cola, y si se cancela, se entrega a
     }
 });
 
+test('dos vueltas a la vez con la misma compra y sin stock: ninguna la anula, y se compra una sola vez cuando vuelve', async () => {
+    const gate = () => { let open; const wait = new Promise((r) => { open = r; }); return { wait, open }; };
+    for (let ms = 0; ms < 6; ms++) {
+        await turnOn();
+        const checks = [gate(), gate()], asked = gate();
+        let n = 0, stock = false;
+        Sim.simReset({ delivery: 0, onCall: async (path, _b, go) => {
+            if (path.endsWith('/order') && !stock) { asked.open(); await sleep(ms); return NO_STOCK; }
+            if (/validate/.test(path) && !stock && n < 2) await checks[n++].wait;
+            return go();
+        } });
+        const id = await order();
+        await A.queueAutoDelivery(id);
+        const laps = [];
+        for (let i = 0; i < 100 && n < 2; i++) {
+            await pool.query("UPDATE supplier_orders SET next_at = NOW() - INTERVAL '1 second' WHERE status = 'queued'");
+            laps.push(A.tick());
+            await sleep(20);
+        }
+        assert.equal(n, 2, 'las dos comprueban el ID a la vez');
+        checks[0].open();
+        await asked.wait; // la primera ya la envió
+        checks[1].open();
+        await Promise.all(laps);
+        await sleep(60);
+        assert.notEqual((await rows(id))[0].status, 'cancelled', `${ms} ms`);
+        stock = true;
+        await run(5);
+        assert.equal(await status(id), 'delivered');
+        assert.equal(Sim.simOrders().length, 1);
+    }
+});
+
 test('no había stock y vuelve: se compra una sola vez, con la misma referencia; si no vuelve en 15 min, al equipo', async () => {
     await turnOn();
     let sent = [], stock = false;

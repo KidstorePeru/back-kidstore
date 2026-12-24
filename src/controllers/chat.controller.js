@@ -2,10 +2,12 @@
 // Mensajes nuevos al instante con "long polling" (GET …/messages?after=<id>&wait=1).
 import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
+import { rowId } from '../lib/ids.js';
+import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof, proofHash } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import {
-    addMessage, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, orderProductIds, hasOpenProblem, MAX_TEXT,
+    addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, orderProductIds, hasOpenProblem, MAX_TEXT,
 } from '../lib/chat.js';
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
 import { notifyCustomer } from '../lib/chatNotice.js';
@@ -35,8 +37,8 @@ export async function orderByToken(token) {
 }
 
 export async function orderById(id) {
-    const n = Number(id);
-    if (!Number.isInteger(n) || n < 1) return null;
+    const n = rowId(id);
+    if (!n) return null;
     const r = await pool.query(`SELECT ${ORDER_COLS} FROM orders WHERE id = $1`, [n]);
     const o = r.rows[0];
     return o?.proof_key ? o : null;
@@ -78,6 +80,10 @@ async function deliveryState(order) {
 /** Cuánto hace que no se anota la visita del cliente para volver a escribirla (cada página abierta pregunta sin parar). */
 const SEEN_EVERY_MS = 15_000;
 
+/** Páginas del mismo pedido esperando novedades a la vez. Con miles abiertas a propósito, cada mensaje frenaba a toda la tienda. */
+const MAX_WAITS = 30;
+const waits = new Map(); // id del pedido → cuántas
+
 /**
  * Anota hasta qué mensaje leyó ese lado y, si es el cliente, su última visita. Nunca pasa del último mensaje real del
  * pedido (el número lo manda el navegador). Devuelve si «visto» avanzó.
@@ -101,10 +107,19 @@ async function markSeen(order, viewer, upTo) {
 async function readChat(req, res, load, viewer) {
     let order = await load();
     if (!order) return notFound(res);
+    const orderId = order.id;
     const after = afterParam(req.query.after);
     const wantsWait = req.query.wait === '1';
     const seenFlag = req.query.seen === '1';
 
+    if (wantsWait && viewer === 'customer') {
+        const open = waits.get(orderId) || 0;
+        if (open >= MAX_WAITS) {
+            res.setHeader('Retry-After', 30);
+            return res.status(429).json({ success: false, code: 'TOO_MANY', error: 'Tienes este pedido abierto en demasiadas pestañas. Cierra algunas.' });
+        }
+        waits.set(orderId, open + 1);
+    }
     const sub = wantsWait ? subscribeOrder(order.id) : null;
     const seen = async (upTo) => {
         if (!await markSeen(order, viewer, upTo)) return;
@@ -173,6 +188,10 @@ async function readChat(req, res, load, viewer) {
         });
     } finally {
         sub?.cancel();
+        if (wantsWait && viewer === 'customer') {
+            const left = waits.get(orderId) - 1;
+            if (left > 0) waits.set(orderId, left); else waits.delete(orderId);
+        }
     }
 }
 
@@ -236,6 +255,7 @@ async function sendMessage(req, res, order, sender) {
         const parsed = parseProof(image);
         if (parsed.error) {
             const error = /JPG/.test(parsed.error) ? 'Solo se pueden enviar imágenes (JPG, PNG o WEBP).'
+                : /mide demasiado/.test(parsed.error) ? parsed.error
                 : /abrir/.test(parsed.error) ? 'No pudimos abrir la imagen. Prueba con otra o hazle una captura de pantalla.'
                 : /grande/.test(parsed.error) ? 'La imagen es demasiado grande (máximo 3 MB).' : 'La imagen no es válida.';
             res.status(400).json({ success: false, error });
@@ -377,7 +397,9 @@ export const customerClubChoiceController = async (req, res) => {
         const now = await clubState(order.id, products);
         if (now?.choice === choice) return res.json({ success: true, choice }); // ya lo había elegido
         if (await isFull(res, order, 'customer')) return;
-        await addMessage(order.id, { sender: 'customer', kind: 'status', body: CLUB_CHOICES[choice] });
+        const added = await addStatusOnce(order.id, CLUB_CHOICES[choice],
+            async (db) => (await clubState(order.id, products, db))?.choice !== choice);
+        if (!added) return res.json({ success: true, choice }); // otro toque llegó primero
         await addAutoMessage(order.id, CLUB_CHOICES[choice]).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.json({ success: true, choice });
@@ -483,13 +505,7 @@ async function sendImage(res, order, midParam) {
     if (!row) return notFound(res);
     const file = await getObject(row.image_key);
     if (!file) return res.status(404).json({ success: false, error: 'No se encontró la imagen.' });
-    res.set({
-        'Content-Type': row.image_type || 'application/octet-stream',
-        'Cache-Control': 'private, max-age=3600',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "default-src 'none'",
-    });
-    res.status(200).send(file.body);
+    sendImageFile(res, file.body, row.image_type, 'private, max-age=3600');
 }
 
 export const customerImageController = async (req, res) => {

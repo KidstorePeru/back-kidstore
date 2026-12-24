@@ -2,6 +2,7 @@
 // Aquí van las reglas de la hoja (qué datos pide, plazo, número) y lo que se guarda en la tabla `complaints`.
 // La hoja no se borra ni se edita: hay que conservarla al menos 2 años e Indecopi puede pedir copia.
 import pool from '../db.js';
+import { mailbox } from './mailGuard.js';
 
 export const KINDS = ['reclamo', 'queja'];
 export const DOC_TYPES = ['DNI', 'CE', 'Pasaporte', 'RUC', 'Otro'];
@@ -189,10 +190,11 @@ export const recipients = (row) => [...new Set([row.sheet.consumer.email, row.sh
 
 /** ¿Se les puede mandar otra copia? (la hoja se registra siempre; esto solo limita los correos). */
 export async function copyAllowed(row, db = pool) {
+    // Por bandeja: «ana+1@gmail.com» y «a.na@gmail.com» llegan al mismo buzón.
+    const to = new Set(recipients(row).map(mailbox));
     const r = await db.query(
-        `SELECT COUNT(*)::int AS n FROM complaints
-          WHERE (email = ANY($1) OR sheet->'guardian'->>'email' = ANY($1)) AND copy_sent_at > NOW() - INTERVAL '24 hours'`, [recipients(row)]);
-    return r.rows[0].n < COPIES_PER_DAY;
+        `SELECT email, sheet->'guardian'->>'email' AS guardian FROM complaints WHERE copy_sent_at > NOW() - INTERVAL '24 hours'`);
+    return r.rows.filter((c) => to.has(mailbox(c.email)) || (c.guardian && to.has(mailbox(c.guardian)))).length < COPIES_PER_DAY;
 }
 /** `missed` = correos a los que no les salió (de un menor, el suyo o el de su padre o madre). */
 export const markCopySent = (id, missed = [], db = pool) =>

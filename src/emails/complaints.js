@@ -64,13 +64,13 @@ const nl = (s) => esc(s).replace(/\n/g, '<br>');
 
 const rows = (list) => list.filter(([, v]) => v).map(([k, v]) => `
           <tr>
-            <td valign="top" width="118" style="padding:5px 0; font-size:13px; line-height:1.5; color:#868ca0;">${esc(k)}</td>
+            <td valign="top" width="118" style="padding:5px 0; font-size:13px; line-height:1.5; color:#666c80;">${esc(k)}</td>
             <td valign="top" style="padding:5px 0 5px 14px; font-size:13px; line-height:1.6; color:#171b2a; word-break:break-word;">${nl(v)}</td>
           </tr>`).join('');
 const block = (title, list, hint = '') => `
         <tr><td style="padding:14px 20px; border-top:1px solid #e6e9f1;">
           <p style="margin:0 0 6px; font-size:12px; font-weight:700; color:#6846c5;">${esc(title)}</p>${hint ? `
-          <p style="margin:-2px 0 6px; font-size:12px; line-height:1.5; font-style:italic; color:#868ca0;">${esc(hint)}</p>` : ''}
+          <p style="margin:-2px 0 6px; font-size:12px; line-height:1.5; font-style:italic; color:#666c80;">${esc(hint)}</p>` : ''}
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">${rows(list)}</table>
         </td></tr>`;
 
@@ -85,7 +85,7 @@ function sheetTable(row, t, EN, withReply) {
       <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
         <tr><td style="padding:16px 20px;">
           <p style="margin:0; font-size:15px; font-weight:700; color:#171b2a;">${t.sheet} ${EN ? 'No.' : 'N.º'} ${esc(row.code)}</p>
-          <p style="margin:4px 0 0; font-size:12px; line-height:1.6; color:#868ca0;">${t.date}: ${when(row.created_at, EN)} · ${t.book}: ${BOOK_CODE}</p>
+          <p style="margin:4px 0 0; font-size:12px; line-height:1.6; color:#666c80;">${t.date}: ${when(row.created_at, EN)} · ${t.book}: ${BOOK_CODE}</p>
         </td></tr>
         ${block(t.s0, [[t.name, s.name || 'KidStore'], [t.ruc, s.ruc], [t.address, s.address], [t.web, 'www.kidstoreperu.com']])}
         ${block(t.s1, [[t.name, own(c.name)], [t.doc, `${c.docType} ${c.docNumber}`], [t.address, own(c.address)], [t.phone, c.phone], [t.email, c.email],
@@ -96,7 +96,7 @@ function sheetTable(row, t, EN, withReply) {
       </table>`;
 }
 
-const notes = (t) => t.notes.map((n) => `<p style="margin:0 0 6px; font-size:12px; line-height:1.6; color:#868ca0;">* ${n}</p>`).join('');
+const notes = (t) => t.notes.map((n) => `<p style="margin:0 0 6px; font-size:12px; line-height:1.6; color:#666c80;">* ${n}</p>`).join('');
 const pick = (row) => ({ EN: row.lang === 'EN', t: T[row.lang] || T.ES });
 
 /** Copia de la hoja para el cliente, al registrarla. */

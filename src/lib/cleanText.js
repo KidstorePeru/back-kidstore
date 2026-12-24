@@ -27,7 +27,8 @@ export function cleanLine(raw, max = 200) {
 /** Texto de varias líneas (chat, notas, reseñas): conserva los saltos de línea, como mucho dos seguidos. */
 export function cleanBlock(raw, max = 1000) {
     return cut(str(raw).replace(/\r\n?/g, '\n').replace(/[\u2028\u2029]/g, '\n').replace(CONTROL, '').replace(INVISIBLE, '').replace(LONE, '')
-        .replace(/[^\S\n]+$/gm, '').replace(/\n{4,}/g, '\n\n\n').trim(), max).trim();
+        // Línea por línea y no con /\s+$/gm: con miles de espacios seguidos esa búsqueda dejaba el servidor pegado minutos.
+        .split('\n').map((line) => line.trimEnd()).join('\n').replace(/\n{4,}/g, '\n\n\n').trim(), max).trim();
 }
 
 /** Identificadores (UID, Zone ID, servidor): cualquier invisible estorba y los números de ancho completo pasan a normales. */
@@ -41,5 +42,11 @@ export const cleanName = (raw, max = 120) => cleanLine(str(raw).replace(CHECKS, 
 /** ¿Queda algo que se vea? (un nombre hecho solo de caracteres invisibles no cuenta). */
 export const isBlank = (text) => !str(text).replace(ANY_INVISIBLE, '').trim();
 
+/** Nombres con los que un cuerpo a propósito raro haría fallar cualquier String(x) o Number(x). Ningún formulario los usa. */
+const TRAPS = new Set(['toString', 'valueOf', 'toJSON', '__proto__', 'constructor']);
+
 /** Para express.json: PostgreSQL no guarda el carácter nulo y toda la petición fallaría. */
-export const noNul = (_key, value) => (typeof value === 'string' && value.includes('\u0000') ? value.replaceAll('\u0000', '') : value);
+export const safeBody = (key, value) => {
+    if (TRAPS.has(key)) return undefined;
+    return typeof value === 'string' && value.includes('\u0000') ? value.replaceAll('\u0000', '') : value;
+};

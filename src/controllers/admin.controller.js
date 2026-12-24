@@ -2,6 +2,8 @@
 // Panel de administración. Las rutas exigen x-admin-key (ver adminAuth.middleware.js).
 import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
+import { rowId } from '../lib/ids.js';
+import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { chatImageKey } from '../lib/chat.js';
@@ -54,6 +56,7 @@ export function orderFilters(query = {}) {
   return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', params, limit: limit ? `LIMIT ${limit}` : '' };
 }
 
+const MAX_SEEN_IN = 20;
 /** La misma captura en más de un pedido (la del pago o una que el cliente mandó por el chat): id interno → los otros. */
 async function repeatedProofs() {
   const r = await pool.query(
@@ -66,7 +69,10 @@ async function repeatedProofs() {
   for (const { orders } of r.rows) {
     for (const o of orders) {
       const list = out.get(o.id) ?? out.set(o.id, []).get(o.id);
-      for (const other of orders) if (other.id !== o.id && !list.some((x) => x.id === other.id)) list.push(other);
+      for (const other of orders) {
+        if (list.length >= MAX_SEEN_IN) break; // con miles de pedidos con la misma captura, compararlos todos frenaba la tienda
+        if (other.id !== o.id && !list.some((x) => x.id === other.id)) list.push(other);
+      }
     }
   }
   return out;
@@ -173,7 +179,7 @@ export const getAllOrdersController = async (req, res) => {
       newProof:      (row.status === 'rejected' && !!row.new_proof_at) || undefined, // tras el rechazo mandó otra captura
       guest:         row.guest === true || undefined,    // sin iniciar sesión, con el correo de una cuenta
       sameNumber:    row.same_number || undefined,
-      proofSeenIn:   seenIn.get(String(row.id))?.slice(0, 20),
+      proofSeenIn:   seenIn.get(String(row.id)),
       clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
       clubCodeSent:  row.club_code_sent,
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
@@ -239,6 +245,7 @@ function readStatusImages(body) {
             const which = raw.length > 1 ? ` (imagen ${i + 1})` : '';
             return { error: /grande/.test(parsed.error)
                 ? `La imagen es demasiado grande${which}: máximo 3 MB.`
+                : /mide demasiado/.test(parsed.error) ? `${parsed.error}${which}`
                 : `Solo se pueden adjuntar imágenes JPG, PNG o WEBP${which}.` };
         }
         list.push(parsed);
@@ -250,7 +257,8 @@ const CHANGED = 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e i
 const round2 = (n) => Math.round(n * 100) / 100;
 
 export const adminUpdateStatusController = async (req, res) => {
-  const { id, status } = req.body || {};
+  const { status } = req.body || {};
+  const id = rowId(req.body?.id);
   // Motivo (se muestra al cliente) — obligatorio al rechazar; opcional al cancelar o reembolsar.
   const note = cleanBlock(req.body?.note, 500);
 
@@ -318,14 +326,16 @@ export const adminUpdateStatusController = async (req, res) => {
         return res.status(400).json({ success: false, error: 'Sube la captura del reembolso (el cliente la verá en el chat).' });
       }
       const total = Number(before.total);
-      const amount = req.body?.amount == null || req.body.amount === '' ? total : Number(req.body.amount);
+      const asked = req.body?.amount;
+      // Redondeado antes de mirarlo: 0.004 se guardaría como un reembolso de 0.00.
+      const amount = asked == null || asked === '' ? total : ['number', 'string'].includes(typeof asked) ? round2(Number(asked)) : NaN;
       if (!Number.isFinite(amount) || amount <= 0) {
         return res.status(400).json({ success: false, error: 'Escribe cuánto le devolviste.' });
       }
       if (amount > total + 0.005) {
         return res.status(400).json({ success: false, error: `El reembolso no puede ser mayor que el total del pedido (${Number(total).toFixed(2)}).` });
       }
-      refundAmount = round2(amount);
+      refundAmount = amount;
     }
 
     if (link) {
@@ -383,7 +393,9 @@ export const adminUpdateStatusController = async (req, res) => {
 
     // onlyFrom: si justo cambió (otro administrador o una entrega automática), no se pisa ni se avisa dos veces.
     const applied = await applyOrderStatus({
-      id, from: before.status, onlyFrom: before.status, onlyRefundAt: before.refunded_at, status, note, refundAmount, stored, link });
+      id, from: before.status, onlyFrom: before.status, onlyRefundAt: before.refunded_at, status, note, refundAmount, stored, link,
+      // Cancelar sin avisar. De un pago confirmado, una entrega, un rechazo o un reembolso el cliente se entera siempre.
+      quiet: status === 'cancelled' && req.body?.notify === false });
     if (!applied) return await raced();
     const { order, changed, announce } = applied;
     announce();
@@ -431,20 +443,15 @@ export const adminOrderEventsController = async (req, res) => {
    COMPROBANTE DE PAGO (imagen) — solo el panel
 ══════════════════════════════════════════ */
 export const getOrderProofController = async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ success: false, error: 'id no válido.' });
+  const id = rowId(req.params.id);
+  if (!id) return res.status(400).json({ success: false, error: 'id no válido.' });
   try {
     const r = await pool.query('SELECT proof_key, proof_type FROM orders WHERE id = $1', [id]);
     const row = r.rows[0];
     if (!row?.proof_key) return res.status(404).json({ success: false, error: 'Este pedido no tiene comprobante.' });
     const file = await getObject(row.proof_key);
     if (!file) return res.status(404).json({ success: false, error: 'No se encontró el archivo del comprobante.' });
-    res.set({
-      'Content-Type': row.proof_type || 'application/octet-stream',
-      'Cache-Control': 'private, max-age=300',
-      'X-Content-Type-Options': 'nosniff',
-    });
-    res.status(200).send(file.body);
+    sendImageFile(res, file.body, row.proof_type, 'private, max-age=300');
   } catch (err) {
     console.error('❌ Error leyendo comprobante:', err.message);
     res.status(500).json({ success: false, error: 'Error al leer el comprobante.' });

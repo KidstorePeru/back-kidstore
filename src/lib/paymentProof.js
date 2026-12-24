@@ -8,6 +8,9 @@ export const MAX_PROOF_BYTES = 3 * 1024 * 1024; // 3 MB ya decodificada
 /** Medidas mínimas de la captura del pago. Un lado puede ser corto: hay quien recorta solo la franja con el monto y la
  *  operación, y la web achica las capturas muy largas. */
 export const MIN_PROOF_SIDES = [200, 100];
+/** Medidas máximas de cualquier imagen. La web nunca manda más de unos 6 megapíxeles; una de miles de millones pesa casi
+ *  nada, pero al abrirla deja sin memoria al navegador del equipo. */
+const MAX_PIXELS = 40_000_000, MAX_SIDE = 20_000;
 
 const TYPES = [
     { type: 'image/jpeg', ext: 'jpg',  test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
@@ -31,6 +34,9 @@ export function parseProof(proof, { sides } = {}) {
     if (!kind) return { error: 'El comprobante debe ser una imagen (JPG, PNG o WEBP).' };
     const size = imageSize(buffer, kind.type);
     if (!size) return { error: 'No pudimos abrir tu captura: súbela de nuevo o hazle otra captura de pantalla.' };
+    if (Math.max(size.width, size.height) > MAX_SIDE || size.width * size.height > MAX_PIXELS) {
+        return { error: 'Esa imagen mide demasiado: hazle una captura de pantalla y sube esa.' };
+    }
     if (sides && (Math.max(size.width, size.height) < sides[0] || Math.min(size.width, size.height) < sides[1])) {
         return { error: 'Tu captura es muy pequeña y no se puede leer: sube la imagen completa del pago.' };
     }

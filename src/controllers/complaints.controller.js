@@ -9,6 +9,7 @@ import { sendEmail } from '../services/email.service.js';
 import { alertAdmins } from '../lib/adminAlert.js';
 import { adminTexts } from '../lib/push.js';
 import { isOpenNow } from '../lib/hours.js';
+import { rowId } from '../lib/ids.js';
 
 const audit = (action, detail) => pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', [action, JSON.stringify(detail)]).catch(() => {});
 const dayText = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString('es-PE', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
@@ -109,7 +110,7 @@ const sending = new Set(); // dos clics seguidos no mandan dos respuestas
  * por otro medio (`sentBy`): si no, una hoja con un correo que no existe quedaría pendiente para siempre.
  */
 export const adminReplyComplaintController = async (req, res) => {
-    const id = Number(req.params.id) || 0;
+    const id = rowId(req.params.id);
     const reply = typeof req.body?.reply === 'string' ? req.body.reply.replace(/\r\n?/g, '\n').trim() : '';
     if (reply.length < 20 || reply.length > 5000) {
         return res.status(400).json({ success: false, error: 'Escribe la respuesta completa (entre 20 y 5000 caracteres).' });
@@ -152,7 +153,7 @@ export const adminReplyComplaintController = async (req, res) => {
  * solo a quien le faltó, o con `done` se anota que ya la tiene por otro medio.
  */
 export const adminResendComplaintController = async (req, res) => {
-    const id = Number(req.params.id) || 0;
+    const id = rowId(req.params.id);
     if (sending.has(id)) return res.status(409).json({ success: false, error: 'Ya se está enviando.' });
     sending.add(id);
     try {
@@ -183,7 +184,7 @@ export const adminResendComplaintController = async (req, res) => {
 /** Pidió la respuesta por carta: el equipo confirma que ya la envió. */
 export const adminComplaintLetterController = async (req, res) => {
     try {
-        const row = await markLetterSent(Number(req.params.id) || 0);
+        const row = await markLetterSent(rowId(req.params.id));
         if (!row) return res.status(409).json({ success: false, error: 'Primero envía la respuesta, o esta hoja no pidió carta.' });
         audit('complaint_letter', { complaintId: Number(row.id), code: row.code });
         res.json({ success: true, complaint: adminView(row) });

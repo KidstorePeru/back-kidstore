@@ -1,8 +1,9 @@
 // src/middlewares/rateLimit.middleware.js
 // Límite de peticiones en memoria para frenar fuerza bruta en login, códigos de verificación y creación de cuentas.
 // Suficiente para una sola instancia en Railway.
+import { network } from '../lib/network.js';
 
-const clientIp = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
+const clientIp = (req) => network(req.ip || req.socket?.remoteAddress) || 'unknown';
 
 // Cada pedido con su propia cuenta: en las redes de celular muchos clientes salen por la misma IP.
 const byIpAndToken = (req) => `${clientIp(req)}|${String(req.params?.token || '').slice(0, 64)}`;

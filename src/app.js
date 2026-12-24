@@ -7,7 +7,7 @@ import { sweepExpiredAccess } from './lib/chat.js';
 import { backfillProofHashes } from './lib/proofHashes.js';
 import { releaseWaits, startOrderEvents } from './lib/chatBus.js';
 import { sweepChatNotices } from './lib/chatNotice.js';
-import { noNul } from './lib/cleanText.js';
+import { safeBody } from './lib/cleanText.js';
 import { flushOrderNews } from './lib/orderNews.js';
 import { alertAdmins } from './lib/adminAlert.js';
 import { closeConnections, closeGently, isClosing } from './lib/shutdown.js';
@@ -58,11 +58,11 @@ app.use(cors({ origin: (origin, cb) => cb(null, allowedOrigin(origin)), maxAge: 
 // /admin/*: la clave se comprueba ANTES de leer cuerpos grandes (nadie sin clave hace trabajar al servidor).
 app.use('/admin', requireAdmin);
 // Imágenes del chat y capturas de la entrega o del reembolso (hasta 6 a la vez) desde el panel.
-app.use('/admin/orders', express.json({ limit: '25mb', reviver: noNul }));
+app.use('/admin/orders', express.json({ limit: '25mb', reviver: safeBody }));
 // El pedido y los mensajes del chat pueden traer una captura (hasta 4,5 MB): su ruta lee el cuerpo ella misma, después de
 // mirar el límite por IP. El resto, 200 kb.
 const WITH_IMAGE = /^\/orders(\/track\/[^/]+\/messages)?\/?$/i;
-const smallBody = express.json({ limit: '200kb', reviver: noNul });
+const smallBody = express.json({ limit: '200kb', reviver: safeBody });
 app.use((req, res, next) => (req.method === 'POST' && WITH_IMAGE.test(req.path) ? next() : smallBody(req, res, next)));
 app.use((req, res, next) => { req.body ??= {}; next(); });
 

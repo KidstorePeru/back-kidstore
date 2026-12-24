@@ -222,4 +222,6 @@ test('muchas hojas con el mismo correo: se registran todas, pero no le llenan el
     assert.equal(sixth.status, 201);
     assert.equal(sixth.emailed, false); // la web le ofrece imprimirla
     assert.equal(mails('victima@example.com').length, 0);
+    // Ni escribiendo el mismo buzón de otra forma.
+    assert.equal((await call('/complaints', { method: 'POST', body: form({}, 'victima+2@example.com'), ip: '203.0.113.9' })).emailed, false);
 });

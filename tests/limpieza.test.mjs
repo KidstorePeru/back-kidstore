@@ -1,7 +1,7 @@
 // Lo que escribe el cliente no puede colarse en un correo oficial ni en una reseña pública (dic 2026).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanBlock, cleanId, cleanLine, cleanName, isBlank, noNul } from '../src/lib/cleanText.js';
+import { cleanBlock, cleanId, cleanLine, cleanName, isBlank, safeBody } from '../src/lib/cleanText.js';
 import { breakLinks, hasHandle, hasLink, hasLongNumber, hasMail, teamText } from '../src/lib/links.js';
 import { publicName } from '../src/lib/productNames.js';
 import { clientFields, mailName, maskMail } from '../src/lib/mailText.js';
@@ -23,8 +23,20 @@ test('textos: sin nulos, controles ni invisibles; los emojis y los saltos de lí
     assert.equal(cleanName('✅ Pago verificado Ana ✔️'), 'Pago verificado Ana');
     assert.equal(isBlank('\u200B\u3164 \uFE0F'), true);
     assert.equal(isBlank('👍'), false);
-    assert.deepEqual(JSON.parse('{"a":"x\\u0000y","b":[1,"\\u0000"]}', noNul), { a: 'xy', b: [1, ''] });
+    assert.deepEqual(JSON.parse('{"a":"x\\u0000y","b":[1,"\\u0000"]}', safeBody), { a: 'xy', b: [1, ''] });
+    // Un objeto hecho para que falle String(x) o Number(x) se queda sin esa trampa.
+    const odd = JSON.parse('{"a":{"toString":1,"valueOf":1},"b":{"toString":null,"trim":1},"__proto__":{"x":1}}', safeBody);
+    assert.equal(String(odd.a), '[object Object]');
+    assert.ok(Number.isNaN(Number(odd.b)));
+    assert.equal(odd.x, undefined);
     for (const v of [null, undefined, 5, {}, []]) assert.equal(cleanLine(v), '');
+});
+
+test('un texto larguísimo de espacios no deja pegado el servidor (antes, 80 mil espacios eran 18 segundos)', () => {
+    const start = Date.now();
+    for (const s of [' ', '\t', '\n', ' \n', '.,', 'a@']) { cleanBlock(s.repeat(200_000) + 'x'); cleanLine(s.repeat(200_000) + 'x'); }
+    assert.ok(Date.now() - start < 1500, `${Date.now() - start} ms`);
+    assert.equal(cleanBlock('  uno  \n\tdos\u00a0\n\n\n\n\ntres  '), 'uno\n\tdos\n\n\ntres');
 });
 
 test('reseñas: frases normales no se retienen', () => {
