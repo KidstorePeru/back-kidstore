@@ -136,11 +136,17 @@ const noRid = (reason) => String(reason || '').split(RID)[0];
 function supplierError(http, data = {}, { rid = '', plain = false } = {}, extra = '') {
     const said = saidBy(data), text = said || String(data.code || '');
     const code = rid ? `${RID}${rid}.` : '', more = extra ? ` ${extra}` : '';
+    // Frena las compras (no el saldo ni la verificación) desde una dirección nueva, hasta que el dueño de la cuenta la
+    // autoriza. Su texto solo dice «Supplier temporarily unavailable»: lo útil viene en `code` e `ip` (visto el 23 dic 2026).
+    if (data.code === 'NEW_NETWORK_HOLD') {
+        const ip = /^[\da-f.:]{3,45}$/i.test(data.ip) ? `la IP ${data.ip}` : 'la IP de nuestro servidor';
+        return `EyadStore pide autorizar la conexión de nuestro servidor: en su web, Security → API access, agrega ${ip} y confirma con tu código de verificación.${more}${code}`;
+    }
     if (http === 403) {
         const why = plain ? 'No contestó su sistema de pedidos: pudo cortarla un filtro de su web.'
             : /demo key/i.test(text) ? 'La clave es de prueba y no puede comprar.'
             : aboutIp(text) ? 'No acepta la dirección (IP) de nuestro servidor.' : '';
-        return ['EyadStore rechazó la conexión de nuestra tienda (error 403).', why, text ? `Dijo: ${quoted(text)}.` : plain ? '' : 'No dijo por qué.'].filter(Boolean).join(' ') + more + code;
+        return ['EyadStore rechazó la conexión de nuestra tienda (error 403).', why, text ? `Dijo: ${quoted(text)}${said && typeof data.code === 'string' ? ` (${data.code.slice(0, 40)})` : ''}.` : plain ? '' : 'No dijo por qué.'].filter(Boolean).join(' ') + more + code;
     }
     return known(http, data, text) + more + (http >= 500 ? code : '');
 }
@@ -178,7 +184,7 @@ export function testBuying() {
             supplierCall('/store/api/capabilities', {}, { timeoutMs: 20_000 }), supplierCall('/store/api/order', {}, { timeoutMs: 30_000 })]);
         const text = saidBy(data);
         if (http === 400 && !from.plain && /package_id|user_id/i.test(text)) return { state: 'open', ...simulated };
-        console.error('❌ EyadStore no aceptó la compra de prueba:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, ...from }).slice(0, 600));
+        console.error('❌ EyadStore no aceptó la compra de prueba:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, ip: data.ip, help: data.help, ...from }).slice(0, 600));
         const refused = http === 401 || http === 403;
         const policy = (caps.http === 200 && caps.data.partner_policy) || {};
         const byIp = http === 403 && (from.plain || !(text || data.code) || aboutIp(text));
@@ -761,7 +767,7 @@ async function send(row, first) {
     const { http, data, ...from } = isGamepass(row.game) ? await orderGamepass(row.request) : await supplierCall('/store/api/order', row.request);
     if (http === 200) return applyStatus(row, http, data);
     // Tal cual lo dijo, para los registros de Railway (no añadimos el ID del jugador ni la clave).
-    console.error('❌ EyadStore no aceptó la compra:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, no_order: data.no_order, ...from, reference: row.reference }).slice(0, 600));
+    console.error('❌ EyadStore no aceptó la compra:', JSON.stringify({ http, error: data.error, code: data.code, message: data.message, ip: data.ip, help: data.help, no_order: data.no_order, ...from, reference: row.reference }).slice(0, 600));
     if (http === 0 || http >= 500 || http === 408 || http === 429) {
         // no_order: el proveedor asegura que no guardó ni cobró nada (p. ej. sin stock en ese momento).
         if (data.no_order === true) return later(row, supplierError(http, data, from), Math.min(300, Math.max(30, Number(data.retry_after_seconds) || 60)));

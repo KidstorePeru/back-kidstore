@@ -55,6 +55,7 @@ test('probar permiso de compra: un rechazo dice su motivo, con el código para s
     const other = await ask(403, { code: 'FORBIDDEN' });
     assert.match(other.reason, /Dijo: «FORBIDDEN»/); assert.doesNotMatch(other.reason, /\(IP\)|de prueba/); assert.equal(other.ip, undefined); // no inventa la causa
     assert.match((await ask(403, { error: { code: 'FORBIDDEN', message: 'Orders disabled' } })).reason, /Dijo: «Orders disabled»/);
+    assert.match((await ask(403, { error: 'Not allowed.', code: 'OTHER_HOLD' })).reason, /Dijo: «Not allowed» \(OTHER_HOLD\)\.$/);
     assert.match((await ask(403, {})).reason, /No dijo por qué/);
     assert.match((await ask(403, '<html></html>', { 'cf-ray': 'abc-LIM' })).reason, /pudo cortarla un filtro de su web\. Código para su soporte: abc-LIM\.$/);
     assert.match((await ask(401, { error: 'Invalid API key' })).reason, /La clave de EyadStore no funciona/);
@@ -73,4 +74,12 @@ test('probar permiso de compra: si no contesta lo esperado, no se sabe (ni verde
         assert.doesNotMatch(r.reason, /jugador|paquete/); // la prueba no lleva ninguno
         assert.equal(r.ip, undefined);
     }
+});
+
+test('retención por conexión nueva: dice qué IP autorizar y dónde, no «proveedor no disponible»', async () => {
+    // Respuesta real del 23 dic 2026 (con una IP de documentación).
+    const hold = { error: 'Supplier temporarily unavailable. Please try again.', code: 'NEW_NETWORK_HOLD', ip: '203.0.113.77', steps: ['…'], help: 'Security > API access > add this IP (2FA code), then retry' };
+    const r = await ask(403, hold, { 'x-request-id': 'bff8dfe327e84d6c9b38acef13cf45da' });
+    assert.deepEqual(r, { state: 'refused', reason: 'EyadStore pide autorizar la conexión de nuestro servidor: en su web, Security → API access, agrega la IP 203.0.113.77 y confirma con tu código de verificación. Código para su soporte: bff8dfe327e84d6c9b38acef13cf45da.' });
+    assert.match((await ask(403, { ...hold, ip: '<b>no es una IP</b>' })).reason, /agrega la IP de nuestro servidor y confirma/);
 });
