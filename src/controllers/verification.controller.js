@@ -97,15 +97,11 @@ export const sendVerificationController = async (req, res) => {
     }
 
     const now = Date.now();
-    let code = null;
-    if (!mail) {
-        code = generateOTP();
-        pendingVerifications.set(key, { code, expiresAt: now + CODE_TTL, sentAt: now, attempts: 0, username: name, purpose });
-        mail = verificationEmail({ code, name, email, lang, purpose });
-    } else {
-        // Mismo freno de 60 s aunque no haya código.
-        pendingVerifications.set(key, { code: null, expiresAt: now + RESEND_WAIT, sentAt: now, attempts: MAX_ATTEMPTS, username: '', purpose });
-    }
+    const code = generateOTP();
+    // Sin cuenta también queda un código, que nadie recibe y nunca vale (`fake`): al probar códigos, la respuesta es la
+    // misma que con una cuenta de verdad.
+    pendingVerifications.set(key, { code, fake: !!mail, expiresAt: now + CODE_TTL, sentAt: now, attempts: 0, username: name, purpose });
+    mail ??= verificationEmail({ code, name, email, lang, purpose });
     sendsPerEmail.set(key, [...sends, now]);
 
     try {
@@ -135,7 +131,7 @@ export const verifyCodeController = (req, res) => {
     }
     const given = Buffer.from(String(code).trim());
     const want = Buffer.from(record.code);
-    if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
+    if (given.length !== want.length || !crypto.timingSafeEqual(given, want) || record.fake) {
         // Pocos intentos por código: un código de 6 cifras no se puede adivinar probando.
         record.attempts += 1;
         if (record.attempts >= MAX_ATTEMPTS) {

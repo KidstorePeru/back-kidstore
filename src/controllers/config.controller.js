@@ -59,6 +59,7 @@ export const updateSiteConfigController = async (req, res) => {
       );
     }
     await client.query('COMMIT');
+    pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', ['site_config', JSON.stringify(Object.fromEntries(entries.slice(0, 40)))]).catch(() => {});
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {}); // si la conexión murió, igual hay que soltarla
     console.error('❌ Error guardando site_config:', err.message);

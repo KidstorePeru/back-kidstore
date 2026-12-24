@@ -21,7 +21,19 @@ const getResend = () => {
 
 let previews = 0; // dos correos en el mismo milisegundo no se pisan
 
-export const sendEmail = async (to, subject, html, replyTo) => {
+const sending = new Set();
+/** Correos que están saliendo ahora mismo (al apagar el servidor se espera a que terminen). */
+export const mailsSettled = () => Promise.allSettled([...sending]);
+
+export const sendEmail = (to, subject, html, replyTo) => {
+    const job = deliver(to, subject, html, replyTo);
+    sending.add(job);
+    const done = () => sending.delete(job);
+    job.then(done, done);
+    return job;
+};
+
+async function deliver(to, subject, html, replyTo) {
     // Solo en tu computadora (MAIL_PREVIEW_DIR, sin Resend): el correo se guarda como archivo
     // HTML para verlo en el navegador en vez de enviarse.
     if (process.env.MAIL_PREVIEW_DIR && !process.env.RESEND_API_KEY) {
@@ -53,4 +65,4 @@ export const sendEmail = async (to, subject, html, replyTo) => {
         console.error('❌ Error en Resend Service:', err?.message || err);
         throw new Error(`Fallo al enviar correo a ${to}: ${err?.message || 'desconocido'}`);
     }
-};
+}

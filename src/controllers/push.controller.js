@@ -2,9 +2,10 @@
 import pool from '../db.js';
 import {
     pushReady, pushPublicKey, cleanSubscription, saveSubscription, removeSubscription,
-    pushToAdminDevice, adminDeviceCount, trackPath,
+    pushToAdminDevice, adminDeviceCount, adminDevices, removeAdminDevice, trackPath,
 } from '../lib/push.js';
 
+const audit = (action, detail) => pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', [action, JSON.stringify(detail)]).catch(() => {});
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const notReady = (res) => res.status(503).json({ success: false, error: 'Los avisos no están configurados en el servidor.' });
 const badSub = (res) => res.status(400).json({ success: false, error: 'Este navegador no envió una suscripción válida.' });
@@ -32,7 +33,7 @@ export const adminPushSubscribeController = async (req, res) => {
     if (!sub) return badSub(res);
     try {
         const label = typeof req.body?.label === 'string' ? req.body.label : null;
-        await saveSubscription(sub, { audience: 'admin', label });
+        if (await saveSubscription(sub, { audience: 'admin', label })) audit('push_device_add', { label: String(label || '').slice(0, 60) });
         res.json({ success: true, devices: await adminDeviceCount() });
     } catch (err) {
         console.error('❌ Avisos (panel) activar:', err.message);
@@ -63,6 +64,30 @@ export const adminPushTestController = async (req, res) => {
     } catch (err) {
         console.error('❌ Avisos (panel) prueba:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo enviar el aviso de prueba.' });
+    }
+};
+
+export const adminPushDevicesController = async (req, res) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        res.json({ success: true, devices: await adminDevices() });
+    } catch (err) {
+        console.error('❌ Avisos (panel) equipos:', err.message);
+        res.status(500).json({ success: false, error: 'No se pudo cargar la lista de equipos.' });
+    }
+};
+
+export const adminPushRemoveDeviceController = async (req, res) => {
+    const id = req.params.id === 'all' ? 'all' : Number(req.params.id);
+    if (id !== 'all' && !(Number.isInteger(id) && id > 0 && id <= 2_147_483_647)) return res.status(400).json({ success: false, error: 'Equipo no válido.' });
+    try {
+        const labels = await removeAdminDevice(id);
+        for (const label of labels) audit('push_device_remove', { label });
+        if (!labels.length && id !== 'all') return res.status(404).json({ success: false, error: 'Ese equipo ya no estaba en la lista.' });
+        res.json({ success: true, removed: labels.length, devices: await adminDeviceCount() });
+    } catch (err) {
+        console.error('❌ Avisos (panel) quitar equipo:', err.message);
+        res.status(500).json({ success: false, error: 'No se pudo quitar el equipo.' });
     }
 };
 

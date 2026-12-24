@@ -23,8 +23,18 @@ const eventName = (orderId) => `order:${orderId}`;
 let lastChangeAt = Date.now();
 export const lastOrderChange = () => lastChangeAt;
 
+const STARTED = lastChangeAt;
+let changes = []; // [marca, id del pedido], los últimos
+/** Ids internos de los pedidos que cambiaron después de esa marca, o null si ya no se sabe (hay que pedirlos todos). */
+export function changedSince(mark) {
+    if (mark < (changes.length >= 500 ? changes[0][0] : STARTED)) return null;
+    return [...new Set(changes.filter(([at]) => at > mark).map(([, id]) => String(id)))];
+}
+
 function emitLocal(orderId, at) {
     lastChangeAt = Math.max(lastChangeAt + 1, Number(at) || Date.now());
+    changes.push([lastChangeAt, orderId]);
+    if (changes.length > 500) changes = changes.slice(-500);
     bus.emit(eventName(orderId));
     bus.emit(ANY);
 }
@@ -42,7 +52,7 @@ export const notifyOrder = (orderId) => {
 /**
  * Se suscribe ANTES de consultar la base de datos: así no se pierde un mensaje que llegue
  * entre la consulta y la espera.
- * @returns {{ wait: (ms: number, res?: import('express').Response) => Promise<boolean>, cancel: () => void }}
+ * @returns {{ wait: (ms: number, res?: import('express').Response) => Promise<boolean>, cancel: () => void, quietly: (fn: () => void) => void }}
  */
 function subscribe(name) {
     let resolve = null;
@@ -57,7 +67,7 @@ function subscribe(name) {
     bus.on(name, onEvent);
     return {
         wait(ms, res) {
-            if (fired) { finish(true); return Promise.resolve(true); }
+            if (fired || closing) { finish(true); return Promise.resolve(true); }
             return new Promise((r) => {
                 resolve = r;
                 timer = setTimeout(() => finish(false), ms);
@@ -66,8 +76,14 @@ function subscribe(name) {
             });
         },
         cancel: () => finish(false),
+        /** Lo que avise `fn` no despierta a esta misma espera (quien marca «visto» ya lo sabe). */
+        quietly(fn) { bus.off(name, onEvent); try { fn(); } finally { if (!fired) bus.on(name, onEvent); } },
     };
 }
+
+let closing = false;
+/** Al apagar el servidor: responde ya a todos los que esperan (su página vuelve a preguntar sola) y nadie más se queda esperando. */
+export const releaseWaits = () => { closing = true; for (const name of bus.eventNames()) bus.emit(name); };
 
 /** Novedades de un pedido (su chat). */
 export const subscribeOrder = (orderId) => subscribe(eventName(orderId));

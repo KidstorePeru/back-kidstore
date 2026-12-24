@@ -216,8 +216,20 @@ async function warnLowBalance() {
 /* ── Comprobar al jugador en la tienda (antes de pagar) ────────────────────── */
 
 const checks = new Map(); // «juego|id|servidor» -> { at, result }
-let checkWindow = { at: 0, n: 0 };
+let checkWindow = { at: 0, n: 0, ips: new Map() };
 const CHECKS_PER_MIN = 20; // el proveedor limita las llamadas por minuto: se reserva la mayoría para las compras
+// Un solo visitante no gasta el cupo de todos: 6 por minuto cada conexión y, cuando quedan pocas, solo para quien no ha
+// comprobado nada en ese minuto.
+const CHECKS_PER_IP = 6, CHECKS_KEPT = 6;
+/** ¿Se puede preguntar al proveedor ahora? Lo anota si sí. Sin `ip` (llamadas internas) solo cuenta el tope general. */
+function takeCheck(ip) {
+    if (Date.now() - checkWindow.at > 60_000) checkWindow = { at: Date.now(), n: 0, ips: new Map() };
+    const mine = ip ? checkWindow.ips.get(ip) || 0 : 0;
+    if (checkWindow.n >= CHECKS_PER_MIN || mine >= CHECKS_PER_IP || (mine > 0 && checkWindow.n >= CHECKS_PER_MIN - CHECKS_KEPT)) return false;
+    checkWindow.n += 1;
+    if (ip) checkWindow.ips.set(ip, mine + 1);
+    return true;
+}
 
 /**
  * @returns {Promise<{ enabled: false } | { enabled: true, status: 'valid'|'invalid'|'format'|'unavailable', name?: string,
@@ -227,7 +239,7 @@ const CHECKS_PER_MIN = 20; // el proveedor limita las llamadas por minuto: se re
  *   Gamepass: why = por qué no se puede comprar (cuesta `now` Robux y debe costar `need`).
  *   why 'region' = esa cuenta es de otra región: la recarga no le sirve.
  */
-export async function checkPlayer({ product, uid, server }) {
+export async function checkPlayer({ product, uid, server, ip = '' }) {
     const p = autoProduct(product);
     if (!p || supplierMode() === 'off') return { enabled: false };
     const cfg = await loadConfig();
@@ -239,8 +251,7 @@ export async function checkPlayer({ product, uid, server }) {
     const key = `${pass ? p.slug : p.game}|${id}|${srv || ''}`;
     const hit = checks.get(key);
     if (hit && Date.now() - hit.at < (hit.result.status === 'valid' ? 10 : 1) * 60_000) return hit.result;
-    if (Date.now() - checkWindow.at > 60_000) checkWindow = { at: Date.now(), n: 0 };
-    if (++checkWindow.n > CHECKS_PER_MIN) return { enabled: true, status: 'unavailable' };
+    if (!takeCheck(ip)) return { enabled: true, status: 'unavailable' };
     const [v, profile] = await Promise.all([
         validatePlayer(p, id, srv, pass ? 8_000 : 12_000),
         p.game === 'roblox' && supplierMode() === 'live' ? robloxProfile(id) : null,

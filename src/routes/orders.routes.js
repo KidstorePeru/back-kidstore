@@ -1,20 +1,25 @@
 // src/routes/orders.routes.js
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { saveOrderController, getMyOrdersController, trackOrderController, resendTrackLinksController } from '../controllers/orders.controller.js';
 import {
     customerMessagesController, customerSendController, customerAccessController, customerImageController,
     customerClubChoiceController,
 } from '../controllers/chat.controller.js';
 import { requireUser } from '../lib/session.js';
-import { rateLimit } from '../middlewares/rateLimit.middleware.js';
+import { perOrder, rateLimit } from '../middlewares/rateLimit.middleware.js';
+import { noNul } from '../lib/cleanText.js';
 
 const router = Router();
+const MIN10 = 10 * 60 * 1000;
+// Cuerpos con una captura (base64, ~3 MB máx.): se leen DESPUÉS de mirar el límite.
+const withImage = express.json({ limit: '4.5mb', reviver: noNul });
 
 // Guardar pedido (lo llama el checkout del front al confirmar la compra; también para
 // invitados sin cuenta). El límite es por IP del cliente.
 router.post(
     '/orders',
-    rateLimit({ windowMs: 10 * 60 * 1000, max: 30, message: 'Demasiados pedidos seguidos. Espera unos minutos.' }),
+    rateLimit({ windowMs: MIN10, max: 30, message: 'Demasiados pedidos seguidos. Espera unos minutos.' }),
+    withImage,
     saveOrderController,
 );
 
@@ -26,7 +31,7 @@ router.get('/orders/me', requireUser, getMyOrdersController);
 // cada pocos segundos mientras está abierta: el límite es amplio.
 router.get(
     '/orders/track/:token',
-    rateLimit({ windowMs: 10 * 60 * 1000, max: 400, message: 'Demasiadas consultas. Espera unos minutos.' }),
+    perOrder({ windowMs: MIN10, max: 400, ipMax: 4000, message: 'Demasiadas consultas. Espera unos minutos.' }),
     trackOrderController,
 );
 
@@ -40,16 +45,16 @@ router.post(
 
 // Chat del pedido (solo pedidos con comprobante). La lectura espera hasta 25 s si no hay
 // mensajes nuevos ("long polling"): ~25 consultas cada 10 min por página abierta.
-const chatRead = rateLimit({ windowMs: 10 * 60 * 1000, max: 600, message: 'Demasiadas consultas. Espera unos minutos.' });
-const chatWrite = rateLimit({ windowMs: 10 * 60 * 1000, max: 60, message: 'Estás enviando muchos mensajes. Espera unos minutos.' });
+const chatRead = perOrder({ windowMs: MIN10, max: 600, ipMax: 6000, message: 'Demasiadas consultas. Espera unos minutos.' });
+const chatWrite = perOrder({ windowMs: MIN10, max: 60, ipMax: 400, message: 'Estás enviando muchos mensajes. Espera unos minutos.' });
 router.get('/orders/track/:token/messages', chatRead, customerMessagesController);
-router.post('/orders/track/:token/messages', chatWrite, customerSendController);
+router.post('/orders/track/:token/messages', chatWrite, withImage, customerSendController);
 router.get('/orders/track/:token/messages/:mid/image', chatRead, customerImageController);
 // Club de Fortnite Global: elige activarlo con un código o con su cuenta.
 router.post('/orders/track/:token/club', chatWrite, customerClubChoiceController);
 router.post(
     '/orders/track/:token/access',
-    rateLimit({ windowMs: 10 * 60 * 1000, max: 10, message: 'Demasiados intentos. Espera unos minutos.' }),
+    perOrder({ windowMs: MIN10, max: 10, ipMax: 100, message: 'Demasiados intentos. Espera unos minutos.' }),
     customerAccessController,
 );
 

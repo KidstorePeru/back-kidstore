@@ -3,6 +3,10 @@
 
 import { renderEmail, esc, currencySymbol, BRAND } from './shell.js';
 import { nameWithRegion, usesZone } from '../lib/paymentProof.js';
+import { breakLinks, teamText } from '../lib/links.js';
+import { clientFields, mailName } from '../lib/mailText.js';
+import { payMethodName } from '../lib/payMethods.js';
+import { publicName } from '../lib/productNames.js';
 
 /* ─────────────────────────────────────────────────────────────
    Bloques reutilizables
@@ -104,7 +108,7 @@ export function verificationEmail({ code, name, email, lang = 'ES', purpose = 'r
       <tr><td style="padding:38px 36px 0;">
         ${EYEBROW(p.eyebrow)}
         ${H1(p.h1)}
-        ${LEAD(L.greeting(name))}
+        ${LEAD(L.greeting(mailName(name)))}
         ${LEAD(p.lead(email))}
       </td></tr>
       <tr><td style="padding:22px 36px 0;">
@@ -200,7 +204,7 @@ const formDataBlock = (formData, lang, title, items) => {
         .map(([k, v]) => `
           <tr>
             <td style="padding:7px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${esc(formLabel(lang, k, v, items))}</td>
-            <td style="padding:7px 0 7px 18px; font-size:13px; font-weight:600; color:#171b2a;">${esc(v)}</td>
+            <td style="padding:7px 0 7px 18px; font-size:13px; font-weight:600; color:#171b2a; word-break:break-word;">${esc(v)}</td>
           </tr>`).join('');
     if (!rows) return '';
     return `
@@ -224,7 +228,6 @@ const ORDER = {
         colProduct: 'Producto', colSubtotal: 'Subtotal', total: 'Total',
         payLabel: 'Método de pago',
         deliveryTitle: 'Datos para la entrega',
-        notesTitle: 'Notas',
         cta: 'Enviar comprobante por WhatsApp',
         waText: (id) => `Hola! Acabo de hacer el pedido #${id} en KidStore. Adjunto mi comprobante de pago.`,
         after: 'Te avisaremos por este medio cuando tu pedido esté en proceso y cuando se complete la entrega.',
@@ -240,7 +243,6 @@ const ORDER = {
         colProduct: 'Item', colSubtotal: 'Subtotal', total: 'Total',
         payLabel: 'Payment method',
         deliveryTitle: 'Delivery details',
-        notesTitle: 'Notes',
         cta: 'Send payment proof on WhatsApp',
         waText: (id) => `Hi! I just placed order #${id} on KidStore. Here is my payment proof.`,
         after: "We'll let you know here when your order is being processed and when the delivery is complete.",
@@ -273,9 +275,10 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
     const L = review ? { ...(ORDER[lang] || ORDER.ES), ...(ORDER_REVIEW[lang] || ORDER_REVIEW.ES),
         h1: (ORDER[lang] || ORDER.ES).h1 } : (ORDER[lang] || ORDER.ES);
     const sym = currencySymbol(currency);
-    const displayName = name && name !== String(email).split('@')[0] ? name : '';
+    // Nada de lo que escribió quien hizo el pedido sale tal cual: el correo podría ser de otra persona (lib/mailText.js).
+    const displayName = name && name !== String(email).split('@')[0] ? mailName(name) : '';
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(L.waText(orderId))}`;
-    const notes = formData?.notes;
+    const fields = clientFields(formData);
 
     const content = `
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
@@ -305,10 +308,10 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">${L.colProduct}</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">${L.colSubtotal}</td>
           </tr>
-          ${itemRows(items, 'S/')}
+          ${itemRows(items.map((i) => ({ ...i, name: publicName(i, lang) })), 'S/')}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">${L.total}</td>
-            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
+            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; white-space:nowrap; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
           </tr>
         </table>
       </td></tr>
@@ -316,20 +319,10 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
       ${currency === 'USD' ? `<tr><td style="padding:10px 36px 0;">${MUTED(L.usdNote)}</td></tr>` : ''}
 
       <tr><td style="padding:16px 36px 0; font-size:13px; color:#868ca0;">
-        ${L.payLabel}: <strong style="color:#6846c5; text-transform:capitalize;">${esc(paymentMethod || '—')}</strong>
+        ${L.payLabel}: <strong style="color:#6846c5;">${esc(payMethodName(paymentMethod, lang))}</strong>
       </td></tr>
 
-      ${formDataBlock(formData, lang, L.deliveryTitle, items)}
-
-      ${notes ? `
-      <tr><td style="padding:14px 36px 0;">
-        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border-left:3px solid #6846c5; border-radius:0 8px 8px 0;">
-          <tr><td style="padding:12px 18px;">
-            <p style="margin:0 0 4px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#868ca0;">${L.notesTitle}</p>
-            <p style="margin:0; font-size:13px; color:#5e6578; line-height:1.6;">${esc(notes)}</p>
-          </td></tr>
-        </table>
-      </td></tr>` : ''}
+      ${formDataBlock(fields, lang, L.deliveryTitle, items)}
 
       <tr><td style="padding:28px 36px 8px;">
         ${review && trackUrl ? button(esc(trackUrl), L.cta) : button(waHref, L.cta, 'whatsapp')}
@@ -356,18 +349,21 @@ export function orderClientEmail({ orderId, name, email, items = [], total, curr
 
 export function orderAdminEmail({ orderId, dbId = null, name, email, phone, items = [], total, currency = 'PEN', paymentMethod, formData = {}, review = false }) {
     const sym = currencySymbol(currency);
+    // Lo que escribió el cliente se lee entero, pero sin que el correo lo convierta en un enlace que se toca.
+    const typed = (v) => esc(teamText(v));
     const notes = formData?.notes;
+    const who = String(name || email).replace(/\s+/g, ' ').slice(0, 60);
     const cleanPhone = String(phone || '').replace(/[^0-9]/g, '');
 
     const infoRow = (label, value) => `
       <tr>
         <td style="padding:8px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${esc(label)}</td>
-        <td style="padding:8px 0 8px 18px; font-size:13px; font-weight:600; color:#171b2a;">${value}</td>
+        <td style="padding:8px 0 8px 18px; font-size:13px; font-weight:600; color:#171b2a; word-break:break-word;">${value}</td>
       </tr>`;
 
     const formRows = Object.entries(formData || {})
         .filter(([k, v]) => !['notes', 'name', 'phone', 'email'].includes(k) && v)
-        .map(([k, v]) => infoRow(formLabel('ES', k, v, items), esc(v)))
+        .map(([k, v]) => infoRow(formLabel('ES', k, v, items), typed(v)))
         .join('');
 
     const content = `
@@ -383,7 +379,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
           <tr><td style="padding:16px 20px;">
             <p style="margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#868ca0;">Cliente</p>
             <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
-              ${infoRow('Nombre', esc(name || '—'))}
+              ${infoRow('Nombre', typed(name || '—'))}
               ${infoRow('Correo', `<a href="mailto:${esc(email)}" style="color:#6846c5; text-decoration:none;">${esc(email)}</a>`)}
               ${phone ? infoRow('Teléfono', `<a href="https://wa.me/${cleanPhone}" style="color:#6846c5; text-decoration:none;">${esc(phone)}</a>`) : ''}
             </table>
@@ -397,16 +393,17 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
             <td colspan="2" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Producto</td>
             <td align="right" style="padding:11px 20px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#6846c5;">Subtotal</td>
           </tr>
-          ${itemRows(items.map((i) => ({ ...i, name: nameWithRegion(i) })), 'S/', differentAccounts(items))}
+          ${itemRows(items.map((i) => ({ ...i, name: teamText(nameWithRegion(i)),
+              details: i.details && Object.fromEntries(Object.entries(i.details).map(([k, v]) => [k, teamText(v)])) })), 'S/', differentAccounts(items))}
           <tr style="background-color:#f6f7fb;">
             <td colspan="2" style="padding:14px 20px; font-size:13px; font-weight:700; color:#5e6578; border-top:2px solid #d9dde8;">Total (${esc(currency)})</td>
-            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
+            <td align="right" style="padding:14px 20px; font-size:19px; font-weight:800; color:#047857; white-space:nowrap; border-top:2px solid #d9dde8;">${sym} ${Number(total).toFixed(2)}</td>
           </tr>
         </table>
       </td></tr>
 
       <tr><td style="padding:16px 36px 0; font-size:13px; color:#868ca0;">
-        Método de pago: <strong style="color:#6846c5; text-transform:capitalize;">${esc(paymentMethod || '—')}</strong>
+        Método de pago: <strong style="color:#6846c5;">${esc(payMethodName(paymentMethod))}</strong>
       </td></tr>
 
       ${formRows ? `
@@ -424,7 +421,7 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fbf1ea; border-left:3px solid #ce743a; border-radius:0 8px 8px 0;">
           <tr><td style="padding:12px 18px;">
             <p style="margin:0 0 4px; font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#9a4f22;">Notas del cliente</p>
-            <p style="margin:0; font-size:13px; color:#5e3a22; line-height:1.6;">${esc(notes)}</p>
+            <p style="margin:0; font-size:13px; color:#5e3a22; line-height:1.6;">${typed(notes).replace(/\n/g, '<br>')}</p>
           </td></tr>
         </table>
       </td></tr>` : ''}
@@ -441,9 +438,41 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
     </table>`;
 
     return {
-        subject: `${review ? '💳 Pago por verificar · ' : ''}Nuevo pedido #${orderId} · ${name || email} · ${sym} ${Number(total).toFixed(2)}`,
-        html: renderEmail({ preheader: `${name || email} — ${items.length} producto(s) — ${sym} ${Number(total).toFixed(2)}`, content, lang: 'ES' }),
+        subject: `${review ? '💳 Pago por verificar · ' : ''}Nuevo pedido #${orderId} · ${teamText(who)} · ${sym} ${Number(total).toFixed(2)}`,
+        html: renderEmail({ preheader: `${teamText(who)} — ${items.length} producto(s) — ${sym} ${Number(total).toFixed(2)}`, content, lang: 'ES' }),
     };
+}
+
+/** Muchos pedidos seguidos: un solo correo al equipo con todos (lib/orderNews.js). */
+export function ordersBurstEmail({ orders }) {
+    const shown = orders.slice(0, 40);
+    const rows = shown.map((o) => `
+          <tr>
+            <td style="padding:12px 18px; border-top:1px solid #e6e9f1;">
+              <p style="margin:0; font-size:14px; font-weight:700; color:#171b2a;">#${esc(o.orderId)} · ${currencySymbol(o.currency)} ${Number(o.total).toFixed(2)}</p>
+              <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#868ca0;">${esc(teamText(String(o.customerName || o.email).slice(0, 60)))} · ${esc(payMethodName(o.paymentMethod))}${o.review ? ' · con captura' : ''}</p>
+              <p style="margin:2px 0 0; font-size:12px; line-height:1.5; color:#5e6578;">${esc(teamText((o.items || []).map(nameWithRegion).join(', ').slice(0, 140)))}</p>
+            </td>
+            <td align="right" style="padding:12px 18px; border-top:1px solid #e6e9f1;">
+              <a href="${SITE}/admin?${o.review ? `chat=${encodeURIComponent(o.dbId)}` : 'tab=pedidos'}" style="display:inline-block; padding:8px 16px; border-radius:8px; background-color:#6846c5; color:#ffffff; font-size:13px; font-weight:700; text-decoration:none;">Abrir</a>
+            </td>
+          </tr>`).join('');
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:34px 36px 0;">
+        ${EYEBROW('Pedidos nuevos')}
+        ${H1(`Entraron ${orders.length} pedidos más`)}
+        ${LEAD('Llegaron muchos pedidos en pocos minutos, así que te los juntamos en un solo correo.')}
+      </td></tr>
+      <tr><td style="padding:18px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="border:1px solid #e6e9f1; border-radius:12px; border-collapse:separate; overflow:hidden;">
+          ${rows}
+        </table>
+      </td></tr>
+      ${orders.length > shown.length ? `<tr><td style="padding:12px 36px 0;">${MUTED(`Y ${orders.length - shown.length} más en el panel.`)}</td></tr>` : ''}
+      <tr><td style="padding:24px 36px 40px;">${button(`${SITE}/admin?tab=pedidos`, 'Ver todos en el panel')}</td></tr>
+    </table>`;
+    return { subject: `🧾 ${orders.length} pedidos nuevos más — KidStore`, html: renderEmail({ preheader: `Llegaron ${orders.length} pedidos en pocos minutos.`, content, lang: 'ES' }) };
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -667,7 +696,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items
-        .map((it) => `<li style="margin:0 0 4px;">${esc(it.name)}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity) || 1}</span></li>`)
+        .map((it) => `<li style="margin:0 0 4px;">${esc(publicName({ id: it.product_id ?? it.id, name: it.name }, lang))}<span style="color:#9aa0b2;">&nbsp;·&nbsp;×${Number(it.quantity) || 1}</span></li>`)
         .join('');
 
     const content = `
@@ -675,7 +704,7 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
       <tr><td style="padding:38px 36px 0;">
         ${EYEBROW(S.eyebrow)}
         ${H1(S.h1)}
-        ${LEAD(T.greeting(name))}
+        ${LEAD(T.greeting(mailName(name)))}
         ${LEAD(S.lead(orderId, amount))}
         ${status === 'delivered' && shot ? LEAD(Number(shot) > 1 ? T.shots : T.shot) : ''}
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
@@ -761,7 +790,7 @@ export function chatMessageEmail({ orderId, name, text = '', image = false, lang
       <tr><td style="padding:38px 36px 0;">
         ${EYEBROW(T.eyebrow)}
         ${H1(T.h1)}
-        ${LEAD(greeting(name))}
+        ${LEAD(greeting(mailName(name)))}
         ${LEAD(T.lead(orderId))}
       </td></tr>
       <tr><td style="padding:12px 36px 0;">
@@ -923,13 +952,105 @@ export function passwordChangedEmail({ name = '', lang = 'ES' }) {
       <tr><td style="padding:38px 36px 0;">
         ${EYEBROW(T.eyebrow)}
         ${H1(T.h1)}
-        ${LEAD(T.greeting(name))}
+        ${LEAD(T.greeting(mailName(name)))}
         ${LEAD(T.lead)}
         ${LEAD(T.notMe)}
       </td></tr>
       <tr><td style="padding:22px 36px 40px;">${button(`${SITE}/forgot-password`, T.cta)}</td></tr>
     </table>`;
     return { subject: T.subject, html: renderEmail({ preheader: T.pre, content, lang }) };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Aviso al correo ANTERIOR: el correo de la cuenta cambió
+   ───────────────────────────────────────────────────────────── */
+
+const MOVED_T = {
+    ES: {
+        subject: 'Cambió el correo de tu cuenta de KidStore',
+        pre: 'Tu cuenta ya no usa este correo.',
+        eyebrow: 'Seguridad de la cuenta',
+        h1: 'Cambió el correo de tu cuenta',
+        greeting: (n) => (n ? `Hola, ${esc(n)}:` : 'Hola:'),
+        lead: (to) => `El correo de tu cuenta de KidStore se cambió hace un momento a <strong style="color:#171b2a;">${esc(to)}</strong>. Desde ahora entras con ese correo y los avisos de tu cuenta llegan ahí.`,
+        ok: 'Si fuiste tú, no tienes que hacer nada.',
+        notMe: '<strong style="color:#171b2a;">¿No fuiste tú?</strong> Escríbenos cuanto antes, respondiendo a este correo o por WhatsApp, y te ayudamos a recuperar tu cuenta.',
+        cta: 'Escribir por WhatsApp',
+        wa: 'Hola! Me llegó un correo de que cambió el correo de mi cuenta de KidStore y no fui yo.',
+    },
+    EN: {
+        subject: 'Your KidStore account email changed',
+        pre: 'Your account no longer uses this email.',
+        eyebrow: 'Account security',
+        h1: 'Your account email changed',
+        greeting: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
+        lead: (to) => `The email on your KidStore account was just changed to <strong style="color:#171b2a;">${esc(to)}</strong>. From now on you sign in with that email and your account notices go there.`,
+        ok: "If this was you, you don't need to do anything.",
+        notMe: '<strong style="color:#171b2a;">Wasn\'t you?</strong> Write to us as soon as possible by replying to this email or on WhatsApp, and we\'ll help you get your account back.',
+        cta: 'Message us on WhatsApp',
+        wa: "Hi! I got an email saying my KidStore account email changed and it wasn't me.",
+    },
+};
+
+/** El correo nuevo va tapado («an•••@gmail.com»): este aviso puede leerlo quien ya no es dueño de la cuenta. */
+export function emailChangedEmail({ name = '', to = '', lang = 'ES' }) {
+    const T = MOVED_T[lang] || MOVED_T.ES;
+    const [user = '', host = ''] = String(to).split('@');
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(T.greeting(mailName(name)))}
+        ${LEAD(T.lead(breakLinks(`${user.slice(0, 2)}•••@${host}`)))}
+        ${LEAD(T.ok)}
+        ${LEAD(T.notMe)}
+      </td></tr>
+      <tr><td style="padding:22px 36px 40px;">${button(`https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.wa)}`, T.cta, 'whatsapp')}</td></tr>
+    </table>`;
+    return { subject: T.subject, html: renderEmail({ preheader: T.pre, content, lang }) };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Entradas al panel (siempre en español)
+   ───────────────────────────────────────────────────────────── */
+
+/** kind: 'login' (alguien entró) | 'blocked' (se bloqueó por contraseñas equivocadas). */
+export function adminLoginEmail({ kind, ip = '', device = '', at = new Date() }) {
+    const blocked = kind === 'blocked';
+    const when = new Date(at).toLocaleString('es-PE', { dateStyle: 'full', timeStyle: 'short', timeZone: 'America/Lima' });
+    const row = (label, value) => `
+          <tr>
+            <td style="padding:7px 0; font-size:13px; color:#868ca0; white-space:nowrap;">${label}</td>
+            <td style="padding:7px 0 7px 18px; font-size:13px; font-weight:600; color:#171b2a;">${esc(breakLinks(value))}</td>
+          </tr>`;
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:34px 36px 0;">
+        ${EYEBROW('Seguridad del panel')}
+        ${H1(blocked ? 'Alguien está probando contraseñas en tu panel' : 'Entraron a tu panel desde un equipo nuevo')}
+        ${LEAD(blocked ? 'Hubo varios intentos seguidos con la contraseña equivocada, así que bloqueamos ese equipo un rato. Nadie entró.'
+            : 'Alguien entró con la contraseña del panel desde un equipo que no conocíamos (o que borró sus datos de navegación).')}
+      </td></tr>
+      <tr><td style="padding:16px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
+          <tr><td style="padding:14px 20px;"><table role="presentation" border="0" cellpadding="0" cellspacing="0">
+            ${row('Cuándo', `${when} (hora de Perú)`)}
+            ${row('Equipo', device || 'No lo sabemos')}
+            ${row('Conexión (IP)', ip || 'No la sabemos')}
+          </table></td></tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:16px 36px 0;">
+        ${LEAD(blocked ? 'Si fuiste tú, espera unos minutos y vuelve a intentarlo. Si no, no tienes que hacer nada: solo asegúrate de que tu contraseña sea larga y no la uses en otra web.'
+            : 'Si fuiste tú o alguien de tu equipo, no tienes que hacer nada. <strong style="color:#171b2a;">Si no lo reconoces, cambia la contraseña del panel ahora mismo.</strong>')}
+      </td></tr>
+      <tr><td style="padding:14px 36px 40px;">${button(`${SITE}/admin`, 'Abrir el panel')}</td></tr>
+    </table>`;
+    return {
+        subject: blocked ? '🚨 Alguien está probando contraseñas en tu panel — KidStore' : '🔐 Entraron a tu panel desde un equipo nuevo — KidStore',
+        html: renderEmail({ preheader: `${breakLinks(device || 'Equipo desconocido')} · ${ip || 'sin IP'} · ${when}`, content, lang: 'ES' }),
+    };
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -942,13 +1063,13 @@ export function adminAlertEmail({ title, body = '', url }) {
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
       <tr><td style="padding:34px 36px 0;">
         ${EYEBROW('Aviso del panel')}
-        ${H1(esc(title))}
-        ${body ? LEAD(esc(body).replace(/\n/g, '<br>')) : ''}
+        ${H1(esc(teamText(title)))}
+        ${body ? LEAD(esc(teamText(body)).replace(/\n/g, '<br>')) : ''}
       </td></tr>
       <tr><td style="padding:22px 36px 0;">${button(esc(href), 'Abrir en el panel')}</td></tr>
       <tr><td style="padding:16px 36px 40px;">${MUTED('Te llega por correo porque ningún dispositivo del equipo tiene activados los avisos push. Actívalos en el panel (pestaña Inicio) para recibirlos al instante.')}</td></tr>
     </table>`;
-    return { subject: `${title} — KidStore`, html: renderEmail({ preheader: body || title, content, lang: 'ES' }) };
+    return { subject: `${teamText(title)} — KidStore`, html: renderEmail({ preheader: teamText(body || title), content, lang: 'ES' }) };
 }
 
 // Piezas comunes para otras plantillas (emails/complaints.js).

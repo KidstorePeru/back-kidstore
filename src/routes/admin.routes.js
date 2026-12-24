@@ -12,6 +12,7 @@ import {
 import {
   adminMessagesController, adminSendController, adminImageController, adminAccessController,
 } from '../controllers/chat.controller.js';
+import { loginAlertController, auditController } from '../controllers/security.controller.js';
 import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
 
 const router = Router();
@@ -22,6 +23,9 @@ router.get('/admin/orders/events',   requireAdmin, adminOrderEventsController);
 router.patch('/admin/orders/status', requireAdmin, adminUpdateStatusController);
 router.get('/admin/users',           requireAdmin, getRegisteredUsersController);
 router.get('/admin/orders/:id/proof', requireAdmin, getOrderProofController);
+// Seguridad del panel: aviso al entrar (lo llama /api/admin-login del front) y últimos movimientos.
+router.post('/admin/login-alert',    requireAdmin, loginAlertController);
+router.get('/admin/audit',           requireAdmin, auditController);
 // Chat del pedido
 router.get('/admin/orders/:id/messages',                 requireAdmin, adminMessagesController);
 router.post('/admin/orders/:id/messages',                requireAdmin, adminSendController);

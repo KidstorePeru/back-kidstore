@@ -50,30 +50,47 @@ async function notifyStatusChange(order, { shots = 0 } = {}) {
 /**
  * Guarda el estado nuevo y deja en el chat el aviso, el link, las capturas y el mensaje automático.
  * @param {{ id: number|string, from: string, status: string, note?: string, refundAmount?: number|null,
- *           stored?: { key: string, type: string }[], link?: string|null, onlyFrom?: string, auto?: boolean }} o
+ *           stored?: { key: string, type: string }[], link?: string|null, onlyFrom?: string, auto?: boolean, onlyRefundAt?: Date|null }} o
  *   from: estado anterior · stored: capturas ya guardadas · onlyFrom: solo si el pedido sigue en ese estado
- *   (devuelve null si ya cambió) · auto: lo hizo el sistema (queda en la auditoría).
+ *   (devuelve null si ya cambió) · auto: lo hizo el sistema (queda en la auditoría) · onlyRefundAt: al reembolsar, solo si
+ *   su último reembolso sigue siendo el de esa hora (dos toques o dos administradores a la vez no lo anotan dos veces).
  * @returns {Promise<null | { order: any, changed: boolean, announce: () => void }>} `announce` manda el correo y el
  *   aviso push: se llama al final para no hacer esperar a quien cambió el estado.
  */
-export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false }) {
+export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt }) {
+  const refund = status === 'refunded' && refundAmount != null;
+  const params = [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount];
+  const guards = [];
+  if (onlyFrom) { params.push(onlyFrom); guards.push(`status = $${params.length}`); }
+  // Se compara al milisegundo: es lo que conserva JavaScript de la fecha.
+  if (refund && onlyRefundAt !== undefined) {
+    params.push(onlyRefundAt);
+    guards.push(`date_trunc('milliseconds', refunded_at) IS NOT DISTINCT FROM $${params.length}::timestamptz`);
+  }
   const result = await pool.query(
-    `UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
+    `WITH done AS (
+     UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
             -- (aquí "status" es el estado anterior) hora de la entrega, para cerrar el chat a las 48 h
             delivered_at  = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NOW() ELSE delivered_at END,
             -- entregado otra vez (faltaba algo): se le vuelve a preguntar si lo recibió, y puede avisar de un problema
             received_at   = CASE WHEN $1::varchar = 'delivered' AND status <> 'delivered' THEN NULL ELSE received_at END,
-            refunded_at   = CASE WHEN $1::varchar = 'refunded' AND status <> 'refunded' THEN NOW() ELSE refunded_at END,
+            refunded_at   = CASE WHEN $1::varchar = 'refunded' AND (status <> 'refunded' OR $4::numeric IS NOT NULL) THEN NOW() ELSE refunded_at END,
             refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
-            chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END
-      WHERE id = $2${onlyFrom ? ' AND status = $5' : ''}
+            chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END,
+            new_proof_at  = CASE WHEN status <> $1::varchar THEN NULL ELSE new_proof_at END
+      WHERE id = $2${guards.map((g) => ` AND ${g}`).join('')}
   RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at,
-            total, currency, refund_amount`,
-    [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount, ...(onlyFrom ? [onlyFrom] : [])],
+            total, currency, refund_amount),
+     -- Cada devolución queda anotada junto con el cambio: o las dos cosas o ninguna.
+     noted AS (
+     INSERT INTO order_refunds (order_id, amount, currency)
+     SELECT id, $4::numeric, currency FROM done WHERE $1::varchar = 'refunded' AND $4::numeric IS NOT NULL)
+     SELECT * FROM done`,
+    params,
   );
   const order = result.rows[0];
   if (!order) return null; // ya no estaba en `onlyFrom`
-  const changed = from !== status;
+  const changed = from !== status || refund; // otra devolución del mismo pedido también se le cuenta al cliente
   const shots = stored.length;
 
   // Chat del pedido: aviso del cambio de estado y, al terminar, se borra el acceso a la cuenta.

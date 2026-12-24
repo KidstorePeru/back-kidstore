@@ -11,7 +11,9 @@ import pool from '../db.js';
 import { ACCESS_TTL_HOURS } from './accessVault.js';
 
 export const MAX_TEXT = 1000;
-export const MAX_MESSAGES_PER_ORDER = 400;
+// Cada lado tiene su propio tope: un cliente que llena el chat no deja al equipo sin poder responderle.
+export const MAX_MESSAGES_PER_ORDER = 400; // del cliente
+export const MAX_TEAM_MESSAGES = 1000;     // del equipo (los automáticos no cuentan)
 // refunded = le devolvimos el dinero (con la captura del reembolso en el chat).
 export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled', 'refunded'];
 
@@ -19,6 +21,9 @@ export const FINAL_STATUSES = ['delivered', 'rejected', 'cancelled', 'refunded']
 // responde, a las 48 h. Si avisa de un problema (o lo reabres desde el panel) sigue abierto
 // hasta que lo cierres. Cerrado = se puede leer, pero el cliente ya no escribe.
 export const CHAT_GRACE_HOURS = 48;
+/** Sin confirmar la recepción se puede avisar de un problema hasta estos días después de la entrega; luego, por WhatsApp. */
+export const PROBLEM_DAYS = 7;
+const sinceDelivery = (order, now) => now - new Date(order.delivered_at || order.updated_at).getTime();
 
 /**
  * ¿Por qué está cerrado el chat? null = abierto.
@@ -40,6 +45,10 @@ export function chatClosure(order, now = Date.now()) {
     const since = new Date(order.delivered_at || order.updated_at).getTime();
     return now - since >= CHAT_GRACE_HOURS * 3600_000 ? 'timeout' : null;
 }
+
+/** ¿Tocó «Sí, ya lo recibí» y aún puede deshacerlo? Durante las 48 h desde la entrega, si el equipo no cerró el chat. */
+export const canReopen = (order, now = Date.now()) => order.status === 'delivered' && !!order.received_at
+    && order.chat_state !== 'closed' && sinceDelivery(order, now) < CHAT_GRACE_HOURS * 3600_000;
 
 /**
  * ¿El cliente avisó de un problema y sigue sin resolverse? Manda el último de los dos avisos del chat: 'problem' (lo
@@ -73,15 +82,18 @@ async function withLockedOrder(orderId, db, fn) {
 
 /**
  * "Tengo un problema": abre el chat y deja el aviso, aunque el equipo ya lo hubiera reabierto antes. Dos toques
- * seguidos no duplican el aviso y, si algo falla, no queda abierto sin aviso.
- * @returns {Promise<'new' | 'already' | 'received' | 'closed' | 'not_delivered'>} 'new' = aviso guardado (hay que alertar al equipo)
+ * seguidos no duplican el aviso y, si algo falla, no queda abierto sin aviso. Si ya había dicho que lo recibió, lo puede
+ * deshacer mientras `canReopen`.
+ * @returns {Promise<'new' | 'already' | 'received' | 'closed' | 'late' | 'not_delivered'>} 'new' = aviso guardado (hay que alertar al equipo)
  */
 export const reportProblem = (orderId, db = pool) => withLockedOrder(orderId, db, async (client, order) => {
     if (order?.status !== 'delivered') return 'not_delivered';
-    if (order.received_at) return 'received';
+    if (order.received_at && !canReopen(order)) return 'received';
     if (chatClosure(order) === 'admin') return 'closed';
-    if (order.chat_state === 'open' && await hasOpenProblem(orderId, client)) return 'already';
-    await client.query(`UPDATE orders SET chat_state = 'open' WHERE id = $1`, [orderId]);
+    if (order.chat_state === 'open') {
+        if (!order.received_at && await hasOpenProblem(orderId, client)) return 'already';
+    } else if (sinceDelivery(order, Date.now()) >= PROBLEM_DAYS * 24 * 3600_000) return 'late';
+    await client.query(`UPDATE orders SET chat_state = 'open', received_at = NULL WHERE id = $1`, [orderId]);
     await addMessage(orderId, { sender: 'customer', kind: 'status', body: 'problem' }, client);
     return 'new';
 });
@@ -107,15 +119,29 @@ export function chatImageKey(ext) {
     return `chat/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomBytes(16).toString('hex')}.${ext}`;
 }
 
-/** @param {import('pg').Pool | import('pg').PoolClient} [db] */
-export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null }, db = pool) {
+/**
+ * Guarda un mensaje y devuelve su id; null si `clientId` ya estaba en ese pedido (el navegador lo reintentó).
+ * @param {import('pg').Pool | import('pg').PoolClient} [db]
+ */
+export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null, clientId = null, imageHash = null }, db = pool) {
     const r = await db.query(
-        `INSERT INTO order_messages (order_id, sender, kind, body, meta, image_key, image_type, secret_enc)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO order_messages (order_id, sender, kind, body, meta, image_key, image_type, secret_enc, client_id, image_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (order_id, client_id) WHERE client_id IS NOT NULL DO NOTHING
          RETURNING id`,
-        [orderId, sender, kind, body, meta ? JSON.stringify(meta) : null, imageKey, imageType, secret],
+        [orderId, sender, kind, body, meta ? JSON.stringify(meta) : null, imageKey, imageType, secret, clientId, imageHash],
     );
-    return Number(r.rows[0].id);
+    return r.rows[0] ? Number(r.rows[0].id) : null;
+}
+
+/** Código que pone el navegador a cada mensaje (8 a 64 letras, números, «_» o «-»); cualquier otra cosa se ignora. */
+export const cleanClientId = (raw) => (typeof raw === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : null);
+
+/** Id del mensaje ya guardado con ese código, o null. */
+export async function messageByClientId(orderId, clientId) {
+    if (!clientId) return null;
+    const r = await pool.query('SELECT id FROM order_messages WHERE order_id = $1 AND client_id = $2', [orderId, clientId]);
+    return r.rows[0] ? Number(r.rows[0].id) : null;
 }
 
 /** Productos del pedido (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
@@ -124,20 +150,22 @@ export async function orderProductIds(orderId) {
     return r.rows.map((x) => x.product_id);
 }
 
-export async function countMessages(orderId) {
-    const r = await pool.query('SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1', [orderId]);
-    return r.rows[0].n;
+/** ¿Ese lado llegó a su tope de mensajes en el pedido? */
+export async function chatFull(orderId, sender) {
+    const r = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1 AND sender = $2 AND meta->>'auto' IS NULL`, [orderId, sender]);
+    return r.rows[0].n >= (sender === 'customer' ? MAX_MESSAGES_PER_ORDER : MAX_TEAM_MESSAGES);
 }
 
 /** Mensajes con id > after (en orden). El contenido del acceso nunca sale de aquí. */
 export async function listMessages(orderId, after = 0) {
     const r = await pool.query(
-        `SELECT id, sender, kind, body, meta, (image_key IS NOT NULL) AS has_image, created_at,
+        `SELECT id, sender, kind, body, meta, client_id, (image_key IS NOT NULL) AS has_image, created_at,
                 (secret_enc IS NOT NULL AND created_at > NOW() - make_interval(hours => $3)) AS access_available
            FROM order_messages
           WHERE order_id = $1 AND id > $2
           ORDER BY id
-          LIMIT ${MAX_MESSAGES_PER_ORDER}`,
+          LIMIT 2000`,
         [orderId, after, ACCESS_TTL_HOURS],
     );
     return r.rows.map((m) => ({
@@ -148,6 +176,8 @@ export async function listMessages(orderId, after = 0) {
         status: m.kind === 'status' ? m.body : undefined,
         note: m.meta?.note || undefined,
         proof: m.meta?.proof === true || undefined,
+        newProof: m.meta?.newProof === true || undefined, // otra captura del pago, enviada tras un rechazo
+        clientId: m.client_id || undefined,
         auto: m.meta?.auto || undefined, // mensaje automático (ver chatAuto.js)
         delivery: m.meta?.delivery === true || undefined, // captura de la entrega (al marcar entregado)
         refund: m.meta?.refund === true || undefined,     // captura del reembolso

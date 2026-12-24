@@ -8,6 +8,7 @@
 //   club_code / club_access — Club de Fortnite Global: eligió activarlo con un código o con su cuenta
 //   delivered — pedido entregado (el acceso ya se borró) e invitación a kidstoreperu.net para la próxima (lib/netInvite.js)
 //   rejected  — pago no confirmado: cómo corregirlo
+//   new_proof — tras el rechazo, el cliente mandó otra captura: la recibimos (una vez por rechazo)
 //   refunded  — le devolvimos el dinero (con la captura del reembolso arriba)
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
 // Cortos: casi todos los leen en el celular, y la tarjeta de arriba del chat ya explica qué toca hacer.
@@ -347,6 +348,9 @@ const T = {
               '🔒 Ya borramos el acceso que nos enviaste; si quieres, puedes cambiar tu contraseña.' + bye('ES', invite),
         rejected: () =>
             'Si crees que es un error, envíanos aquí otra captura del pago donde se vean el monto, la fecha y el n.º de operación, y lo revisamos. 🙏',
+        new_proof: ({ off }) =>
+            '📸 Recibimos tu nueva captura. ' + (off ? `Ahora estamos cerrados: la revisamos ${off.when} y te avisamos aquí mismo.` : 'La revisamos y te avisamos aquí mismo.')
+            + ' No tienes que enviarla otra vez.',
         refunded: ({ name, amount, shot }) =>
             `💸 ${name ? `${name}, te` : 'Te'} devolvimos ${amount || 'tu dinero'}.` +
             (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} del reembolso 📸` : '') + '\n\n' +
@@ -423,6 +427,9 @@ const T = {
               '🔒 We deleted the access you sent us; you can change your password if you like.' + bye('EN', invite),
         rejected: () =>
             "If you think this is a mistake, send us another screenshot of the payment here showing the amount, date and transaction number, and we'll check it. 🙏",
+        new_proof: ({ off }) =>
+            '📸 We received your new screenshot. ' + (off ? `We're closed right now: we'll check it ${off.when} and let you know right here.` : "We'll check it and let you know right here.")
+            + " You don't need to send it again.",
         refunded: ({ name, amount, shot }) =>
             `💸 ${name ? `${name}, we` : 'We'} refunded you ${amount || 'your money'}.` +
             (shot ? ` We left you the refund ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\n' +
@@ -525,7 +532,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         epicId: many ? '' : o.epic_id,
         uid: many ? '' : o.uid,
         link: many ? '' : o.link,
-        off: key === 'received' || key === 'club_code' ? offHoursInfo(lang) : null,
+        off: ['received', 'club_code', 'new_proof'].includes(key) ? offHoursInfo(lang) : null,
         shot,
         amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${Number(amount).toFixed(2)}` : '',
         club,

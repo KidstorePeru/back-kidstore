@@ -9,6 +9,7 @@
 // POST /admin/auto/orders/:id/manual panel: { row } = esa recarga ya la hizo el equipo a mano
 import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
+import { network } from '../lib/loginGuard.js';
 import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js';
 import {
     DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, testBuying, spentToday, checkPlayer, queueAutoDelivery, correctTarget, markManual,
@@ -26,7 +27,7 @@ export const playerCheckController = async (req, res) => {
         return res.status(400).json({ success: false, error: 'Datos no válidos.' });
     }
     try {
-        res.json({ success: true, ...(await checkPlayer({ product, uid, server })) });
+        res.json({ success: true, ...(await checkPlayer({ product, uid, server, ip: network(req.ip) })) });
     } catch (err) {
         // Nunca frena una compra: si no se puede comprobar, la tienda sigue como siempre.
         console.error('❌ Comprobación del jugador:', err.message);

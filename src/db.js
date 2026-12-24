@@ -216,6 +216,50 @@ export const initDB = async () => {
             CREATE INDEX IF NOT EXISTS idx_orders_order_id   ON orders(order_id);
             CREATE INDEX IF NOT EXISTS idx_orders_status     ON orders(status);
 
+            -- Dic 2026 (revisión). Todo son columnas nuevas y opcionales: el código anterior sigue funcionando sin ellas.
+            --   guest          = hecho sin iniciar sesión con el correo de una cuenta que ya existía (puede no ser suyo)
+            --   proof_hash     = huella SHA-256 de la captura: la misma captura en otro pedido se avisa en el panel
+            --   new_proof_at   = con el pago rechazado, el cliente mandó otra captura (se borra al cambiar el estado)
+            --   chat_notice_at = cuándo comprobar si el cliente ya leyó; si no, sale el correo
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS guest          BOOLEAN;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS proof_hash     VARCHAR(64);
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS new_proof_at   TIMESTAMPTZ;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_notice_at TIMESTAMPTZ;
+            CREATE INDEX IF NOT EXISTS idx_orders_proof_hash  ON orders(proof_hash) WHERE proof_hash IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_orders_chat_notice ON orders(chat_notice_at) WHERE chat_notice_at IS NOT NULL;
+            -- Código que pone el navegador a cada mensaje: un reintento no lo guarda dos veces.
+            ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS client_id  VARCHAR(64);
+            ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS image_hash VARCHAR(64);
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_order_messages_client ON order_messages(order_id, client_id) WHERE client_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_order_messages_hash ON order_messages(image_hash) WHERE image_hash IS NOT NULL;
+            -- Cada devolución de dinero queda anotada (orders solo guarda la última).
+            CREATE TABLE IF NOT EXISTS order_refunds (
+                id         BIGSERIAL     PRIMARY KEY,
+                order_id   INTEGER       NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+                amount     NUMERIC(10,2) NOT NULL,
+                currency   VARCHAR(5)    NOT NULL,
+                created_at TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+            );
+            CREATE INDEX IF NOT EXISTS idx_order_refunds_order ON order_refunds(order_id, id);
+            INSERT INTO order_refunds (order_id, amount, currency, created_at)
+                SELECT o.id, o.refund_amount, o.currency, o.refunded_at FROM orders o
+                 WHERE o.refunded_at IS NOT NULL AND o.refund_amount IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM order_refunds r WHERE r.order_id = o.id);
+            -- Desde dónde entró bien cada cuenta (huella de la IP, no la IP): si alguien prueba contraseñas desde fuera,
+            -- su dueño puede seguir entrando.
+            CREATE TABLE IF NOT EXISTS known_logins (
+                user_id     INTEGER     NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                source_hash VARCHAR(43) NOT NULL,
+                last_ok_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (user_id, source_hash)
+            );
+            -- Búsquedas de todos los días.
+            CREATE INDEX IF NOT EXISTS idx_orders_email_lower   ON orders(LOWER(user_email), created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_orders_created       ON orders(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_order_items_order    ON order_items(order_id);
+            CREATE INDEX IF NOT EXISTS idx_users_email_lower    ON users(LOWER(email));
+            CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
+
             -- Configuración de la tienda: visibilidad de juegos / pestañas /
             -- productos gestionada desde el panel de admin (clave → booleano).
             CREATE TABLE IF NOT EXISTS site_config (

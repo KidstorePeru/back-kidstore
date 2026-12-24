@@ -2,19 +2,20 @@
 // Mensajes nuevos al instante con "long polling" (GET …/messages?after=<id>&wait=1).
 import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
-import { parseProof } from '../lib/paymentProof.js';
+import { parseProof, proofHash } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
-import { addMessage, listMessages, countMessages, chatImageKey, chatClosure, orderProductIds, hasOpenProblem, MAX_TEXT, MAX_MESSAGES_PER_ORDER } from '../lib/chat.js';
+import {
+    addMessage, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, orderProductIds, hasOpenProblem, MAX_TEXT,
+} from '../lib/chat.js';
+import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
+import { notifyCustomer } from '../lib/chatNotice.js';
 import { CLUB_CODE_PRODUCT, clubCodeOption, deliveryKind, directMode, directModes, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { moveToAccount } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
-import { sendEmail } from '../services/email.service.js';
-import { chatMessageEmail } from '../emails/templates.js';
-import { trackUrl } from './orders.controller.js';
-import { pushToOrder, adminTexts, customerTexts } from '../lib/push.js';
+import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
 
 const WAIT_MS = 25_000;
@@ -24,7 +25,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
 const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
                     form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at,
-                    received_at, delivered_at, chat_state, refunded_at, refund_amount, currency`;
+                    received_at, delivered_at, chat_state, refunded_at, refund_amount, currency, new_proof_at`;
 
 export async function orderByToken(token) {
     if (!TOKEN_RE.test(String(token || ''))) return null;
@@ -74,20 +75,53 @@ async function deliveryState(order) {
     };
 }
 
+/** Cuánto hace que no se anota la visita del cliente para volver a escribirla (cada página abierta pregunta sin parar). */
+const SEEN_EVERY_MS = 15_000;
+
+/**
+ * Anota hasta qué mensaje leyó ese lado y, si es el cliente, su última visita. Nunca pasa del último mensaje real del
+ * pedido (el número lo manda el navegador). Devuelve si «visto» avanzó.
+ */
+async function markSeen(order, viewer, upTo) {
+    const customer = viewer === 'customer';
+    const col = customer ? 'customer_seen_msg' : 'admin_seen_msg';
+    const visit = customer && Date.now() - (order.customer_seen_at ? new Date(order.customer_seen_at).getTime() : 0) > SEEN_EVERY_MS;
+    const ahead = upTo > Number(order[col]);
+    if (!visit && !ahead) return false;
+    const r = await pool.query(
+        `UPDATE orders SET ${col} = GREATEST(${col}, LEAST($2::bigint, (SELECT COALESCE(MAX(id), 0) FROM order_messages WHERE order_id = $1)))
+                ${customer ? ', customer_seen_at = NOW()' : ''}
+          WHERE id = $1 RETURNING ${col} AS seen, customer_seen_at`, [order.id, upTo]);
+    const before = Number(order[col]);
+    order[col] = r.rows[0]?.seen ?? order[col];
+    order.customer_seen_at = r.rows[0]?.customer_seen_at ?? order.customer_seen_at;
+    return Number(order[col]) > before;
+}
+
 async function readChat(req, res, load, viewer) {
     let order = await load();
     if (!order) return notFound(res);
     const after = afterParam(req.query.after);
     const wantsWait = req.query.wait === '1';
+    const seenFlag = req.query.seen === '1';
 
     const sub = wantsWait ? subscribeOrder(order.id) : null;
+    const seen = async (upTo) => {
+        if (!await markSeen(order, viewer, upTo)) return;
+        if (sub) sub.quietly(() => notifyOrder(order.id)); else notifyOrder(order.id);
+    };
     try {
+        // Lo que ya tenía en pantalla al preguntar. Lo que llegue durante la espera se marca en su siguiente consulta: pudo
+        // cambiar de app a mitad y no haberlo visto.
+        await seen(seenFlag ? after : 0);
         let messages = await listMessages(order.id, after);
         // Sin novedades: se espera hasta que alguien escriba o cambie el estado (máx. 25 s).
         // Si el estado cambió mientras tanto (updatedAt distinto), se responde enseguida.
         const knownUpdate = req.query.since ? String(req.query.since) : null;
         const stateChanged = knownUpdate && new Date(order.updated_at).toISOString() !== knownUpdate;
+        let waited = false;
         if (sub && messages.length === 0 && !stateChanged) {
+            waited = true;
             const woke = await sub.wait(WAIT_MS, res);
             if (res.writableEnded || res.destroyed) return;
             if (woke) {
@@ -97,22 +131,8 @@ async function readChat(req, res, load, viewer) {
             }
         }
 
-        // Visto / en línea.
-        const lastId = messages.length ? messages[messages.length - 1].id : after;
-        const seenFlag = req.query.seen === '1';
-        if (viewer === 'customer') {
-            const r = await pool.query(
-                `UPDATE orders SET customer_seen_at = NOW(),
-                        customer_seen_msg = CASE WHEN $3 AND customer_seen_msg < $2 THEN $2 ELSE customer_seen_msg END
-                  WHERE id = $1
-              RETURNING customer_seen_msg`,
-                [order.id, lastId, seenFlag],
-            );
-            if (seenFlag && Number(r.rows[0]?.customer_seen_msg) !== Number(order.customer_seen_msg)) notifyOrder(order.id);
-        } else if (seenFlag && lastId > Number(order.admin_seen_msg)) {
-            await pool.query('UPDATE orders SET admin_seen_msg = $2 WHERE id = $1 AND admin_seen_msg < $2', [order.id, lastId]);
-            notifyOrder(order.id);
-        }
+        if (!waited && seenFlag && messages.length) await seen(messages[messages.length - 1].id);
+        else if (waited && viewer === 'customer') await seen(0); // sigue en línea
 
         res.set('Cache-Control', 'no-store');
         const closed = chatClosure(order);
@@ -132,6 +152,8 @@ async function readChat(req, res, load, viewer) {
             success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), modes: directModes(products), group: orderGroup(products),
             club: await clubState(order.id, products), // Club de Fortnite Global: código o su cuenta (null si no lo lleva)
             ...(await deliveryState(order)),
+            canReopen: canReopen(order), // dijo «ya lo recibí» y aún puede deshacerlo
+            newProof: order.status === 'rejected' && !!order.new_proof_at, // tras el rechazo ya mandó otra captura
         };
         if (viewer === 'customer') {
             return res.json({
@@ -176,16 +198,27 @@ export const adminMessagesController = async (req, res) => {
 
 const MAX_CUSTOMER_IMAGES = 25;
 
-/** Envía el mensaje y responde al navegador. Devuelve null si no se envió (ya respondió el error). */
+const FULL = {
+    customer: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.',
+    admin: 'Ya enviaste el máximo de mensajes en este chat. Sigue con el cliente por WhatsApp.',
+};
+async function isFull(res, order, sender) {
+    if (!await chatFull(order.id, sender)) return false;
+    res.status(429).json({ success: false, error: FULL[sender] });
+    return true;
+}
+
+/** El navegador repitió un envío que sí había llegado (se cortó la respuesta): se le devuelve el mismo mensaje. */
+const repeated = (res, id, extra = {}) => { res.status(200).json({ success: true, id, duplicate: true, ...extra }); return null; };
+
+/** Envía el mensaje y responde al navegador. Devuelve null si no hay nada que avisar (ya respondió el error o era repetido). */
 async function sendMessage(req, res, order, sender) {
-    const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
+    const clientId = cleanClientId(req.body?.clientId);
+    const text = cleanBlock(req.body?.text, MAX_TEXT + 1);
     const image = req.body?.image;
-    if (!text && !image) { res.status(400).json({ success: false, error: 'Escribe un mensaje.' }); return null; }
+    if (isBlank(text) && !image) { res.status(400).json({ success: false, error: 'Escribe un mensaje.' }); return null; }
     if (text.length > MAX_TEXT) { res.status(400).json({ success: false, error: `El mensaje es demasiado largo (máx. ${MAX_TEXT} caracteres).` }); return null; }
-    if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
-        res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
-        return null;
-    }
+    if (await isFull(res, order, sender)) return null;
     // Tope de imágenes del cliente por pedido (nadie llena el almacenamiento desde un chat).
     if (image && sender === 'customer') {
         const r = await pool.query(
@@ -197,10 +230,13 @@ async function sendMessage(req, res, order, sender) {
     }
 
     let id;
+    // Pago rechazado y el cliente manda una imagen: es su nueva captura. Se marca y se avisa; el estado lo decide el equipo.
+    const newProof = !!image && sender === 'customer' && order.status === 'rejected';
     if (image) {
         const parsed = parseProof(image);
         if (parsed.error) {
             const error = /JPG/.test(parsed.error) ? 'Solo se pueden enviar imágenes (JPG, PNG o WEBP).'
+                : /abrir/.test(parsed.error) ? 'No pudimos abrir la imagen. Prueba con otra o hazle una captura de pantalla.'
                 : /grande/.test(parsed.error) ? 'La imagen es demasiado grande (máximo 3 MB).' : 'La imagen no es válida.';
             res.status(400).json({ success: false, error });
             return null;
@@ -214,29 +250,43 @@ async function sendMessage(req, res, order, sender) {
             return null;
         }
         try {
-            id = await addMessage(order.id, { sender, kind: 'image', imageKey: key, imageType: parsed.type, body: text || null });
+            id = await addMessage(order.id, {
+                sender, kind: 'image', imageKey: key, imageType: parsed.type, body: text || null, clientId,
+                imageHash: sender === 'customer' ? proofHash(parsed.buffer) : null, meta: newProof ? { newProof: true } : null,
+            });
+            if (id === null) deleteObject(key).catch(() => {}); // el mismo envío llegó dos veces a la vez
         } catch (err) {
             deleteObject(key).catch(() => {});
             throw err;
         }
     } else {
-        id = await addMessage(order.id, { sender, kind: 'text', body: text });
+        id = await addMessage(order.id, { sender, kind: 'text', body: text, clientId });
+    }
+    if (id === null) return repeated(res, await messageByClientId(order.id, clientId));
+    if (newProof) {
+        const first = await pool.query(
+            `UPDATE orders SET new_proof_at = NOW() WHERE id = $1 AND status = 'rejected' AND new_proof_at IS NULL RETURNING id`, [order.id]);
+        if (first.rowCount) await addAutoMessage(order.id, 'new_proof').catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
     }
     notifyOrder(order.id);
     res.status(201).json({ success: true, id });
-    return { id, text, image: !!image };
+    return { id, text, image: !!image, newProof };
 }
 
 export const customerSendController = async (req, res) => {
     try {
         const order = await orderByToken(req.params.token);
         if (!order) return notFound(res);
+        const done = await messageByClientId(order.id, cleanClientId(req.body?.clientId));
+        if (done) return repeated(res, done); // antes de mirar si el chat se cerró: ese mensaje sí había entrado
         if (order.status === 'cancelled') return res.status(409).json({ success: false, error: 'Este pedido fue cancelado.' });
         if (chatClosure(order)) {
             return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Si necesitas ayuda, escríbenos por WhatsApp.' });
         }
         const sent = await sendMessage(req, res, order, 'customer');
-        if (sent) alertAdmins(adminTexts.message({ dbId: order.id, orderId: order.order_id, name: order.name, text: sent.text, image: sent.image }));
+        if (!sent) return;
+        const who = { dbId: order.id, orderId: order.order_id, name: order.name };
+        alertAdmins(sent.newProof ? adminTexts.newProof(who) : adminTexts.message({ ...who, text: sent.text, image: sent.image }));
     } catch (err) {
         console.error('❌ Chat (cliente) envío:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo enviar el mensaje.' });
@@ -247,6 +297,8 @@ export const adminSendController = async (req, res) => {
     try {
         const order = await orderById(req.params.id);
         if (!order) return notFound(res);
+        const done = await messageByClientId(order.id, cleanClientId(req.body?.clientId));
+        if (done) return repeated(res, done);
         const sent = req.body?.clubCode !== undefined
             ? await sendClubCode(req, res, order)
             : req.body?.activationLink !== undefined
@@ -274,13 +326,12 @@ async function sendClubCode(req, res, order) {
         res.status(409).json({ success: false, error: 'Este pedido no lleva el Club de Fortnite Global.' });
         return null;
     }
-    if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
-        res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes.' });
-        return null;
-    }
+    if (await isFull(res, order, 'admin')) return null;
     const lang = order.lang === 'EN' ? 'EN' : 'ES';
     const text = clubCodeText(code, lang);
-    const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { clubCode: code } });
+    const clientId = cleanClientId(req.body?.clientId);
+    const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { clubCode: code }, clientId });
+    if (id === null) return repeated(res, await messageByClientId(order.id, clientId), { code });
     notifyOrder(order.id);
     res.status(201).json({ success: true, id, code });
     return { id, text, image: false, pushText: lang === 'EN' ? '🎟️ Your Fortnite Crew code is ready. Tap to see it.' : '🎟️ Tu código del Club de Fortnite está listo. Toca para verlo.' };
@@ -297,42 +348,15 @@ async function sendActivationLink(req, res, order) {
         res.status(409).json({ success: false, error: 'Este pedido no se entrega con un link de activación.' });
         return null;
     }
-    if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
-        res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes.' });
-        return null;
-    }
+    if (await isFull(res, order, 'admin')) return null;
     const lang = order.lang === 'EN' ? 'EN' : 'ES';
     const text = activationLinkText(url, lang);
-    const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { activationLink: url } });
+    const clientId = cleanClientId(req.body?.clientId);
+    const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { activationLink: url }, clientId });
+    if (id === null) return repeated(res, await messageByClientId(order.id, clientId), { link: url });
     notifyOrder(order.id);
     res.status(201).json({ success: true, id, link: url });
     return { id, text, image: false, pushText: activationLinkPush(lang) };
-}
-
-// Aviso push a su celular/PC si lo activó (el navegador no lo muestra si tiene la página a la vista).
-// Si no tiene la página abierta y no le llegó ningún aviso: correo (como mucho uno cada 30 min).
-async function notifyCustomer(order, sent) {
-    const lang = order.lang === 'EN' ? 'EN' : 'ES';
-    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.pushText || sent.text, image: sent.image, lang }));
-    const away = !order.customer_seen_at || Date.now() - new Date(order.customer_seen_at).getTime() > 90_000;
-    if (!away || pushed > 0) return;
-    const claim = await pool.query(
-        `UPDATE orders SET chat_emailed_at = NOW()
-          WHERE id = $1 AND (chat_emailed_at IS NULL OR chat_emailed_at < NOW() - INTERVAL '30 minutes')
-          RETURNING id`,
-        [order.id],
-    );
-    if (claim.rowCount === 0) return;
-    const mail = chatMessageEmail({
-        orderId: order.order_id,
-        name: order.name || '',
-        text: sent.text,
-        image: sent.image,
-        lang: order.lang === 'EN' ? 'EN' : 'ES',
-        trackUrl: trackUrl(order.access_token),
-    });
-    await sendEmail(order.user_email, mail.subject, mail.html);
-    console.log(`📧 Aviso de mensaje del pedido #${order.order_id} enviado al cliente`);
 }
 
 /* ── Club de Fortnite Global: ¿con un código o con su cuenta? ──────────────── */
@@ -352,9 +376,7 @@ export const customerClubChoiceController = async (req, res) => {
         if (!clubCodeOption(products)) return res.status(409).json({ success: false, error: 'Tu pedido se activa con el acceso a tu cuenta.' });
         const now = await clubState(order.id, products);
         if (now?.choice === choice) return res.json({ success: true, choice }); // ya lo había elegido
-        if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
-            return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
-        }
+        if (await isFull(res, order, 'customer')) return;
         await addMessage(order.id, { sender: 'customer', kind: 'status', body: CLUB_CHOICES[choice] });
         await addAutoMessage(order.id, CLUB_CHOICES[choice]).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
@@ -383,13 +405,11 @@ export const customerAccessController = async (req, res) => {
                 : 'Tu pedido se recarga con tu UID: no necesitamos tu contraseña.' });
         }
         if (!vaultReady()) return res.status(503).json({ success: false, error: 'No disponible. Escríbenos por WhatsApp.' });
-        const login = typeof req.body?.login === 'string' ? req.body.login.trim() : '';
+        const login = cleanLine(req.body?.login, 201);
         const password = typeof req.body?.password === 'string' ? req.body.password : '';
         if (!login || login.length > 200) return res.status(400).json({ success: false, error: 'Escribe el correo o usuario de tu cuenta.' });
         if (!password || password.length > 200) return res.status(400).json({ success: false, error: 'Escribe la contraseña de tu cuenta.' });
-        if (await countMessages(order.id) >= MAX_MESSAGES_PER_ORDER) {
-            return res.status(429).json({ success: false, error: 'Este chat llegó al límite de mensajes. Escríbenos por WhatsApp.' });
-        }
+        if (await isFull(res, order, 'customer')) return;
         const id = await addMessage(order.id, { sender: 'customer', kind: 'access', secret: sealAccess({ login, password }) });
         await addAutoMessage(order.id, 'access').catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);

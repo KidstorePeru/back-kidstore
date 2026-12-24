@@ -12,13 +12,15 @@ import { orderGames, isReviewGame, REVIEW_GAMES } from '../lib/reviewGames.js';
 import { reviewHoldReason } from '../lib/reviewCheck.js';
 import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
+import { cleanBlock, cleanName, isBlank } from '../lib/cleanText.js';
+import { publicName as productName } from '../lib/productNames.js';
 
 export const MAX_REVIEW_COMMENT = 500;
 const notFound = (res) => res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
 
 /** "Diego Pérez" → "Diego P." (lo que se muestra en la web). */
 export function publicName(name) {
-    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    const parts = cleanName(String(name || '')).trim().split(/\s+/).filter(Boolean);
     if (!parts.length) return 'Cliente';
     const first = parts[0].slice(0, 24);
     return parts[1] ? `${first} ${parts[1][0].toUpperCase()}.` : first;
@@ -59,6 +61,9 @@ export const customerProblemController = async (req, res) => {
         }
         if (result === 'closed') {
             return res.status(409).json({ success: false, error: 'Este chat ya se cerró. Escríbenos por WhatsApp.' });
+        }
+        if (result === 'late') {
+            return res.status(409).json({ success: false, error: 'Este pedido se entregó hace más de una semana. Escríbenos por WhatsApp y lo vemos.' });
         }
         if (result === 'not_delivered') { // su página quedó desactualizada: no se le dice que ya nos avisó
             return res.status(409).json({ success: false, error: 'Tu pedido cambió de estado. Actualiza la página para ver las novedades.' });
@@ -105,7 +110,8 @@ export const customerReviewController = async (req, res) => {
         if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
             return res.status(400).json({ success: false, error: 'Elige de 1 a 5 estrellas.' });
         }
-        const comment = typeof req.body?.comment === 'string' ? req.body.comment.replace(/\r\n/g, '\n').trim() : '';
+        const written = cleanBlock(req.body?.comment, MAX_REVIEW_COMMENT + 1);
+        const comment = isBlank(written) ? '' : written;
         if (comment.length > MAX_REVIEW_COMMENT) {
             return res.status(400).json({ success: false, error: `El comentario es muy largo (máx. ${MAX_REVIEW_COMMENT} caracteres).` });
         }
@@ -127,7 +133,8 @@ export const customerReviewController = async (req, res) => {
             imageType = shot.rows[0]?.image_type || null;
         }
         const items = await pool.query('SELECT product_id, name, image FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
-        const product = items.rows.map((i) => i.name).join(', ').slice(0, 200) || null;
+        // El nombre del producto llega en el pedido: en la web sale el del catálogo, no lo que alguien haya escrito ahí.
+        const product = items.rows.map((i) => productName({ id: i.product_id, name: i.name }, order.lang === 'EN' ? 'EN' : 'ES')).join(', ').slice(0, 200) || null;
         const games = orderGames(items.rows);
         // Se publica sola si el cliente aceptó; se retiene solo si podría tener insultos o datos personales.
         // El nombre que se publica y los productos (llegan del pedido) también se revisan.
@@ -164,19 +171,42 @@ export const customerReviewController = async (req, res) => {
 
 /* ── Panel ───────────────────────────────────────────────────────────────── */
 
+/**
+ * Reseñas para el panel: primero las retenidas y luego de la más nueva a la más antigua.
+ *   ?limit=300 (máx. 500) · ?offset=0 · ?status=approved|pending|private|hidden
+ * stats: de TODAS, no solo de las que van en la lista: total, cuántas hay en cada estado y, de las publicadas, promedio y
+ * cuántas de cada nota.
+ */
 export const adminReviewsController = async (req, res) => {
+    const limit = Math.min(Math.max(Math.floor(Number(req.query.limit)) || 300, 1), 500);
+    const offset = Math.min(Math.max(Math.floor(Number(req.query.offset)) || 0, 0), 100_000);
+    const status = ['approved', 'pending', 'private', 'hidden'].includes(req.query.status) ? req.query.status : null;
     try {
-        const r = await pool.query(
+        const [r, counts] = await Promise.all([pool.query(
             `SELECT rv.id, rv.rating, rv.comment, rv.display_name, rv.product, rv.consent, rv.status, rv.games, rv.featured, rv.flag,
                     rv.created_at, rv.moderated_at, (rv.image_key IS NOT NULL) AS has_image,
                     o.id AS db_id, o.order_id, o.form_data->>'name' AS customer_name, o.user_email
                FROM order_reviews rv JOIN orders o ON o.id = rv.order_id
-              ORDER BY (rv.status = 'pending') DESC, rv.created_at DESC
-              LIMIT 300`);
+              WHERE $3::text IS NULL OR rv.status = $3
+              ORDER BY (rv.status = 'pending') DESC, rv.created_at DESC, rv.id DESC
+              LIMIT $1 OFFSET $2`, [limit + 1, offset, status]),
+        pool.query('SELECT status, rating, COUNT(*)::int AS n FROM order_reviews GROUP BY status, rating')]);
+        const byStatus = { approved: 0, pending: 0, private: 0, hidden: 0 };
+        const dist = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+        let stars = 0;
+        for (const c of counts.rows) {
+            byStatus[c.status] = (byStatus[c.status] || 0) + c.n;
+            if (c.status === 'approved') { dist[c.rating] += c.n; stars += c.rating * c.n; }
+        }
         res.set('Cache-Control', 'no-store');
         res.json({
             success: true,
-            reviews: r.rows.map((x) => ({
+            stats: {
+                total: counts.rows.reduce((a, c) => a + c.n, 0), byStatus, dist,
+                avg: byStatus.approved ? Math.round((stars / byStatus.approved) * 10) / 10 : 0,
+            },
+            hasMore: r.rows.length > limit,
+            reviews: r.rows.slice(0, limit).map((x) => ({
                 id: x.id, rating: x.rating, comment: x.comment || '', displayName: x.display_name, product: x.product,
                 consent: x.consent, status: x.status, createdAt: x.created_at, moderatedAt: x.moderated_at,
                 hasImage: x.has_image, dbId: String(x.db_id), orderId: x.order_id, customerName: x.customer_name || '',

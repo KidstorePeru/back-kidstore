@@ -3,8 +3,10 @@ import pool from '../db.js';
 import bcrypt from 'bcrypt';
 import { consumeVerifiedEmail, USERNAME_RE } from './verification.controller.js';
 import { createUserToken } from '../lib/session.js';
+import { clearTries, clearUser, deviceToken, guardKey, isLocked, rememberLogin, takeTry } from '../lib/loginGuard.js';
+import { cleanLine } from '../lib/cleanText.js';
 import { sendEmail } from '../services/email.service.js';
-import { passwordChangedEmail } from '../emails/templates.js';
+import { emailChangedEmail, passwordChangedEmail } from '../emails/templates.js';
 
 const SALT_ROUNDS = 10;
 const MIN_PASSWORD = 8; // contraseñas nuevas (la web ya pide 8); el login acepta las antiguas
@@ -12,25 +14,14 @@ const MIN_PASSWORD = 8; // contraseñas nuevas (la web ya pide 8); el login acep
 // respuesta no delate qué cuentas existen.
 const DUMMY_HASH = bcrypt.hashSync('kidstore-no-account', SALT_ROUNDS);
 
-// Fallos de contraseña por cuenta (además del límite por IP): 10 fallos en 15 min frenan esa
-// cuenta 15 min aunque el atacante cambie de IP. Un restablecimiento de contraseña lo limpia.
-const FAIL_WINDOW = 15 * 60 * 1000;
-const MAX_FAILS = 10;
-const loginFails = new Map(); // identificador en minúsculas -> { count, resetAt }
-const failKey = (id) => String(id || '').trim().toLowerCase();
-const isLocked = (id) => {
-    const f = loginFails.get(failKey(id));
-    return !!f && f.resetAt > Date.now() && f.count >= MAX_FAILS;
+/** Texto del cuerpo de 1 a 255 caracteres. Más largo no lo es ningún usuario, correo ni contraseña real: ni se cifra ni se guarda. */
+const MAX_LEN = 255;
+const isShort = (v) => typeof v === 'string' && v.length > 0 && v.length <= MAX_LEN;
+const LONG_PASSWORD = `La contraseña puede tener como máximo ${MAX_LEN} caracteres.`;
+const LOCKED = {
+    ES: 'Demasiados intentos fallidos con esta cuenta. Espera 15 minutos o restablece tu contraseña.',
+    EN: 'Too many failed attempts for this account. Wait 15 minutes or reset your password.',
 };
-const noteFail = (id) => {
-    const key = failKey(id);
-    const now = Date.now();
-    let f = loginFails.get(key);
-    if (!f || f.resetAt <= now) { f = { count: 0, resetAt: now + FAIL_WINDOW }; loginFails.set(key, f); }
-    f.count += 1;
-    if (loginFails.size > 10_000) for (const [k, v] of loginFails) if (v.resetAt <= now) loginFails.delete(k);
-};
-const clearFails = (...ids) => ids.forEach((id) => id && loginFails.delete(failKey(id)));
 
 /** Aviso al correo de la cuenta de que su contraseña cambió (no bloquea la respuesta). */
 const notifyPasswordChanged = (user, lang) => {
@@ -38,14 +29,19 @@ const notifyPasswordChanged = (user, lang) => {
     const { subject, html } = passwordChangedEmail({ name: USERNAME_RE.test(user.username || '') ? user.username : '', lang });
     sendEmail(user.email, subject, html).catch((e) => console.error('⚠️ Aviso de cambio de contraseña no enviado:', e.message));
 };
+/** Aviso al correo ANTERIOR: si no fue el dueño quien lo cambió, es la única forma de que se entere. */
+const notifyEmailMoved = (before, to, lang) => {
+    if (!before?.email) return;
+    const { subject, html } = emailChangedEmail({ name: USERNAME_RE.test(before.username || '') ? before.username : '', to, lang });
+    sendEmail(before.email, subject, html).catch((e) => console.error('⚠️ Aviso de cambio de correo no enviado:', e.message));
+};
 const langOf = (req) => (String(req.body?.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const validEmail = (e) => String(e).length <= 255 && EMAIL_RE.test(String(e));
 
-// Texto opcional del cuerpo: recortado, o null si viene vacío o no viene.
-const text = (v) => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim());
-// Recorta al tamaño de la columna (teléfono 30, nombre completo 120) para no provocar un error de BD.
-const clip = (v, max) => (typeof v === 'string' ? v.slice(0, max) : v);
+// Texto opcional del cuerpo, limpio y recortado al tamaño de su columna (teléfono 30, nombre completo 120); null si viene
+// vacío o no viene.
+const text = (v, max = MAX_LEN) => (v === undefined || v === null ? null : cleanLine(String(v), max) || null);
 
 // Datos públicos del usuario que se devuelven al front (nunca la contraseña).
 const publicUser = (u) => ({
@@ -64,6 +60,7 @@ export const registerController = async (req, res) => {
     if (!username || !email || !password) {
         return res.status(400).json({ success: false, error: 'Faltan campos obligatorios.' });
     }
+    if (typeof password !== 'string' || password.length > MAX_LEN) return res.status(400).json({ success: false, error: LONG_PASSWORD });
     // Usuario: letras, números y _ (sin "@": así nadie se pone de usuario el correo de otra persona).
     if (!validEmail(email) || !USERNAME_RE.test(String(username).trim())) {
         return res.status(400).json({ success: false, error: 'Usuario o correo no válidos. El usuario lleva de 3 a 32 letras, números o _.' });
@@ -85,10 +82,11 @@ export const registerController = async (req, res) => {
             `INSERT INTO users (username, email, password, phone, full_name, verified)
              VALUES ($1, $2, $3, $4, $5, TRUE)
              RETURNING id, username, email, password, phone, full_name, created_at`,
-            [String(username).trim(), String(email).trim(), hashedPassword, clip(text(phone), 30), clip(text(fullName), 120)],
+            [String(username).trim(), String(email).trim(), hashedPassword, text(phone, 30), text(fullName, 120)],
         );
         const user = result.rows[0];
-        res.status(201).json({ success: true, user: publicUser(user), token: createUserToken(user) });
+        rememberLogin(user.id, req.ip);
+        res.status(201).json({ success: true, user: publicUser(user), token: createUserToken(user), device: deviceToken(user.id) });
     } catch (error) {
         console.error('Error en registro:', error.message);
         if (error.code === '23505') {
@@ -103,6 +101,9 @@ export const checkAvailabilityController = async (req, res) => {
     const { username, email } = req.body;
     if (!username && !email) {
         return res.status(400).json({ success: false, error: 'Falta usuario o correo.' });
+    }
+    if ((username && !isShort(username)) || (email && !isShort(email))) {
+        return res.status(400).json({ success: false, error: 'Usuario o correo no válidos.' });
     }
     try {
         const result = await pool.query(
@@ -125,15 +126,28 @@ export const checkAvailabilityController = async (req, res) => {
 export const updateUserController = async (req, res) => {
     // El usuario sale del token (req.user). `newEmail` (opcional) cambia el correo y debe
     // venir verificado por código, igual que en el registro.
-    const { username, phone, fullName, newEmail, verifyToken } = req.body;
+    const { username, phone, fullName, newEmail, verifyToken, currentPassword } = req.body;
+    const EN = langOf(req) === 'EN';
 
     let emailToSet = null;
     if (newEmail && String(newEmail).toLowerCase() !== String(req.user.email).toLowerCase()) {
         if (!validEmail(newEmail)) {
             return res.status(400).json({ error: 'El nuevo correo no es válido.' });
         }
+        // El correo es la llave de la cuenta (ahí llegan los códigos): con una sesión abierta en un equipo ajeno no basta.
+        // Va antes que el código del correo nuevo, que es de un solo uso.
+        if (typeof currentPassword !== 'string' || !currentPassword) {
+            return res.status(400).json({ code: 'PASSWORD_REQUIRED', error: EN ? 'Enter your current password to change your email.' : 'Escribe tu contraseña actual para cambiar tu correo.' });
+        }
+        const tries = `pw:${req.user.id}`;
+        if (isLocked(tries)) return res.status(429).json({ code: 'LOCKED', error: LOCKED[EN ? 'EN' : 'ES'] });
+        takeTry(tries);
+        if (currentPassword.length > MAX_LEN || !await bcrypt.compare(currentPassword, req.user.password)) {
+            return res.status(400).json({ code: 'PASSWORD_WRONG', error: EN ? 'That is not your current password.' : 'Esa no es tu contraseña actual.' });
+        }
+        clearTries(tries);
         if (!consumeVerifiedEmail(newEmail, verifyToken, 'email-change')) {
-            return res.status(403).json({ error: 'Verifica el nuevo correo con el código antes de cambiarlo.' });
+            return res.status(403).json({ code: 'VERIFY_EXPIRED', error: EN ? 'Verify the new email with the code before changing it.' : 'Verifica el nuevo correo con el código antes de cambiarlo.' });
         }
         emailToSet = String(newEmail).trim();
     }
@@ -155,11 +169,12 @@ export const updateUserController = async (req, res) => {
                     email     = COALESCE($4, email)
               WHERE id = $5
             RETURNING id, username, email, phone, full_name, created_at`,
-            [text(username), phone === undefined ? null : clip(String(phone).trim(), 30), fullName === undefined ? null : clip(String(fullName).trim(), 120), emailToSet, req.user.id],
+            [text(username), phone === undefined ? null : cleanLine(String(phone ?? ''), 30), fullName === undefined ? null : cleanLine(String(fullName ?? ''), 120), emailToSet, req.user.id],
         );
         if (result.rowCount === 0) {
             return res.status(404).json({ error: 'Usuario no encontrado.' });
         }
+        if (emailToSet) notifyEmailMoved(req.user, emailToSet, EN ? 'EN' : 'ES');
         res.json({ message: 'Perfil actualizado correctamente', user: publicUser(result.rows[0]) });
     } catch (error) {
         console.error('Error al actualizar usuario:', error.message);
@@ -172,19 +187,15 @@ export const updateUserController = async (req, res) => {
 
 /* ── Login ── */
 export const loginController = async (req, res) => {
-    const { identifier, password } = req.body;
+    const { identifier, password, device } = req.body;
+    const EN = langOf(req) === 'EN';
+    const wrong = EN ? 'Incorrect username/email or password.' : 'Usuario/correo o contraseña incorrectos.';
 
     if (!identifier || !password) {
         return res.status(400).json({ success: false, error: 'Usuario/email y contraseña son requeridos.' });
     }
-
-    const id = String(identifier).trim();
-    const EN = langOf(req) === 'EN';
-    if (isLocked(id)) {
-        return res.status(429).json({ success: false, error: EN
-            ? 'Too many failed attempts for this account. Wait 15 minutes or reset your password.'
-            : 'Demasiados intentos fallidos con esta cuenta. Espera 15 minutos o restablece tu contraseña.' });
-    }
+    if (!isShort(identifier) || !isShort(password)) return res.status(400).json({ success: false, error: wrong });
+    const id = identifier.trim();
 
     try {
         // Con "@" es un correo (sin distinguir mayúsculas). Si no, es el usuario: primero el exacto
@@ -199,20 +210,15 @@ export const loginController = async (req, res) => {
                 'SELECT * FROM users WHERE LOWER(username) = LOWER($1) ORDER BY (username = $1) DESC LIMIT 2', [id]);
             if (r.rows[0]?.username === id || r.rows.length === 1) user = r.rows[0];
         }
-        const valid = await bcrypt.compare(String(password), user ? user.password : DUMMY_HASH);
-        if (!user || !valid) {
-            noteFail(id);
-            if (user) noteFail(user.email);
-            return res.status(401).json({ success: false, error: EN ? 'Incorrect username/email or password.' : 'Usuario/correo o contraseña incorrectos.' });
-        }
-        if (isLocked(user.email)) {
-            return res.status(429).json({ success: false, error: EN
-                ? 'Too many failed attempts for this account. Wait 15 minutes or reset your password.'
-                : 'Demasiados intentos fallidos con esta cuenta. Espera 15 minutos o restablece tu contraseña.' });
-        }
-        clearFails(id, user.email, user.username);
+        const key = await guardKey({ user, typed: id, ip: req.ip, device });
+        if (isLocked(key)) return res.status(429).json({ success: false, code: 'LOCKED', error: LOCKED[EN ? 'EN' : 'ES'] });
+        takeTry(key);
+        const valid = await bcrypt.compare(password, user ? user.password : DUMMY_HASH);
+        if (!user || !valid) return res.status(401).json({ success: false, error: wrong });
+        clearTries(key);
+        rememberLogin(user.id, req.ip);
 
-        res.status(200).json({ success: true, user: publicUser(user), token: createUserToken(user) });
+        res.status(200).json({ success: true, user: publicUser(user), token: createUserToken(user), device: deviceToken(user.id) });
     } catch (err) {
         console.error('❌ Error en login:', err.message);
         res.status(500).json({ success: false, error: 'Error interno del servidor.' });
@@ -226,12 +232,16 @@ export const changePasswordController = async (req, res) => {
     if (!currentPassword || !newPassword) {
         return res.status(400).json({ success: false, error: 'Todos los campos son requeridos.' });
     }
+    if (!isShort(newPassword)) return res.status(400).json({ success: false, error: LONG_PASSWORD });
     if (String(newPassword).length < MIN_PASSWORD) {
         return res.status(400).json({ success: false, error: `La nueva contraseña debe tener al menos ${MIN_PASSWORD} caracteres.` });
     }
 
+    const tries = `pw:${req.user.id}`;
+    if (isLocked(tries)) return res.status(429).json({ success: false, code: 'LOCKED', error: LOCKED[langOf(req)] });
+    takeTry(tries);
     try {
-        const valid = await bcrypt.compare(currentPassword, req.user.password);
+        const valid = isShort(currentPassword) && await bcrypt.compare(currentPassword, req.user.password);
         if (!valid) {
             // 400 (no 401): 401 queda reservado a "sesión no válida".
             return res.status(400).json({ success: false, error: 'La contraseña actual es incorrecta.' });
@@ -242,6 +252,7 @@ export const changePasswordController = async (req, res) => {
             'UPDATE users SET password = $1 WHERE id = $2 RETURNING id, password',
             [hashedNew, req.user.id],
         );
+        clearUser(req.user.id);
         notifyPasswordChanged(req.user, langOf(req));
         // El token anterior deja de valer (lleva la huella de la contraseña vieja): se entrega
         // uno nuevo para que este dispositivo siga con la sesión abierta.
@@ -263,6 +274,7 @@ export const resetPasswordController = async (req, res) => {
     if (!email || !newPassword) {
         return res.status(400).json({ success: false, error: 'Email y nueva contraseña son requeridos.' });
     }
+    if (!isShort(newPassword)) return res.status(400).json({ success: false, error: LONG_PASSWORD });
     if (String(newPassword).length < MIN_PASSWORD) {
         return res.status(400).json({ success: false, error: `La nueva contraseña debe tener al menos ${MIN_PASSWORD} caracteres.` });
     }
@@ -280,14 +292,14 @@ export const resetPasswordController = async (req, res) => {
     try {
         const hashedNew = await bcrypt.hash(newPassword, SALT_ROUNDS);
         const result = await pool.query(
-            'UPDATE users SET password = $1 WHERE LOWER(email) = LOWER($2) RETURNING username, email',
+            'UPDATE users SET password = $1 WHERE LOWER(email) = LOWER($2) RETURNING id, username, email',
             [hashedNew, String(email).trim()],
         );
         if (result.rowCount === 0) {
             return res.status(404).json({ success: false, error: 'Usuario no encontrado.' });
         }
         const u = result.rows[0];
-        clearFails(u.email, u.username);
+        clearUser(u.id);
         notifyPasswordChanged(u, langOf(req));
         res.status(200).json({ success: true, message: 'Contraseña actualizada correctamente.' });
     } catch (err) {

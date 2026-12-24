@@ -6,14 +6,17 @@ import { offHoursInfo } from '../lib/hours.js';
 // Uno o varios correos del equipo, separados por comas (ADMIN_EMAIL=ana@…,beto@…).
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'no-reply@kidstoreperu.com').split(',').map((e) => e.trim()).filter(Boolean);
 
+/** Correo al equipo. */
+export const sendTeamMail = ({ subject, html }, replyTo) => sendEmail(ADMIN_EMAIL, subject, html, replyTo);
+
 /**
  * Construye y envía los dos correos de un pedido (cliente + admin) de forma
  * independiente: si uno falla, el otro se envía igual y el fallo se registra.
- * Devuelve { client: bool, admin: bool }. Nunca lanza.
+ * Devuelve { client: bool, admin: bool } (true también si no tocaba enviarlo: `toClient` / `toTeam`). Nunca lanza.
  */
 export const sendOrderEmails = async ({
     email, customerName, orderId, dbId = null, total, items = [],
-    paymentMethod, formData = {}, currency = 'PEN', lang = 'ES', review = false, trackUrl = null,
+    paymentMethod, formData = {}, currency = 'PEN', lang = 'ES', review = false, trackUrl = null, toClient = true, toTeam = true,
 }) => {
     const clientLang = String(lang).toUpperCase() === 'EN' ? 'EN' : 'ES';
     const phone = formData?.phone;
@@ -31,8 +34,8 @@ export const sendOrderEmails = async ({
 
     const [clientRes, adminRes] = await Promise.allSettled([
         // Al cliente: «Responder» va a soporte. Al equipo: «Responder» le escribe al cliente.
-        sendEmail(email, client.subject, client.html),
-        sendEmail(ADMIN_EMAIL, admin.subject, admin.html, email),
+        toClient && sendEmail(email, client.subject, client.html),
+        toTeam && sendTeamMail(admin, email),
     ]);
 
     if (clientRes.status === 'rejected') {
@@ -40,7 +43,7 @@ export const sendOrderEmails = async ({
     }
     if (adminRes.status === 'rejected') {
         console.error(`❌ Email al ADMIN (${ADMIN_EMAIL.join(', ')}) falló — pedido #${orderId}:`, adminRes.reason?.message || adminRes.reason);
-    } else {
+    } else if (toTeam) {
         console.log(`📧 Aviso de pedido #${orderId} enviado al admin (${ADMIN_EMAIL.join(', ')})`);
     }
 

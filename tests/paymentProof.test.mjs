@@ -1,20 +1,38 @@
 // Comprobante de pago: validación de la imagen y textos de los correos (dic 2026).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, directModes, accessGames, orderGroup, MAX_PROOF_BYTES } from '../src/lib/paymentProof.js';
+import { parseProof, proofKey, newAccessToken, itemNeedsProof, proofFlowKeyFor, deliveryKind, directMode, directModes, accessGames, orderGroup, MAX_PROOF_BYTES, MIN_PROOF_SIDES, proofHash } from '../src/lib/paymentProof.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 
-const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const JPG_HEAD = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
-const fake = (head, size = 400) => Buffer.concat([head, Buffer.alloc(size - head.length, 7)]).toString('base64');
+import { b64, jpg, png, webp } from './imagen.mjs';
 
 test('acepta JPG, PNG y WEBP por su contenido real', () => {
-    assert.equal(parseProof({ data: fake(JPG_HEAD) }).type, 'image/jpeg');
-    assert.equal(parseProof({ data: fake(PNG_HEAD) }).ext, 'png');
-    const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]);
-    assert.equal(parseProof({ data: fake(webp) }).type, 'image/webp');
+    assert.equal(parseProof({ data: b64(jpg()) }).type, 'image/jpeg');
+    assert.equal(parseProof({ data: b64(png()) }).ext, 'png');
+    assert.equal(parseProof({ data: b64(webp()) }).type, 'image/webp');
     // Con prefijo data:… también vale
-    assert.equal(parseProof({ data: `data:image/png;base64,${fake(PNG_HEAD)}` }).type, 'image/png');
+    assert.equal(parseProof({ data: `data:image/png;base64,${b64(png())}` }).type, 'image/png');
+});
+
+test('la captura del pago tiene que poder abrirse y leerse; las recortadas y las muy largas valen', () => {
+    const sides = MIN_PROOF_SIDES;
+    for (const make of [jpg, png, webp]) {
+        assert.equal(parseProof({ data: b64(make({ width: 720, height: 1600 })) }, { sides }).error, undefined);
+        assert.equal(parseProof({ data: b64(make({ width: 700, height: 120 })) }, { sides }).error, undefined, 'tira recortada');
+        assert.equal(parseProof({ data: b64(make({ width: 160, height: 1600 })) }, { sides }).error, undefined, 'captura muy larga');
+        assert.match(parseProof({ data: b64(make({ width: 1, height: 1 })) }, { sides }).error, /pequeña/);
+        assert.match(parseProof({ data: b64(make({ width: 150, height: 150 })) }, { sides }).error, /pequeña/);
+        assert.equal(parseProof({ data: b64(make({ width: 60, height: 60 })) }).error, undefined, 'en el chat no se piden medidas');
+    }
+    // Tiene la firma de un JPG, pero no es una imagen.
+    const broken = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(396, 7)]);
+    assert.match(parseProof({ data: b64(broken) }).error, /No pudimos abrir tu captura/);
+});
+
+test('la misma captura da la misma huella; otra, otra', () => {
+    assert.equal(proofHash(jpg()), proofHash(jpg()));
+    assert.notEqual(proofHash(jpg()), proofHash(jpg({ seed: 8 })));
+    assert.match(proofHash(jpg()), /^[0-9a-f]{64}$/);
 });
 
 test('rechaza lo que no es imagen, vacío, base64 roto o demasiado grande', () => {
@@ -23,8 +41,8 @@ test('rechaza lo que no es imagen, vacío, base64 roto o demasiado grande', () =
     assert.ok(parseProof({}).error);
     assert.ok(parseProof(null).error);
     assert.ok(parseProof({ data: '###no-base64###' }).error);
-    assert.ok(parseProof({ data: fake(JPG_HEAD, 50) }).error, 'demasiado pequeña');
-    assert.ok(parseProof({ data: fake(JPG_HEAD, MAX_PROOF_BYTES + 1024) }).error, 'más de 3 MB');
+    assert.ok(parseProof({ data: b64(jpg().subarray(0, 50)) }).error, 'demasiado pequeña');
+    assert.ok(parseProof({ data: b64(jpg({ size: MAX_PROOF_BYTES + 1024 })) }).error, 'más de 3 MB');
 });
 
 test('la clave del archivo no lleva datos del cliente y el código de seguimiento es aleatorio', () => {

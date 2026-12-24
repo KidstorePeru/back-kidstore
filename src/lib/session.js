@@ -17,7 +17,7 @@ const SECRET =
 
 const TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 días
 
-const sign = (payload) => crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+export const sign = (payload) => crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
 const passwordPrint = (hash) => crypto.createHash('sha256').update(String(hash)).digest('base64url').slice(0, 16);
 
 /** Crea el token de sesión para una fila de `users` (necesita id y password). */
@@ -43,17 +43,24 @@ function readToken(token) {
     }
 }
 
-/** Middleware: exige un token válido y deja el usuario en req.user ({ id, username, email, password }). */
-export async function requireUser(req, res, next) {
+/** Usuario de la sesión ({ id, username, email, password }) o null si no la trae o ya no vale. */
+async function sessionUser(req) {
     const header = req.headers.authorization || '';
     const data = readToken(header.startsWith('Bearer ') ? header.slice(7) : '');
-    const unauthorized = () =>
-        res.status(401).json({ success: false, error: 'Tu sesión no es válida. Vuelve a iniciar sesión.' });
-    if (!data) return unauthorized();
+    if (!data) return null;
+    const result = await pool.query('SELECT id, username, email, password FROM users WHERE id = $1', [data.uid]);
+    const user = result.rows[0];
+    return user && passwordPrint(user.password) === data.pv ? user : null;
+}
+
+/** Para rutas que también valen sin cuenta (hacer un pedido): nunca falla. */
+export const optionalUser = (req) => sessionUser(req).catch((err) => { console.error('⚠️ Sesión no comprobada:', err.message); return null; });
+
+/** Middleware: exige un token válido y deja el usuario en req.user. */
+export async function requireUser(req, res, next) {
     try {
-        const result = await pool.query('SELECT id, username, email, password FROM users WHERE id = $1', [data.uid]);
-        const user = result.rows[0];
-        if (!user || passwordPrint(user.password) !== data.pv) return unauthorized();
+        const user = await sessionUser(req);
+        if (!user) return res.status(401).json({ success: false, error: 'Tu sesión no es válida. Vuelve a iniciar sesión.' });
         req.user = user;
         next();
     } catch (err) {

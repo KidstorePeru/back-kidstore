@@ -2,6 +2,8 @@
 import { renderEmail, esc, currencySymbol } from './shell.js';
 import { H1, EYEBROW, LEAD, MUTED } from './templates.js';
 import { BOOK_CODE } from '../lib/complaints.js';
+import { breakLinks } from '../lib/links.js';
+import { mailName } from '../lib/mailText.js';
 
 const T = {
     ES: {
@@ -10,7 +12,8 @@ const T = {
         copyPre: (c) => `Registramos tu hoja de reclamación N.º ${c}. Te responderemos en un máximo de 15 días hábiles.`,
         eyebrow: 'Libro de Reclamaciones',
         copyH1: 'Registramos tu hoja de reclamación',
-        hello: (n) => `Hola, ${esc(n)}:`,
+        hello: (n) => (n ? `Hola, ${esc(n)}:` : 'Hola:'),
+        typed: 'Texto escrito por la persona que registró la hoja. No es un mensaje de KidStore.',
         copyLead: (letter) => `Esta es la copia de tu hoja; guárdala. Te responderemos por escrito en un plazo máximo de <strong style="color:#171b2a;">15 días hábiles</strong>, ${letter ? 'por carta a tu domicilio y también a este correo' : 'a este mismo correo'}.`,
         replySubject: (k, c) => `Respuesta a tu ${k} N.º ${c} — KidStore`,
         replyPre: (c) => `Esta es nuestra respuesta a tu hoja de reclamación N.º ${c}.`,
@@ -34,7 +37,8 @@ const T = {
         copyPre: (c) => `We registered your complaint sheet No. ${c}. We'll reply within 15 working days at most.`,
         eyebrow: 'Complaints Book (Libro de Reclamaciones)',
         copyH1: 'We registered your complaint sheet',
-        hello: (n) => `Hi ${esc(n)},`,
+        hello: (n) => (n ? `Hi ${esc(n)},` : 'Hi,'),
+        typed: 'Text written by the person who filed the sheet. It is not a message from KidStore.',
         copyLead: (letter) => `This is the copy of your sheet; please keep it. We'll reply in writing within <strong style="color:#171b2a;">15 working days</strong> at most, ${letter ? 'by letter to your address and also to this email' : 'to this same email'}.`,
         replySubject: (k, c) => `Reply to your ${k} No. ${c} — KidStore`,
         replyPre: (c) => `This is our reply to your complaint sheet No. ${c}.`,
@@ -63,9 +67,10 @@ const rows = (list) => list.filter(([, v]) => v).map(([k, v]) => `
             <td valign="top" width="118" style="padding:5px 0; font-size:13px; line-height:1.5; color:#868ca0;">${esc(k)}</td>
             <td valign="top" style="padding:5px 0 5px 14px; font-size:13px; line-height:1.6; color:#171b2a; word-break:break-word;">${nl(v)}</td>
           </tr>`).join('');
-const block = (title, list) => `
+const block = (title, list, hint = '') => `
         <tr><td style="padding:14px 20px; border-top:1px solid #e6e9f1;">
-          <p style="margin:0 0 6px; font-size:12px; font-weight:700; color:#6846c5;">${esc(title)}</p>
+          <p style="margin:0 0 6px; font-size:12px; font-weight:700; color:#6846c5;">${esc(title)}</p>${hint ? `
+          <p style="margin:-2px 0 6px; font-size:12px; line-height:1.5; font-style:italic; color:#868ca0;">${esc(hint)}</p>` : ''}
           <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">${rows(list)}</table>
         </td></tr>`;
 
@@ -73,6 +78,8 @@ const block = (title, list) => `
 function sheetTable(row, t, EN, withReply) {
     const { consumer: c, guardian: g, item, detail, request, replyVia } = row.sheet;
     const s = row.supplier || {};
+    // El correo de la copia no está comprobado: lo que escribió el cliente va rotulado y sin enlaces que se puedan tocar.
+    const own = (v) => (v ? breakLinks(v) : v);
     const amount = item.amount === null ? '' : `${currencySymbol(item.currency)} ${Number(item.amount).toFixed(2)}`;
     return `
       <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
@@ -81,10 +88,10 @@ function sheetTable(row, t, EN, withReply) {
           <p style="margin:4px 0 0; font-size:12px; line-height:1.6; color:#868ca0;">${t.date}: ${when(row.created_at, EN)} · ${t.book}: ${BOOK_CODE}</p>
         </td></tr>
         ${block(t.s0, [[t.name, s.name || 'KidStore'], [t.ruc, s.ruc], [t.address, s.address], [t.web, 'www.kidstoreperu.com']])}
-        ${block(t.s1, [[t.name, c.name], [t.doc, `${c.docType} ${c.docNumber}`], [t.address, c.address], [t.phone, c.phone], [t.email, c.email],
-            ...(g ? [[t.guardian, [g.name, g.address, g.phone, g.email].join('\n')]] : [])])}
-        ${block(t.s2, [[t.item[item.type], item.description || '—'], [t.order, item.orderRef], [t.amount, amount]])}
-        ${block(t.s3, [[t.type, t.kind[row.kind]], [t.detail, detail], [t.request, request], [t.via, t.viaV[replyVia]]])}
+        ${block(t.s1, [[t.name, own(c.name)], [t.doc, `${c.docType} ${c.docNumber}`], [t.address, own(c.address)], [t.phone, c.phone], [t.email, c.email],
+            ...(g ? [[t.guardian, [own(g.name), own(g.address), g.phone, g.email].join('\n')]] : [])])}
+        ${block(t.s2, [[t.item[item.type], own(item.description) || '—'], [t.order, own(item.orderRef)], [t.amount, amount]], t.typed)}
+        ${block(t.s3, [[t.type, t.kind[row.kind]], [t.detail, own(detail)], [t.request, own(request)], [t.via, t.viaV[replyVia]]], t.typed)}
         ${withReply ? block(t.s4, [[t.date, day(row.replied_at, EN)], [EN ? 'Reply' : 'Respuesta', row.reply]]) : ''}
       </table>`;
 }
@@ -101,7 +108,7 @@ export function complaintCopyEmail(row) {
       <tr><td style="padding:38px 36px 0;">
         ${EYEBROW(t.eyebrow)}
         ${H1(t.copyH1)}
-        ${LEAD(t.hello(row.sheet.consumer.name))}
+        ${LEAD(t.hello(mailName(row.sheet.consumer.name)))}
         ${LEAD(t.copyLead(row.sheet.replyVia === 'letter'))}
       </td></tr>
       <tr><td style="padding:18px 36px 0;">${sheetTable(row, t, EN, false)}</td></tr>
@@ -119,7 +126,7 @@ export function complaintReplyEmail(row) {
       <tr><td style="padding:38px 36px 0;">
         ${EYEBROW(t.eyebrow)}
         ${H1(t.replyH1(kind))}
-        ${LEAD(t.hello(row.sheet.consumer.name))}
+        ${LEAD(t.hello(mailName(row.sheet.consumer.name)))}
         ${LEAD(t.replyLead(esc(row.code), day(row.created_at, EN)))}
       </td></tr>
       <tr><td style="padding:16px 36px 0;">

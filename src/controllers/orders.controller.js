@@ -1,16 +1,19 @@
 // src/controllers/orders.controller.js
 import pool from '../db.js';
-import { sendOrderEmails } from './email.controller.js';
+import { announceOrder } from '../lib/orderNews.js';
 import { sendEmail } from '../services/email.service.js';
 import { trackLinksEmail } from '../emails/templates.js';
 import { putObject, deleteObject } from '../lib/storage.js';
-import { addMessage } from '../lib/chat.js';
+import { addMessage, canReopen } from '../lib/chat.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { notifyOrder } from '../lib/chatBus.js';
-import { pushToAdmins, adminTexts } from '../lib/push.js';
+import { cleanBlock, cleanId, cleanLine, cleanName } from '../lib/cleanText.js';
+import { PAY_METHODS, payMethod } from '../lib/payMethods.js';
+import { takeLinksMail, takeOrderMail } from '../lib/mailGuard.js';
+import { optionalUser } from '../lib/session.js';
 import crypto from 'crypto';
 import {
-    parseProof, proofKey, newAccessToken, proofFlowKeyFor,
+    parseProof, proofHash, proofKey, newAccessToken, proofFlowKeyFor, MIN_PROOF_SIDES,
 } from '../lib/paymentProof.js';
 
 /** Clave que genera el navegador en cada compra: si se repite el envío (se cortó la respuesta),
@@ -23,11 +26,14 @@ const sameHash = (a, b) => !!a && !!b && a.length === b.length
 
 /** Datos de cuenta de un producto (nunca contraseñas): solo estas claves, texto corto. */
 const DETAIL_KEYS = ['uid', 'gameName', 'server', 'link', 'platform', 'user'];
+/** En un ID o un enlace, un carácter invisible hace que el equipo lea una cosa y copie otra. */
+const EXACT = ['uid', 'server', 'link'];
+const cleanField = (k, v, max) => (EXACT.includes(k) ? cleanId(v, max) : k === 'name' ? cleanName(v, max) : k === 'notes' ? cleanBlock(v, max) : cleanLine(v, max));
 function itemDetails(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const out = {};
     for (const k of DETAIL_KEYS) {
-        const v = typeof raw[k] === 'string' ? raw[k].trim().slice(0, 120) : '';
+        const v = cleanField(k, raw[k], 120);
         if (v) out[k] = v;
     }
     return Object.keys(out).length ? out : null;
@@ -45,10 +51,9 @@ async function proofFlowOn(keys) {
     return keys.some((k) => !off.has(k));
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-// EUR y Bizum se retiraron (nov 2026): los pedidos antiguos se conservan, pero no se aceptan nuevos.
-const CURRENCIES = ['PEN', 'USD'];
-const RETIRED_METHODS = ['bizum'];
+const EMAIL_RE = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
+/** Correo tal como se guarda: sin espacios ni un punto o una coma pegados al final. */
+const cleanEmail = (raw) => (typeof raw === 'string' ? cleanId(raw, 260).replace(/[.,;:]+$/, '') : '');
 const MAX_AMOUNT = 99_999_999; // NUMERIC(10,2)
 const MAX_INT = 2_147_483_647; // INTEGER
 
@@ -73,7 +78,7 @@ function cleanFormData(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const out = {};
     for (const [k, max] of Object.entries(FORM_LIMITS)) {
-        const v = typeof raw[k] === 'string' ? raw[k].trim().slice(0, max) : '';
+        const v = cleanField(k, raw[k], max);
         if (v) out[k] = v;
     }
     return out;
@@ -90,11 +95,14 @@ function totalMatches(total, items, currency) {
 
 /* ── Guardar pedido ── */
 export const saveOrderController = async (req, res) => {
-    const { email, order } = req.body || {};
+    const { order } = req.body || {};
+    const email = cleanEmail(req.body?.email);
 
-    if (!email || !order || String(email).length > 255 || !EMAIL_RE.test(String(email))) {
+    if (!email || !order || email.length > 255 || !EMAIL_RE.test(email)) {
         return res.status(400).json({ success: false, error: 'Email y orden son requeridos.' });
     }
+    const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
+    const say = (es, en) => (lang === 'EN' ? en : es);
     const rawItems = Array.isArray(order.items) ? order.items : [];
     const total = Number(order.total);
     const orderId = Number(order.orderId);
@@ -102,34 +110,36 @@ export const saveOrderController = async (req, res) => {
         || !Number.isInteger(orderId) || orderId < 1 || orderId > MAX_INT || !order.paymentMethod) {
         return res.status(400).json({ success: false, error: 'Datos del pedido incompletos.' });
     }
-    // Una moneda o método retirado no se guarda como si fuera soles: se rechaza.
-    if ((order.currency != null && !CURRENCIES.includes(order.currency))
-        || RETIRED_METHODS.includes(String(order.paymentMethod).toLowerCase())) {
-        return res.status(400).json({ success: false, error: 'Moneda o método de pago no disponible.' });
+    // Cada método tiene su moneda (Yape en dólares no existe). Un método o una moneda retirados (Bizum, EUR) tampoco pasan.
+    const method = payMethod(order.paymentMethod);
+    const currency = order.currency ?? PAY_METHODS[method]?.currency;
+    if (!method || currency !== PAY_METHODS[method].currency) {
+        return res.status(400).json({ success: false, code: 'BAD_PAYMENT', error: say('Moneda o método de pago no disponible.', 'Currency or payment method not available.') });
     }
     for (const item of rawItems) {
         const price = Number(item?.price);
         const quantity = Number(item?.quantity);
-        if (!item?.name || !Number.isFinite(price) || price < 0 || price > MAX_AMOUNT
+        // Menos de un céntimo se guardaría como 0.00: nada es gratis.
+        if (!item?.name || !Number.isFinite(price) || Math.round(price * 100) < 1 || price > MAX_AMOUNT
             || !Number.isInteger(quantity) || quantity < 1 || quantity > 10_000) {
-            return res.status(400).json({ success: false, error: 'Hay un producto con datos no válidos.' });
+            return res.status(400).json({ success: false, code: 'BAD_ITEM', error: say(
+                'Hay un producto con datos no válidos. Quítalo del carrito y vuelve a agregarlo.',
+                'One product has invalid details. Remove it from your cart and add it again.') });
         }
     }
     const items = rawItems.map((item) => ({
-        id: String(item.id || '').slice(0, 100),
-        name: String(item.name).slice(0, 255),
+        id: cleanLine(String(item.id || ''), 100),
+        name: cleanLine(String(item.name), 255) || cleanLine(String(item.id || ''), 100) || 'Producto',
         price: Number(item.price),
         quantity: Number(item.quantity),
         image: safeImage(item.image),
         details: itemDetails(item.details),
     }));
-    const currency = CURRENCIES.includes(order.currency) ? order.currency : 'PEN';
-    const lang = String(order.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
     const formData = cleanFormData(order.formData);
     if (!totalMatches(total, items, currency)) {
-        return res.status(400).json({ success: false, code: 'TOTAL_MISMATCH', error: lang === 'EN'
-            ? 'The order total does not match the products. Refresh the page and try again.'
-            : 'El total del pedido no coincide con los productos. Actualiza la página e inténtalo de nuevo.' });
+        return res.status(400).json({ success: false, code: 'TOTAL_MISMATCH', error: say(
+            'El total del pedido no coincide con los productos. Actualiza la página e inténtalo de nuevo.',
+            'The order total does not match the products. Refresh the page and try again.') });
     }
 
     // Comprobante de pago: obligatorio si el interruptor del panel está encendido y el pedido
@@ -137,7 +147,7 @@ export const saveOrderController = async (req, res) => {
     // "payment_review" (pago por verificar); sin él, como siempre ("pending").
     let proof = null;
     if (order.proof) {
-        proof = parseProof(order.proof);
+        proof = parseProof(order.proof, { sides: MIN_PROOF_SIDES });
         if (proof.error) return res.status(400).json({ success: false, error: proof.error });
     } else {
         let needs = false;
@@ -158,6 +168,11 @@ export const saveOrderController = async (req, res) => {
     const accessToken = newAccessToken();
     const keyHash = checkoutKeyHash(order.checkoutKey);
 
+    // ¿Demostró que el correo es suyo (compró con su sesión)? Si no y ese correo tiene cuenta, se avisa al equipo: puede
+    // ser otra persona usando su correo.
+    const user = await optionalUser(req);
+    const own = user?.email.toLowerCase() === email.toLowerCase();
+
     // El archivo se guarda ANTES del pedido: si falla, el cliente ve el error y puede reintentar.
     let storedKey = null;
     if (proof) {
@@ -171,20 +186,22 @@ export const saveOrderController = async (req, res) => {
     }
     const discardProof = () => storedKey && deleteObject(storedKey).catch((e) => console.error('⚠️ Comprobante huérfano no borrado:', storedKey, e.message));
 
-    let client;
+    let client, dbOrderId;
     try {
         client = await pool.connect(); // aquí dentro: si no hay conexión libre, la captura ya subida también se descarta
         await client.query('BEGIN');
 
         // El estado inicial y la fecha los pone el servidor (no se aceptan del navegador).
+        const hash = proof ? proofHash(proof.buffer) : null;
         const orderResult = await client.query(
             `INSERT INTO orders (order_id, user_email, total, currency, payment_method, status, form_data, lang,
-                                 proof_key, proof_type, access_token, checkout_key_hash)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                 proof_key, proof_type, access_token, checkout_key_hash, proof_hash, guest)
+             VALUES ($1, $2::varchar, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                     NOT $14::boolean AND EXISTS (SELECT 1 FROM users u WHERE LOWER(u.email) = LOWER($2::varchar)))
              ON CONFLICT (user_email, order_id) DO NOTHING
              RETURNING id`,
-            [orderId, String(email).trim(), total, currency, String(order.paymentMethod).slice(0, 50), status,
-             JSON.stringify(formData), lang, storedKey, proof ? proof.type : null, accessToken, keyHash],
+            [orderId, email, total, currency, method, status,
+             JSON.stringify(formData), lang, storedKey, proof ? proof.type : null, accessToken, keyHash, hash, own],
         );
 
         // Sin fila devuelta = ya existía (reintento del checkout). No es un error
@@ -196,13 +213,13 @@ export const saveOrderController = async (req, res) => {
             // Con ESTA conexión: pedir otra al pool sin soltar la propia dejaba el servidor colgado para siempre con unos
             // diez reintentos a la vez (todas ocupadas, esperando una libre). Ver tests/pool.test.mjs.
             const prev = await client.query(
-                'SELECT access_token, checkout_key_hash FROM orders WHERE user_email = $1 AND order_id = $2', [String(email).trim(), orderId]);
+                'SELECT access_token, checkout_key_hash FROM orders WHERE user_email = $1 AND order_id = $2', [email, orderId]);
             const row = prev.rows[0];
             const token = row && sameHash(keyHash, row.checkout_key_hash) ? row.access_token : null;
             return res.status(200).json({ success: true, duplicate: true, token, message: 'Orden ya registrada.' });
         }
 
-        const dbOrderId = orderResult.rows[0].id;
+        dbOrderId = orderResult.rows[0].id;
 
         for (const item of items) {
             await client.query(
@@ -214,45 +231,40 @@ export const saveOrderController = async (req, res) => {
 
         // Con comprobante: el chat del pedido empieza con la captura y el aviso de "pago por verificar".
         if (proof) {
-            await addMessage(dbOrderId, { sender: 'customer', kind: 'image', imageKey: storedKey, imageType: proof.type, meta: { proof: true } }, client);
+            await addMessage(dbOrderId, { sender: 'customer', kind: 'image', imageKey: storedKey, imageType: proof.type, imageHash: hash, meta: { proof: true } }, client);
             await addMessage(dbOrderId, { sender: 'system', kind: 'status', body: status }, client);
             await addAutoMessage(dbOrderId, 'received', client);
         }
 
         await client.query('COMMIT');
-        res.status(201).json({ success: true, id: dbOrderId, status, token: accessToken, message: 'Orden guardada correctamente.' });
-        // Los paneles abiertos lo ven al instante (sin esperar a su siguiente consulta).
-        notifyOrder(dbOrderId);
-
-        // Notificar (cliente + admin) fuera de la transacción y sin bloquear la
-        // respuesta. Si Resend falla se registra pero el pedido ya está guardado.
-        const fd = formData;
-        sendOrderEmails({
-            email,
-            customerName:  fd.name || String(email).split('@')[0],
-            orderId,
-            dbId:          dbOrderId,
-            total,
-            currency,
-            paymentMethod: order.paymentMethod,
-            formData:      fd,
-            items,
-            lang,
-            review:        status === 'payment_review',
-            trackUrl:      trackUrl(accessToken),
-        }).catch((err) => console.error('❌ Error enviando correos del pedido:', err?.message || err));
-        // Aviso push a los celulares/PC de los administradores (aunque tengan el panel cerrado).
-        pushToAdmins(adminTexts.newOrder({
-            dbId: dbOrderId, orderId, name: fd.name || String(email).split('@')[0], total, currency, items, proof: !!proof,
-        }));
     } catch (err) {
         await client?.query('ROLLBACK').catch(() => {});
         discardProof();
         console.error('❌ Error guardando orden:', err.message);
-        res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
+        return res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
     } finally {
         client?.release();
     }
+
+    // Desde aquí el pedido ya existe: nada de lo que falle abajo puede borrar su captura ni decirle que no se guardó.
+    res.status(201).json({ success: true, id: dbOrderId, status, token: accessToken, message: 'Orden guardada correctamente.' });
+    // Los paneles abiertos lo ven al instante (sin esperar a su siguiente consulta).
+    notifyOrder(dbOrderId);
+    // Correos (cliente + equipo) y avisos push, sin bloquear la respuesta.
+    announceOrder({
+        email,
+        customerName:  formData.name || email.split('@')[0],
+        orderId,
+        dbId:          dbOrderId,
+        total,
+        currency,
+        paymentMethod: method,
+        formData,
+        items,
+        lang,
+        review:        status === 'payment_review',
+        trackUrl:      trackUrl(accessToken),
+    }, { mailClient: takeOrderMail(email, { own }) });
 };
 
 /* ── Historial del usuario con sesión (pedidos con el correo de su cuenta) ── */
@@ -261,7 +273,11 @@ export const getMyOrdersController = async (req, res) => {
         const result = await pool.query(
             `SELECT
                 o.order_id, o.total, o.currency, o.payment_method,
-                o.status, o.form_data, o.created_at, o.updated_at, o.access_token, o.proof_key,
+                o.status, o.form_data, o.created_at, o.updated_at, o.access_token, o.proof_key, o.guest,
+                -- Mensajes del equipo que aún no ha leído en el chat de ese pedido (los automáticos no cuentan).
+                (SELECT COUNT(*)::int FROM order_messages m
+                  WHERE m.order_id = o.id AND m.sender = 'admin' AND m.kind IN ('text', 'image') AND m.id > o.customer_seen_msg
+                    AND COALESCE(m.meta->>'auto', 'via_account') = 'via_account') AS unread,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -296,6 +312,8 @@ export const getMyOrdersController = async (req, res) => {
             // la sesión ya demuestra que el correo es suyo.
             trackToken:    row.access_token || null,
             hasChat:       !!row.proof_key,
+            unread:        row.proof_key ? row.unread : 0,
+            guest:         row.guest === true || undefined, // alguien compró sin iniciar sesión usando este correo
         }));
 
         res.status(200).json({ success: true, orders });
@@ -317,6 +335,7 @@ export const trackOrderController = async (req, res) => {
         const result = await pool.query(
             `SELECT o.order_id, o.total, o.currency, o.payment_method, o.status, o.status_note,
                     o.created_at, o.updated_at, (o.proof_key IS NOT NULL) AS has_proof, o.refund_amount, o.refunded_at,
+                    o.received_at, o.delivered_at, o.chat_state,
                     o.form_data->>'name' AS name, o.form_data->>'platform' AS platform,
                     COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'price', oi.price,
                              'quantity', oi.quantity, 'image', oi.image) ORDER BY oi.id)
@@ -329,9 +348,12 @@ export const trackOrderController = async (req, res) => {
         const row = result.rows[0];
         if (!row) return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
         res.set('Cache-Control', 'no-store');
+        const reopen = !!row.has_proof && canReopen(row); // dijo «ya lo recibí» y aún puede deshacerlo
         res.status(200).json({
             success: true,
+            canReopen: reopen,
             order: {
+                canReopen:     reopen,
                 orderId:       row.order_id,
                 total:         parseFloat(row.total),
                 currency:      row.currency,
@@ -363,7 +385,7 @@ const LINK_STATUS = {
 };
 
 export const resendTrackLinksController = async (req, res) => {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 200) : '';
+    const email = cleanEmail(req.body?.email).slice(0, 200);
     const lang = String(req.body?.lang || '').toUpperCase() === 'EN' ? 'EN' : 'ES';
     if (!EMAIL_RE.test(email)) {
         return res.status(400).json({ success: false, error: lang === 'EN' ? 'Enter a valid email.' : 'Escribe un correo válido.' });
@@ -380,7 +402,7 @@ export const resendTrackLinksController = async (req, res) => {
               LIMIT 10`,
             [email],
         );
-        if (r.rows.length === 0) return;
+        if (r.rows.length === 0 || !takeLinksMail(email)) return; // tope por correo, sin decirlo
         const mail = trackLinksEmail({
             lang,
             orders: r.rows.map((o) => ({

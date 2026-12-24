@@ -5,8 +5,9 @@ import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
 import { chatImageKey } from '../lib/chat.js';
+import { cleanBlock } from '../lib/cleanText.js';
 import { parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
-import { lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
+import { changedSince, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
 import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
 import { supplierMode } from '../lib/eyad.js';
@@ -14,8 +15,70 @@ import { supplierMode } from '../lib/eyad.js';
 /* ══════════════════════════════════════════
    TODOS LOS PEDIDOS
 ══════════════════════════════════════════ */
+/** Pedidos que siguen pidiendo algo al equipo: siempre se cargan, aunque sean viejos. */
+const ACTIVE = `(o.status IN ('pending', 'payment_review', 'processing') OR o.new_proof_at IS NOT NULL
+                 OR (o.status = 'delivered' AND o.chat_state = 'open' AND o.received_at IS NULL))`;
+/** % y _ del texto buscado no son comodines. */
+const like = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+
+/**
+ * Filtros opcionales (sin ninguno, vuelven todos, como siempre):
+ *   ?ids=1,2      solo esos pedidos (id interno), para refrescar los que cambiaron
+ *   ?days=30      los que siguen en curso y los de los últimos 30 días
+ *   ?q=texto      número de pedido, correo, nombre, teléfono, usuario o ID
+ *   ?before=<id>  los anteriores a ese · ?limit=100 cuántos como mucho (con q o before, 100 si no se dice)
+ */
+export function orderFilters(query = {}) {
+  const where = [], params = [];
+  const arg = (v) => `$${params.push(v)}`;
+  if (typeof query.ids === 'string') {
+    where.push(`o.id = ANY(${arg(query.ids.split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 2_147_483_647).slice(0, 200))}::int[])`);
+  }
+  const days = Number(query.days);
+  if (Number.isInteger(days) && days > 0) {
+    where.push(`(o.created_at > NOW() - make_interval(days => ${arg(Math.min(days, 3650))}) OR ${ACTIVE})`);
+  }
+  const q = cleanBlock(query.q, 100);
+  if (q) {
+    const t = arg(like(q));
+    where.push(`(o.order_id::text LIKE ${arg(like(q.replace(/^#/, '')))} OR o.user_email ILIKE ${t} OR o.form_data->>'name' ILIKE ${t}
+                 OR o.form_data->>'gameName' ILIKE ${t} OR o.form_data->>'epicUser' ILIKE ${t} OR o.form_data->>'gameAccount' ILIKE ${t}
+                 OR o.form_data->>'uid' ILIKE ${t}
+                 OR EXISTS (SELECT 1 FROM order_items s WHERE s.order_id = o.id AND (s.details->>'uid' ILIKE ${t} OR s.details->>'gameName' ILIKE ${t}))
+                 ${/^[+\d\s().-]{4,}$/.test(q) ? `OR regexp_replace(o.form_data->>'phone', '\\D', '', 'g') LIKE ${arg(like(q.replace(/\D/g, '')))}` : ''})`);
+  }
+  const before = Number(query.before);
+  if (Number.isInteger(before) && before > 0) where.push(`o.id < ${arg(Math.min(before, 2_147_483_647))}`);
+  const asked = Number(query.limit);
+  const limit = Number.isInteger(asked) && asked > 0 ? Math.min(asked, 500) : q || before > 0 ? 100 : null;
+  return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', params, limit: limit ? `LIMIT ${limit}` : '' };
+}
+
+/** La misma captura en más de un pedido (la del pago o una que el cliente mandó por el chat): id interno → los otros. */
+async function repeatedProofs() {
+  const r = await pool.query(
+    `SELECT json_agg(DISTINCT jsonb_build_object('id', o.id::text, 'orderId', o.order_id)) AS orders
+       FROM (SELECT id AS oid, proof_hash AS hash FROM orders WHERE proof_hash IS NOT NULL
+             UNION SELECT order_id, image_hash FROM order_messages WHERE image_hash IS NOT NULL) h
+       JOIN orders o ON o.id = h.oid
+      GROUP BY h.hash HAVING COUNT(DISTINCT h.oid) > 1`);
+  const out = new Map();
+  for (const { orders } of r.rows) {
+    for (const o of orders) {
+      const list = out.get(o.id) ?? out.set(o.id, []).get(o.id);
+      for (const other of orders) if (other.id !== o.id && !list.some((x) => x.id === other.id)) list.push(other);
+    }
+  }
+  return out;
+}
+
 export const getAllOrdersController = async (req, res) => {
   try {
+    const filter = orderFilters(req.query);
+    const [seenIn, count] = await Promise.all([
+      repeatedProofs().catch((err) => { console.error('⚠️ Capturas repetidas:', err.message); return new Map(); }), // nunca deja al panel sin pedidos
+      pool.query('SELECT COUNT(*)::int AS n FROM orders'),
+    ]);
     const result = await pool.query(
       `SELECT
           o.id,
@@ -41,7 +104,12 @@ export const getAllOrdersController = async (req, res) => {
             WHERE m.order_id = o.id AND m.kind = 'status' AND m.body IN ('club_code', 'club_access')
             ORDER BY m.id DESC LIMIT 1) AS club_choice,
           EXISTS (SELECT 1 FROM order_messages m WHERE m.order_id = o.id AND m.meta->>'clubCode' IS NOT NULL) AS club_code_sent,
-          o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at,
+          o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at, o.guest, o.new_proof_at,
+          -- El número público lo elige el navegador: dos pedidos pueden llevar el mismo.
+          EXISTS (SELECT 1 FROM orders x WHERE x.order_id = o.order_id AND x.id <> o.id) AS same_number,
+          -- Todas las devoluciones (o.refund_amount es solo la última).
+          (SELECT json_agg(json_build_object('amount', f.amount, 'currency', f.currency, 'at', f.created_at) ORDER BY f.id)
+             FROM order_refunds f WHERE f.order_id = o.id) AS refunds,
           ${AUTO_SUMMARY_SQL} AS auto,
           -- Avisó de un problema y sigue sin resolverse (mismo criterio que lib/chat.js → hasOpenProblem).
           COALESCE(o.status = 'delivered' AND o.chat_state = 'open' AND o.received_at IS NULL AND
@@ -64,8 +132,11 @@ export const getAllOrdersController = async (req, res) => {
           ) AS items
        FROM orders o
        LEFT JOIN order_items oi ON oi.order_id = o.id
+       ${filter.where}
        GROUP BY o.id
-       ORDER BY o.created_at DESC`
+       ORDER BY o.created_at DESC, o.id DESC
+       ${filter.limit}`,
+      filter.params,
     );
 
     const targets = await autoTargetsFor().catch(() => () => []); // nunca deja al panel sin pedidos
@@ -98,6 +169,11 @@ export const getAllOrdersController = async (req, res) => {
       deliveredAt:   row.delivered_at || null,
       refundAmount:  row.refund_amount != null ? parseFloat(row.refund_amount) : null,
       refundedAt:    row.refunded_at || null,
+      refunds:       row.refunds?.length > 1 ? row.refunds.map((f) => ({ ...f, amount: Number(f.amount) })) : undefined,
+      newProof:      (row.status === 'rejected' && !!row.new_proof_at) || undefined, // tras el rechazo mandó otra captura
+      guest:         row.guest === true || undefined,    // sin iniciar sesión, con el correo de una cuenta
+      sameNumber:    row.same_number || undefined,
+      proofSeenIn:   seenIn.get(String(row.id))?.slice(0, 20),
       clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
       clubCodeSent:  row.club_code_sent,
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
@@ -106,7 +182,7 @@ export const getAllOrdersController = async (req, res) => {
       items:         row.items,
     }));
 
-    res.status(200).json({ success: true, orders });
+    res.status(200).json({ success: true, orders, total: count.rows[0].n });
   } catch (err) {
     console.error('❌ Error obteniendo pedidos:', err.message);
     res.status(500).json({ success: false, error: 'Error al obtener pedidos.' });
@@ -170,12 +246,13 @@ function readStatusImages(body) {
     return { list };
 }
 
+const CHANGED = 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.';
 const round2 = (n) => Math.round(n * 100) / 100;
 
 export const adminUpdateStatusController = async (req, res) => {
   const { id, status } = req.body || {};
   // Motivo (se muestra al cliente) — obligatorio al rechazar; opcional al cancelar o reembolsar.
-  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
+  const note = cleanBlock(req.body?.note, 500);
 
   // Siempre por la PK interna: el número de pedido (order_id) puede repetirse entre clientes.
   if (!id || !status) {
@@ -199,11 +276,23 @@ export const adminUpdateStatusController = async (req, res) => {
   }
 
   try {
-    const prev = await pool.query('SELECT status, proof_key, total, currency FROM orders WHERE id = $1', [id]);
+    const prev = await pool.query('SELECT status, proof_key, total, currency, refunded_at, refund_amount FROM orders WHERE id = $1', [id]);
     if (prev.rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
     }
     const before = prev.rows[0];
+    // El panel dice qué estado tenía a la vista: si otro administrador (o una entrega automática) lo cambió, no se pisa.
+    const from = req.body?.from;
+    if (typeof from === 'string' && from && from !== before.status) {
+      return res.status(409).json({ success: false, code: 'STATE_CHANGED', current: before.status, error: CHANGED });
+    }
+    // Un pedido reembolsado o cancelado ya no se «rechaza»: al cliente le desaparecería el dato de su dinero.
+    if (before.status === 'refunded' && (status === 'rejected' || status === 'cancelled')) {
+      return res.status(409).json({ success: false, code: 'ALREADY_REFUNDED', error: 'Este pedido ya se reembolsó: no se puede rechazar ni cancelar.' });
+    }
+    if (before.status === 'cancelled' && status === 'rejected') {
+      return res.status(409).json({ success: false, code: 'ALREADY_CANCELLED', error: 'Este pedido ya está cancelado: no hay un pago que rechazar.' });
+    }
     // Estados que no corresponden al tipo de pedido: los de la web (con captura) se gestionan en el
     // chat y nunca vuelven a "Esperando pago"; los de WhatsApp no tienen captura que verificar.
     if (before.proof_key && status === 'pending') {
@@ -219,8 +308,11 @@ export const adminUpdateStatusController = async (req, res) => {
       if (!before.proof_key) {
         return res.status(400).json({ success: false, error: 'Este pedido no tiene chat: avisa del reembolso al cliente por WhatsApp.' });
       }
-      if (before.status === 'refunded') {
-        return res.status(409).json({ success: false, error: 'Este pedido ya figura como reembolsado.' });
+      // Ya se le devolvió dinero una vez (aunque después se haya reabierto): hace falta confirmarlo a propósito.
+      if (before.refunded_at && req.body?.again !== true) {
+        return res.status(409).json({ success: false, code: 'REFUND_AGAIN',
+          previous: { amount: before.refund_amount != null ? Number(before.refund_amount) : null, currency: before.currency, at: before.refunded_at },
+          error: 'A este pedido ya le devolviste dinero antes. Confirma que quieres hacer otro reembolso.' });
       }
       if (images.list.length === 0) {
         return res.status(400).json({ success: false, error: 'Sube la captura del reembolso (el cliente la verá en el chat).' });
@@ -271,14 +363,18 @@ export const adminUpdateStatusController = async (req, res) => {
 
     // Recargas automáticas de este pedido (lib/autoDelivery.js): una compra en curso no se puede deshacer, así que se
     // avisa antes de entregarlo a mano, cancelarlo o reembolsarlo; las que aún no salieron se anulan.
-    const conflict = (code, error) => {
+    const conflict = (code, error, extra = {}) => {
       stored.forEach((s) => deleteObject(s.key).catch(() => {}));
-      return res.status(409).json({ success: false, code, error });
+      return res.status(409).json({ success: false, code, error, ...extra });
     };
-    const CHANGED = 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.';
+    // Cambió justo ahora, entre la lectura de arriba y este punto.
+    const raced = async () => {
+      const now = await pool.query('SELECT status FROM orders WHERE id = $1', [id]).catch(() => null);
+      return conflict(from ? 'STATE_CHANGED' : 'ORDER_CHANGED', CHANGED, { current: now?.rows[0]?.status });
+    };
     if (before.status !== status) {
       const auto = await releaseAutoDelivery(id, { accept: Array.isArray(req.body?.accept) ? req.body.accept : [], from: before.status, to: status });
-      if (auto === 'changed') return conflict('ORDER_CHANGED', CHANGED);
+      if (auto === 'changed') return await raced();
       if (auto === 'running') return conflict('AUTO_IN_PROGRESS', supplierMode() === 'off'
         ? 'Una recarga de este pedido ya se había enviado a EyadStore y no se sabe si llegó. Revísalo ahí antes de seguir: el cliente podría recibirla igual.'
         : 'Hay una recarga automática en curso en este pedido: espera a que termine (suele tardar menos de 5 minutos). Si lo cambias ahora, el cliente podría recibirla igual.');
@@ -287,8 +383,8 @@ export const adminUpdateStatusController = async (req, res) => {
 
     // onlyFrom: si justo cambió (otro administrador o una entrega automática), no se pisa ni se avisa dos veces.
     const applied = await applyOrderStatus({
-      id, from: before.status, onlyFrom: before.status, status, note, refundAmount, stored, link });
-    if (!applied) return conflict('ORDER_CHANGED', CHANGED);
+      id, from: before.status, onlyFrom: before.status, onlyRefundAt: before.refunded_at, status, note, refundAmount, stored, link });
+    if (!applied) return await raced();
     const { order, changed, announce } = applied;
     announce();
     // Pago confirmado: lo que se entrega solo (por ID del jugador) se pide ahora. Aquí solo se anota (la compra va aparte):
@@ -312,12 +408,14 @@ export const adminUpdateStatusController = async (req, res) => {
    NOVEDADES PARA EL PANEL ("long polling")
    GET /admin/orders/events?since=<marca>&wait=1 — responde en cuanto cambia cualquier pedido
    (nuevo pedido, estado, mensaje, reseña…) o a los 25 s. El panel entonces recarga la lista: así
-   todos los administradores ven lo mismo al instante, sin tener que actualizar la página.
+   todos los administradores ven lo mismo al instante, sin tener que actualizar la página. `ids`: qué pedidos cambiaron
+   (para pedir solo esos con ?ids=); sin `ids`, hay que recargar todo.
 ══════════════════════════════════════════ */
 export const adminOrderEventsController = async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const since = Number(req.query.since);
-  const reply = () => res.json({ success: true, changed: !Number.isFinite(since) || lastOrderChange() > since, at: lastOrderChange() });
+  const reply = () => res.json({ success: true, changed: !Number.isFinite(since) || lastOrderChange() > since, at: lastOrderChange(),
+    ids: Number.isFinite(since) ? changedSince(since) ?? undefined : undefined });
   if (req.query.wait !== '1' || !Number.isFinite(since) || lastOrderChange() > since) return reply();
   const sub = subscribeAnyOrder();
   try {

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import EmbeddedPostgres from 'embedded-postgres';
 
-const PORT = 5441, WEB = 3941;
+const PORT = 5443, WEB = 3943;
 const dir = mkdtempSync(join(tmpdir(), 'ks-rec-pg-'));
 const MAIL = mkdtempSync(join(tmpdir(), 'ks-rec-mail-'));
 for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD)/.test(k)) delete process.env[k];

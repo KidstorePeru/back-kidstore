@@ -1,0 +1,73 @@
+// Avisos al cliente de que le escribimos en el chat: push a su celular y, si no le llegó, un correo (como mucho uno cada
+// 30 min). Si parecía tener la página abierta se comprueba un rato después: si sigue sin leer (la cerró, cambió de app o
+// perdió la señal), sale entonces. La cita se guarda en el pedido (chat_notice_at): un reinicio no la pierde.
+import pool from '../db.js';
+import { sendEmail } from '../services/email.service.js';
+import { chatMessageEmail } from '../emails/templates.js';
+import { trackUrl } from '../controllers/orders.controller.js';
+import { pushToOrder, customerTexts } from './push.js';
+
+const AWAY_MS = 90_000;
+const RECHECK_MIN = 2;
+const GAP_MIN = 30;
+
+/** @param {{ text?: string, image?: boolean, pushText?: string }} sent mensaje que se acaba de guardar */
+export async function notifyCustomer(order, sent) {
+    const lang = order.lang === 'EN' ? 'EN' : 'ES';
+    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.pushText || sent.text, image: sent.image, lang }));
+    if (pushed > 0) return;
+    const away = !order.customer_seen_at || Date.now() - new Date(order.customer_seen_at).getTime() > AWAY_MS;
+    if (away) await mailUnread(order.id);
+    else await pool.query(`UPDATE orders SET chat_notice_at = COALESCE(chat_notice_at, NOW() + make_interval(mins => $2)) WHERE id = $1`, [order.id, RECHECK_MIN]);
+}
+
+/** Correo con el último mensaje del equipo que no ha leído ni recibido por correo. Devuelve si lo mandó. */
+async function mailUnread(id) {
+    const r = await pool.query(
+        `SELECT o.order_id, o.lang, o.user_email, o.access_token, o.chat_emailed_at, o.form_data->>'name' AS name, m.body, m.kind,
+                (o.chat_emailed_at > NOW() - make_interval(mins => $2)) AS too_soon
+           FROM orders o JOIN LATERAL (
+                SELECT body, kind FROM order_messages
+                 WHERE order_id = o.id AND sender = 'admin' AND kind IN ('text', 'image') AND id > o.customer_seen_msg
+                   AND COALESCE(meta->>'auto', 'via_account') = 'via_account'
+                   AND created_at > GREATEST(COALESCE(o.chat_emailed_at, '-infinity'), NOW() - INTERVAL '24 hours')
+                 ORDER BY id DESC LIMIT 1) m ON TRUE
+          WHERE o.id = $1 AND o.access_token IS NOT NULL`, [id, GAP_MIN]);
+    const o = r.rows[0];
+    if (!o) { await pool.query('UPDATE orders SET chat_notice_at = NULL WHERE id = $1', [id]); return false; } // ya lo leyó
+    if (o.too_soon) { // se le escribió hace poco: se vuelve a mirar cuando toque
+        await pool.query(`UPDATE orders SET chat_notice_at = chat_emailed_at + make_interval(mins => $2) WHERE id = $1`, [id, GAP_MIN]);
+        return false;
+    }
+    // Se reserva antes de enviar: dos mensajes casi a la vez no mandan dos correos.
+    const claim = await pool.query(
+        `UPDATE orders SET chat_emailed_at = NOW(), chat_notice_at = NULL
+          WHERE id = $1 AND (chat_emailed_at IS NULL OR chat_emailed_at < NOW() - make_interval(mins => $2)) RETURNING id`, [id, GAP_MIN]);
+    if (!claim.rowCount) return false;
+    const mail = chatMessageEmail({
+        orderId: o.order_id, name: o.name || '', text: o.body || '', image: o.kind === 'image',
+        lang: o.lang === 'EN' ? 'EN' : 'ES', trackUrl: trackUrl(o.access_token),
+    });
+    try {
+        await sendEmail(o.user_email, mail.subject, mail.html);
+    } catch (err) {
+        // No salió: se libera la reserva y se reintenta en 5 min.
+        await pool.query(`UPDATE orders SET chat_emailed_at = $2, chat_notice_at = NOW() + INTERVAL '5 minutes' WHERE id = $1`, [id, o.chat_emailed_at]);
+        throw err;
+    }
+    console.log(`📧 Aviso de mensaje del pedido #${o.order_id} enviado al cliente`);
+    return true;
+}
+
+/** Citas vencidas: ¿ya leyó? Si no, el correo. Se llama cada medio minuto desde app.js. */
+export async function sweepChatNotices() {
+    const due = await pool.query(
+        `UPDATE orders SET chat_notice_at = NOW() + INTERVAL '5 minutes'
+          WHERE id IN (SELECT id FROM orders WHERE chat_notice_at <= NOW() ORDER BY chat_notice_at LIMIT 20 FOR UPDATE SKIP LOCKED)
+      RETURNING id`);
+    let sent = 0;
+    for (const { id } of due.rows) {
+        try { if (await mailUnread(id)) sent += 1; } catch (err) { console.error('❌ Aviso de chat al cliente:', err?.message || err); }
+    }
+    return sent;
+}

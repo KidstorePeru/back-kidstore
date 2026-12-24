@@ -2,8 +2,12 @@
 // El navegador ya la reduce y la convierte a JPEG; aquí se valida por su contenido real
 // (no por lo que diga el navegador) y se limita el tamaño.
 import crypto from 'node:crypto';
+import { imageSize } from './imageSize.js';
 
 export const MAX_PROOF_BYTES = 3 * 1024 * 1024; // 3 MB ya decodificada
+/** Medidas mínimas de la captura del pago. Un lado puede ser corto: hay quien recorta solo la franja con el monto y la
+ *  operación, y la web achica las capturas muy largas. */
+export const MIN_PROOF_SIDES = [200, 100];
 
 const TYPES = [
     { type: 'image/jpeg', ext: 'jpg',  test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
@@ -12,9 +16,11 @@ const TYPES = [
 ];
 
 /**
+ * @param {{ data?: string }} proof
+ * @param {{ sides?: number[] }} [min] medidas mínimas (lado largo y lado corto), solo para la captura del pago
  * @returns {{ buffer: Buffer, type: string, ext: string } | { error: string }}
  */
-export function parseProof(proof) {
+export function parseProof(proof, { sides } = {}) {
     const data = typeof proof?.data === 'string' ? proof.data.replace(/^data:[^;]+;base64,/, '') : '';
     if (!data || !/^[A-Za-z0-9+/=\s]+$/.test(data)) return { error: 'El comprobante no es una imagen válida.' };
     // base64 ocupa ~4/3: se descarta antes de decodificar si es demasiado grande.
@@ -23,8 +29,16 @@ export function parseProof(proof) {
     if (buffer.length < 100 || buffer.length > MAX_PROOF_BYTES) return { error: 'La imagen del comprobante no es válida.' };
     const kind = TYPES.find((t) => t.test(buffer));
     if (!kind) return { error: 'El comprobante debe ser una imagen (JPG, PNG o WEBP).' };
+    const size = imageSize(buffer, kind.type);
+    if (!size) return { error: 'No pudimos abrir tu captura: súbela de nuevo o hazle otra captura de pantalla.' };
+    if (sides && (Math.max(size.width, size.height) < sides[0] || Math.min(size.width, size.height) < sides[1])) {
+        return { error: 'Tu captura es muy pequeña y no se puede leer: sube la imagen completa del pago.' };
+    }
     return { buffer, type: kind.type, ext: kind.ext };
 }
+
+/** Huella de la imagen: la misma captura en dos pedidos da la misma. */
+export const proofHash = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
 
 /** Clave del archivo: comprobantes/AAAA/MM/<aleatorio>.<ext> (sin datos del cliente). */
 export function proofKey(ext) {

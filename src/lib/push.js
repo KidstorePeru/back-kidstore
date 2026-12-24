@@ -5,6 +5,7 @@
 // Claves nuevas: `npx web-push generate-vapid-keys` (si se cambian, cada dispositivo debe activar de nuevo).
 import webpush from 'web-push';
 import pool from '../db.js';
+import { cleanLine } from './cleanText.js';
 import { mixedRegions, nameWithRegion } from './paymentProof.js';
 
 let state = null; // se lee al primer uso (las variables de entorno ya están cargadas)
@@ -47,15 +48,16 @@ export function cleanSubscription(sub) {
 const MAX_ADMIN_DEVICES = 40;
 const MAX_ORDER_DEVICES = 5;
 
-/** Guarda (o renueva) un dispositivo. `orderId` = id interno del pedido (solo clientes). */
+/** Guarda (o renueva) un dispositivo; true = no estaba. `orderId` = id interno del pedido (solo clientes). */
 export async function saveSubscription(sub, { audience, orderId = null, lang = null, label = null }) {
-    await pool.query(
+    const saved = await pool.query(
         `INSERT INTO push_subscriptions (audience, order_id, endpoint, p256dh, auth, lang, label)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (audience, endpoint, (COALESCE(order_id, 0)))
          DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, lang = EXCLUDED.lang,
-                       label = COALESCE(EXCLUDED.label, push_subscriptions.label), fails = 0, created_at = NOW()`,
-        [audience, orderId, sub.endpoint, sub.p256dh, sub.auth, lang, label ? String(label).slice(0, 60) : null],
+                       label = COALESCE(EXCLUDED.label, push_subscriptions.label), fails = 0, created_at = NOW()
+         RETURNING (xmax = 0) AS added`,
+        [audience, orderId, sub.endpoint, sub.p256dh, sub.auth, lang, cleanLine(label, 60) || null],
     );
     // Tope de dispositivos: se quitan los más antiguos.
     const max = audience === 'admin' ? MAX_ADMIN_DEVICES : MAX_ORDER_DEVICES;
@@ -66,6 +68,7 @@ export async function saveSubscription(sub, { audience, orderId = null, lang = n
              ORDER BY created_at DESC OFFSET $3)`,
         [audience, orderId, max],
     );
+    return saved.rows[0]?.added === true;
 }
 
 export async function removeSubscription(endpoint, { audience, orderId = null }) {
@@ -141,6 +144,20 @@ export async function pushToOrder(orderDbId, payload, opts) {
     }
 }
 
+/** Equipos del equipo que reciben avisos. Nunca sale su dirección de avisos: con ella se le podría escribir. */
+export async function adminDevices() {
+    const r = await pool.query(
+        `SELECT id, label, created_at AS "createdAt", last_ok_at AS "lastOkAt" FROM push_subscriptions
+          WHERE audience = 'admin' ORDER BY COALESCE(last_ok_at, created_at) DESC, id DESC`);
+    return r.rows;
+}
+/** Quita un equipo por su id, o todos ('all'). Devuelve los nombres de los que quitó. */
+export async function removeAdminDevice(id) {
+    const all = id === 'all';
+    const r = await pool.query(`DELETE FROM push_subscriptions WHERE audience = 'admin' ${all ? '' : 'AND id = $1'} RETURNING label`, all ? [] : [id]);
+    return r.rows.map((x) => x.label || '');
+}
+
 export async function adminDeviceCount() {
     const r = await pool.query(`SELECT COUNT(*)::int AS n FROM push_subscriptions WHERE audience = 'admin'`);
     return r.rows[0].n;
@@ -165,11 +182,25 @@ export const adminTexts = {
         url: proof ? adminChatUrl(dbId) : '/admin?tab=pedidos',
         tag: `order-${dbId}`,
     }),
+    /** Muchos pedidos seguidos (lib/orderNews.js). */
+    ordersBurst: ({ orders }) => ({
+        title: `🧾 ${orders.length} pedidos nuevos más`,
+        body: clip(orders.map((o) => `#${o.orderId} ${money(o.total, o.currency)}`).join(' · '), 200),
+        url: '/admin?tab=pedidos',
+        tag: 'orders-burst',
+    }),
     message: ({ dbId, orderId, name, text, image }) => ({
         title: `💬 ${clip(name || 'Cliente', 40)} · #${orderId}`,
         body: clip(text) || (image ? '📷 Envió una imagen' : 'Mensaje nuevo'),
         url: adminChatUrl(dbId),
         tag: `chat-${dbId}`,
+    }),
+    /** Con el pago rechazado, el cliente mandó otra captura. */
+    newProof: ({ dbId, orderId, name }) => ({
+        title: `📸 Nueva captura del pago · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} envió otra captura después del rechazo. Revísala y pasa el pedido a «Pago por verificar» si corresponde.`,
+        url: adminChatUrl(dbId),
+        tag: `proof-${dbId}`,
     }),
     access: ({ dbId, orderId, name }) => ({
         title: `🔐 Acceso recibido · #${orderId}`,

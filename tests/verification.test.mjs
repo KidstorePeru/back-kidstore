@@ -85,8 +85,12 @@ test('pedido con total que no cuadra con los productos: se rechaza', async () =>
     assert.equal(r.body.code, 'TOTAL_MISMATCH');
     r = await call(saveOrderController, order({ total: 22.9, items: [{ id: 'pavos-1000', name: 'x', price: 1, quantity: 1 }] }));
     assert.equal(r.body.code, 'TOTAL_MISMATCH');
-    r = await call(saveOrderController, order({ items: [{ id: 'pavos-1000', name: 'x', price: 0, quantity: 10000 }] }));
-    assert.equal(r.body.code, 'TOTAL_MISMATCH');
+    // Precio 0 (o menos): no hay ningún producto gratis.
+    for (const price of [0, -5, 'abc', null]) {
+        r = await call(saveOrderController, order({ items: [{ id: 'pavos-1000', name: 'x', price, quantity: 1 }] }));
+        assert.equal(r.statusCode, 400);
+        assert.equal(r.body.code, 'BAD_ITEM');
+    }
     // En dólares: el total convertido (≈0.27 por sol + comisión) sí pasa; 0.01 no.
     r = await call(saveOrderController, order({ currency: 'USD', paymentMethod: 'paypal', total: 0.01 }));
     assert.equal(r.body.code, 'TOTAL_MISMATCH');

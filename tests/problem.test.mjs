@@ -11,7 +11,7 @@ process.env.MAIL_PREVIEW_DIR = MAIL_DIR;
 process.env.ADMIN_EMAIL = 'equipo.prueba@example.com';
 for (const k of ['RESEND_API_KEY', 'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY']) delete process.env[k]; // sin push: va por correo
 
-const { reportProblem, hasOpenProblem, setChatState } = await import('../src/lib/chat.js');
+const { reportProblem, hasOpenProblem, setChatState, canReopen } = await import('../src/lib/chat.js');
 const { alertAdmins } = await import('../src/lib/adminAlert.js');
 const { adminTexts } = await import('../src/lib/push.js');
 
@@ -30,7 +30,7 @@ function fakeDb(order, statuses = [], { failInsert = false } = {}) {
             const last = state.statuses.filter((s) => s === 'problem' || s === 'chat_open').pop();
             return { rows: last ? [{ body: last }] : [] };
         }
-        if (/^UPDATE orders SET chat_state = 'open'/.test(q)) { state.order.chat_state = 'open'; return { rows: [], rowCount: 1 }; }
+        if (/^UPDATE orders SET chat_state = 'open', received_at = NULL/.test(q)) { Object.assign(state.order, { chat_state: 'open', received_at: null }); return { rows: [], rowCount: 1 }; }
         if (/^UPDATE orders SET chat_state = \$2/.test(q)) { state.order.chat_state = params[1]; return { rows: [], rowCount: 1 }; }
         if (/^INSERT INTO order_messages/.test(q)) {
             if (failInsert) throw new Error('sin conexión');
@@ -74,9 +74,36 @@ test('chat abierto sin ningún aviso: no se da por reportado', async () => {
     assert.equal(await reportProblem(1, db), 'new');
 });
 
+const ago = (hours) => new Date(Date.now() - hours * 3600_000).toISOString();
+
+test('dijo «lo recibí» por error: durante 48 h desde la entrega puede deshacerlo y el chat se reabre', async () => {
+    const order = { status: 'delivered', delivered_at: ago(47), received_at: ago(46), chat_state: null };
+    assert.equal(canReopen(order), true);
+    const db = fakeDb(order, ['delivered', 'received']);
+    assert.equal(await reportProblem(1, db), 'new');
+    assert.equal(db.state.order.chat_state, 'open');
+    assert.equal(db.state.order.received_at, null);
+    assert.equal(await hasOpenProblem(1, db), true);
+    // Pasadas las 48 h, sin haber confirmado, o si el equipo cerró el chat: no.
+    assert.equal(canReopen({ ...order, delivered_at: ago(49) }), false);
+    assert.equal(canReopen({ ...order, received_at: null }), false);
+    assert.equal(canReopen({ ...order, chat_state: 'closed' }), false);
+    assert.equal(canReopen({ ...order, status: 'refunded' }), false);
+});
+
+test('sin confirmar la recepción se puede avisar hasta 7 días después de la entrega', async () => {
+    const at = (h) => fakeDb({ delivered_at: ago(h) }, ['delivered']);
+    assert.equal(await reportProblem(1, at(6 * 24)), 'new');
+    const late = at(8 * 24);
+    assert.equal(await reportProblem(1, late), 'late');
+    assert.deepEqual(late.state.statuses, ['delivered']);
+    // Si el equipo dejó el chat abierto, siempre se puede.
+    assert.equal(await reportProblem(1, fakeDb({ delivered_at: ago(8 * 24), chat_state: 'open' }, ['delivered', 'chat_open'])), 'new');
+});
+
 test('no aplica si ya confirmó, si el equipo cerró el chat o si no está entregado', async () => {
     for (const [order, expected] of [
-        [{ received_at: new Date().toISOString() }, 'received'],
+        [{ received_at: ago(40), delivered_at: ago(49) }, 'received'],
         [{ chat_state: 'closed' }, 'closed'],
         [{ status: 'refunded' }, 'not_delivered'],
         [{ status: 'processing' }, 'not_delivered'],
