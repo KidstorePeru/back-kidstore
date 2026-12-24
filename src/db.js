@@ -11,6 +11,12 @@ const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     // Railway exige SSL. PGSSLMODE=disable solo para una base de datos local de desarrollo.
     ssl: process.env.PGSSLMODE === 'disable' ? false : { rejectUnauthorized: false },
+    max: 20,
+    // Nadie espera para siempre: ni por una conexión libre, ni por una consulta, ni una transacción a medias. Si algo se
+    // atasca, esa petición falla y el resto de la tienda sigue.
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 30_000,
+    idle_in_transaction_session_timeout: 30_000,
 });
 
 // Si la base de datos cierra una conexión inactiva del pool (Railway lo hace), pg emite 'error'.

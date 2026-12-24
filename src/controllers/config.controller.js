@@ -60,7 +60,7 @@ export const updateSiteConfigController = async (req, res) => {
     }
     await client.query('COMMIT');
   } catch (err) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {}); // si la conexión murió, igual hay que soltarla
     console.error('❌ Error guardando site_config:', err.message);
     client.release();
     return res.status(500).json({ success: false, error: 'Error al guardar la configuración.' });

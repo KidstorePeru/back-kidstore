@@ -171,8 +171,9 @@ export const saveOrderController = async (req, res) => {
     }
     const discardProof = () => storedKey && deleteObject(storedKey).catch((e) => console.error('⚠️ Comprobante huérfano no borrado:', storedKey, e.message));
 
-    const client = await pool.connect();
+    let client;
     try {
+        client = await pool.connect(); // aquí dentro: si no hay conexión libre, la captura ya subida también se descarta
         await client.query('BEGIN');
 
         // El estado inicial y la fecha los pone el servidor (no se aceptan del navegador).
@@ -192,7 +193,9 @@ export const saveOrderController = async (req, res) => {
         if (orderResult.rows.length === 0) {
             await client.query('ROLLBACK');
             discardProof();
-            const prev = await pool.query(
+            // Con ESTA conexión: pedir otra al pool sin soltar la propia dejaba el servidor colgado para siempre con unos
+            // diez reintentos a la vez (todas ocupadas, esperando una libre). Ver tests/pool.test.mjs.
+            const prev = await client.query(
                 'SELECT access_token, checkout_key_hash FROM orders WHERE user_email = $1 AND order_id = $2', [String(email).trim(), orderId]);
             const row = prev.rows[0];
             const token = row && sameHash(keyHash, row.checkout_key_hash) ? row.access_token : null;
@@ -243,12 +246,12 @@ export const saveOrderController = async (req, res) => {
             dbId: dbOrderId, orderId, name: fd.name || String(email).split('@')[0], total, currency, items, proof: !!proof,
         }));
     } catch (err) {
-        await client.query('ROLLBACK');
+        await client?.query('ROLLBACK').catch(() => {});
         discardProof();
         console.error('❌ Error guardando orden:', err.message);
         res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
     } finally {
-        client.release();
+        client?.release();
     }
 };
 
