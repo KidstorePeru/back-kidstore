@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { ACCESS_TTL_HOURS } from './accessVault.js';
+import { plainChat } from './chatFormat.js';
 import { cleanLine } from './cleanText.js';
 import { CLUB_CODE_PRODUCT, deliveryKind, gameOf, needsAccess } from './paymentProof.js';
 
@@ -136,6 +137,9 @@ export function chatImageKey(ext) {
  * @param {import('pg').Pool | import('pg').PoolClient} [db]
  */
 export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null, clientId = null, imageHash = null }, db = pool) {
+    // fmt: lleva *negrita* y _cursiva_ (chatFormat.js). Los automáticos, siempre; los que escribe el equipo, si el panel lo
+    // dice. Los de antes no lo tienen y se muestran tal cual.
+    if (meta?.auto && body) meta = { ...meta, fmt: true };
     const r = await db.query(
         `INSERT INTO order_messages (order_id, sender, kind, body, meta, image_key, image_type, secret_enc, client_id, image_hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -248,7 +252,7 @@ export async function chatFull(orderId, sender) {
 }
 
 /** Mensajes con id > after (en orden). El contenido del acceso nunca sale de aquí. */
-export async function listMessages(orderId, after = 0) {
+export async function listMessages(orderId, after = 0, fmt = false) {
     const r = await pool.query(
         `SELECT id, sender, kind, body, meta, client_id, (image_key IS NOT NULL) AS has_image, created_at,
                 (secret_enc IS NOT NULL AND created_at > NOW() - make_interval(hours => $3)) AS access_available
@@ -262,7 +266,8 @@ export async function listMessages(orderId, after = 0) {
         id: Number(m.id),
         from: m.sender,
         kind: m.kind,
-        text: m.kind === 'text' ? m.body : undefined,
+        text: m.kind !== 'text' ? undefined : m.meta?.fmt && !fmt ? plainChat(m.body, !!m.meta.auto) : m.body,
+        fmt: (fmt && m.meta?.fmt) || undefined,
         status: m.kind === 'status' ? m.body : undefined,
         note: m.meta?.note || undefined,
         proof: m.meta?.proof === true || undefined,

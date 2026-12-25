@@ -27,14 +27,14 @@ test('texto del link y qué pedidos lo usan', () => {
 });
 
 test('el «Pago confirmado» de la prueba de Nitro trae los pasos para activarlo', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const es = autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba' });
     for (const t of ['Cómo activarlo', '1️⃣', '2️⃣', '3️⃣', 'inicia sesión con tu cuenta de Discord', 'método de pago activo', '3 meses de Discord Nitro']) assert.ok(es.includes(t), t);
     assert.ok(autoText('confirmed', { kind: 'uid', mode: 'key', group: 'dcprueba', lang: 'EN' }).includes('How to activate it'));
 });
 
 test('pedidos con varias entregas: el aviso no habla solo de una y añade lo que hace falta saber de cada una', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const { orderStatusEmail } = await import('../src/emails/templates.js');
     const mix = { kind: 'uid', mode: 'mixed', modes: ['uid', 'key', 'pass'], group: 'mixed' };
     const es = autoText('confirmed', mix), en = autoText('confirmed', { ...mix, lang: 'EN' });
@@ -52,10 +52,30 @@ test('pedidos con varias entregas: el aviso no habla solo de una y añade lo que
 });
 
 test('pasar a Vía Cuenta: dice qué pasó, cómo enviar el acceso y que no lo escriba en el chat', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const es = autoText('via_account'), en = autoText('via_account', { lang: 'EN' });
     for (const t of ['No pudimos enviar los Robux', 'Enviar acceso de forma segura', 'Nunca escribas tu contraseña', 'devolvamos el dinero']) assert.ok(es.includes(t), t);
     for (const t of ["couldn't send the Robux", 'Send access securely', 'Never type your password', 'money back']) assert.ok(en.includes(t), t);
     assert.match(autoText('via_account', { some: true }), /Una parte de tus Robux ya llegó.*Lo que falta lo cargamos/);
     assert.match(autoText('via_account', { already: true, lang: 'EN' }), /already sent us the access/);
+});
+
+test('entregado: los pasos no se repiten si el link ya va arriba en su tarjeta; si no, van completos', async () => {
+    const { addAutoMessage, read } = await import('./mensajes.mjs');
+    const said = async (sent, ids = ['discord-nitro-boost-3-meses'], lang = 'ES') => {
+        let body = null;
+        await addAutoMessage(1, 'delivered', { query: async (sql, params) => {
+            if (/FROM orders o/.test(sql)) return { rows: [{ order_id: 9, lang, name: 'Ana', products: ids, details: [], names: ids.map((id) => ({ id, name: id, qty: 1 })) }] };
+            if (/activationLink/.test(sql)) return { rows: [{ sent }] };
+            if (/INSERT INTO order_messages/.test(sql)) body = params[3];
+            return { rows: [{ id: 1 }] };
+        } }, { shot: 1 });
+        return read(body);
+    };
+    for (const [lang, how, day] of [['ES', /Cómo activarlo:/, /Vale 24 horas: actívalo/], ['EN', /How to activate it:/, /valid for 24 hours: activate/]]) for (const ids of [undefined, ['discord-nitro-boost-3-meses', 'lattices-100']]) {
+        const full = await said(false, ids, lang), short = await said(true, ids, lang);
+        assert.match(full, how); assert.doesNotMatch(short, how);
+        assert.match(short, day); assert.ok(short.split(/\s+/).length <= 65, short);
+    }
+    assert.match(await said(true), /Arriba en este chat tienes el link para activar tu Discord Nitro de 3 meses y la captura 📸/);
 });

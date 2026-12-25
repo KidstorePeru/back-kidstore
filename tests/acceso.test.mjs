@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 process.env.DATABASE_URL ||= 'postgresql://nadie@127.0.0.1:1/nada'; // no se conecta: solo lo pide db.js al cargar
 const { accountsOf, accountsLeft } = await import('../src/lib/chat.js');
-const { addAutoMessage, autoText } = await import('../src/lib/chatAuto.js');
+const { addAutoMessage, autoText, read } = await import('./mensajes.mjs');
 
 const pavos = { id: 'pavos-2400', name: '2.400 V-Bucks' };
 const cristales = { id: 'cristales-300', name: '300 Cristales de Génesis' };
@@ -87,7 +87,7 @@ async function said(key, products, { club: row = {}, access = null, lang = 'ES' 
         throw new Error(`consulta inesperada: ${sql.slice(0, 60)}`);
     } };
     await addAutoMessage(1, key, db, { alone: true, access });
-    return body;
+    return read(body);
 }
 
 test('pago confirmado: del regalo de Fortnite solo se habla si hay uno, y una sola vez', async () => {

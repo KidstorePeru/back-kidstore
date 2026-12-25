@@ -292,7 +292,7 @@ test('pedido mixto: avisa de lo que ya llegó y deja el resto al equipo', async 
     await A.queueAutoDelivery(id);
     await run();
     assert.equal(await status(id), 'processing');
-    const partial = (await chat(id)).filter((m) => /Ya está en tu cuenta: 240 Tokens/.test(m.body || ''));
+    const partial = (await chat(id)).filter((m) => /Ya está en tu cuenta:\* 240 Tokens\.\n\nSeguimos/.test(m.body || ''));
     assert.equal(partial.length, 1);
     await sleep(60);
     assert.equal(alerts().filter((a) => /Falta una parte/.test(a)).length, 1);
@@ -321,7 +321,7 @@ test('pago confirmado con la tienda cerrada: dice cuándo, salvo que todo el ped
         }
         await A.saveConfig('main', { dailyLimitUsd: 500, paused: true });
         const paused = await confirm([HOK], 'EN');
-        assert.ok(paused.chat.includes('tomorrow at 9:00 AM, as soon as we open') && paused.mail.includes('tomorrow at 9:00 AM'), paused.chat);
+        assert.ok(paused.chat.includes('tomorrow at 9:00 AM') && paused.chat.includes('as soon as we open') && paused.mail.includes('tomorrow at 9:00 AM'), paused.chat);
         mock.timers.setTime(Date.parse('2026-12-21T14:00:00Z')); // lunes, 9:00 a. m.
         assert.match((await confirm([HOK])).chat, /Ya estamos cargando/);
     } finally { mock.timers.reset(); }
@@ -1158,8 +1158,8 @@ test('Gamepass junto a otra entrega a mano: dice que lo compramos, no que los Ro
     await run();
     assert.equal(await status(id), 'processing');
     const said = (await chat(id)).map((m) => m.body || '').filter((b) => /Seguimos con el resto/.test(b)).join(' | ');
-    assert.match(said, /Ya compramos tu Gamepass \(1\.000 Robux\).*5 días/);
-    assert.match(said, /Ya está en tu cuenta: 240 Tokens\./);
+    assert.match(said, /Ya compramos tu Gamepass\* \(1\.000 Robux\).*5 días/);
+    assert.match(said, /Ya está en tu cuenta:\* 240 Tokens\./);
     assert.ok(!/en tu cuenta: [^.]*Robux/.test(said));
 });
 

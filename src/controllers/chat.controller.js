@@ -113,6 +113,7 @@ async function readChat(req, res, load, viewer) {
     const after = afterParam(req.query.after);
     const wantsWait = req.query.wait === '1';
     const seenFlag = req.query.seen === '1';
+    const fmt = req.query.fmt === '1'; // esa página ya dibuja la negrita y la cursiva; a una abierta desde antes le va el texto limpio
 
     if (wantsWait && viewer === 'customer') {
         const open = waits.get(orderId) || 0;
@@ -131,7 +132,7 @@ async function readChat(req, res, load, viewer) {
         // Lo que ya tenía en pantalla al preguntar. Lo que llegue durante la espera se marca en su siguiente consulta: pudo
         // cambiar de app a mitad y no haberlo visto.
         await seen(seenFlag ? after : 0);
-        let messages = await listMessages(order.id, after);
+        let messages = await listMessages(order.id, after, fmt);
         // Sin novedades: se espera hasta que alguien escriba o cambie el estado (máx. 25 s).
         // Si el estado cambió mientras tanto (updatedAt distinto), se responde enseguida.
         const knownUpdate = req.query.since ? String(req.query.since) : null;
@@ -144,7 +145,7 @@ async function readChat(req, res, load, viewer) {
             if (woke) {
                 order = await load();
                 if (!order) return notFound(res);
-                messages = await listMessages(order.id, after);
+                messages = await listMessages(order.id, after, fmt);
             }
         }
 
@@ -237,6 +238,7 @@ async function sendMessage(req, res, order, sender) {
     const clientId = cleanClientId(req.body?.clientId);
     const text = cleanBlock(req.body?.text, MAX_TEXT + 1);
     const image = req.body?.image;
+    const fmt = sender === 'admin' && req.body?.fmt === true; // con *negrita* y _cursiva_ (un panel abierto desde antes no lo dice)
     if (isBlank(text) && !image) { res.status(400).json({ success: false, error: 'Escribe un mensaje.' }); return null; }
     if (text.length > MAX_TEXT) { res.status(400).json({ success: false, error: `El mensaje es demasiado largo (máx. ${MAX_TEXT} caracteres).` }); return null; }
     if (await isFull(res, order, sender)) return null;
@@ -282,7 +284,7 @@ async function sendMessage(req, res, order, sender) {
             throw err;
         }
     } else {
-        id = await addMessage(order.id, { sender, kind: 'text', body: text, clientId });
+        id = await addMessage(order.id, { sender, kind: 'text', body: text, meta: fmt ? { fmt: true } : null, clientId });
     }
     if (id === null) return repeated(res, await messageByClientId(order.id, clientId));
     if (newProof) {
@@ -292,7 +294,7 @@ async function sendMessage(req, res, order, sender) {
     }
     notifyOrder(order.id);
     res.status(201).json({ success: true, id });
-    return { id, text, image: !!image, newProof };
+    return { id, text, fmt, image: !!image, newProof };
 }
 
 export const customerSendController = async (req, res) => {
@@ -471,7 +473,7 @@ export const viaAccountController = async (req, res) => {
         if (why) return res.status(409).json({ success: false, error: MOVE_WHY[why] });
         pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', ['order_via_account', JSON.stringify({ orderId: order.order_id })]).catch(() => {});
         res.json({ success: true, id });
-        notifyCustomer(order, { id, text, image: false }).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
+        notifyCustomer(order, { id, text, fmt: true, auto: true, image: false }).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
     } catch (err) {
         console.error('❌ Pasar a Vía Cuenta:', err.message);
         if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo cambiar. Inténtalo de nuevo.' });

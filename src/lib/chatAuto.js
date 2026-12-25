@@ -11,9 +11,11 @@
 //   new_proof — tras el rechazo, el cliente mandó otra captura: la recibimos (una vez por rechazo)
 //   refunded  — le devolvimos el dinero (con la captura del reembolso arriba)
 // Para cambiar un texto, edítalo aquí (ES y EN). No mandan correo: el cambio de estado ya lo hace.
-// Cortos: casi todos los leen en el celular, y la tarjeta de su pedido ya explica qué toca hacer.
+// Cortos: casi todos los leen en el celular, y la tarjeta de su pedido ya explica qué toca hacer. Una línea en blanco separa
+// las ideas (en el chat es un espacio pequeño); *negrita* y _cursiva_, como en WhatsApp (lib/chatFormat.js).
 import pool from '../db.js';
 import { accountsOf, addMessage } from './chat.js';
+import { bold, lit } from './chatFormat.js';
 import { CLUB_CODE_PRODUCT, GAMES, accessGames, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
 import { clubState } from './club.js';
 import { deliveredExtras } from './netInvite.js';
@@ -117,25 +119,32 @@ const DONE = {
 // «Pago confirmado» y en «Entregado». Mismos pasos en el front: src/lib/activationLink.ts (NITRO_STEPS).
 const NITRO = {
     ES: {
-        steps: '📋 Cómo activarlo:\n' +
+        steps: '📋 *Cómo activarlo:*\n' +
             '1️⃣ Toca «Activar mi Nitro» (o abre el link) e inicia sesión con tu cuenta de Discord.\n' +
             '2️⃣ Agrega un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato.\n' +
             '3️⃣ ¡Listo! Disfruta 3 meses de Discord Nitro.',
-        rules: '⚠️ Importante:\n' +
-            '• El link vale 24 horas: actívalo apenas lo recibas.\n' +
-            '• Tu cuenta debe tener al menos 1 mes de creada y nunca haber tenido una suscripción activa de Nitro.\n' +
-            '• Solo se puede activar una vez por dirección IP o método de pago.',
+        rules: '⚠️ *Importante:*\n' +
+            '• *El link vale 24 horas:* actívalo apenas lo recibas.\n' +
+            '• Tu cuenta debe tener *al menos 1 mes* de creada y nunca haber tenido una suscripción activa de Nitro.\n' +
+            '• Solo se puede activar *una vez* por dirección IP o método de pago.',
     },
     EN: {
-        steps: '📋 How to activate it:\n' +
+        steps: '📋 *How to activate it:*\n' +
             '1️⃣ Tap "Activate my Nitro" (or open the link) and sign in with your Discord account.\n' +
             '2️⃣ Add an active payment method: Discord charges US$0.99 and refunds it right away.\n' +
             '3️⃣ Done! Enjoy 3 months of Discord Nitro.',
-        rules: '⚠️ Important:\n' +
-            '• The link is valid for 24 hours: activate it as soon as you get it.\n' +
-            '• Your account must be at least 1 month old and must never have had an active Nitro subscription.\n' +
-            '• It can only be activated once per IP address or payment method.',
+        rules: '⚠️ *Important:*\n' +
+            '• *The link is valid for 24 hours:* activate it as soon as you get it.\n' +
+            '• Your account must be *at least 1 month* old and must never have had an active Nitro subscription.\n' +
+            '• It can only be activated *once* per IP address or payment method.',
     },
+};
+
+// Al entregar, el link ya va arriba en una tarjeta con esos mismos pasos y condiciones (front: CodeCards.tsx → NitroCard):
+// repetirlos hace un mensaje enorme. Solo van completos si el link no llegó como tarjeta.
+const NITRO_ABOVE = {
+    ES: '⏰ *Vale 24 horas:* actívalo apenas puedas, con los pasos que van junto al link. _Si te sale algún error, escríbenos aquí._',
+    EN: "⏰ *It's valid for 24 hours:* activate it as soon as you can, with the steps next to the link. _If you get any error, message us here._",
 };
 
 // Pedidos que mezclan entregas (varias sin contraseña, o alguna junto a productos con acceso): lo que el cliente tiene
@@ -143,26 +152,28 @@ const NITRO = {
 const EXTRA = {
     ES: {
         confirmed: {
-            key: `🔗 Discord Nitro de 3 meses: te dejamos aquí mismo el link para activarlo.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}`,
-            server: '🚀 Mejoras de Discord: mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos.',
-            pass: '🎟️ Gamepass de Roblox: déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días.',
-            group: '👥 Robux desde nuestro grupo: recuerda que debes llevar al menos 14 días en el grupo.',
+            key: `🔗 *Discord Nitro de 3 meses:* te dejamos aquí mismo el link para activarlo.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}`,
+            server: '🚀 *Mejoras de Discord:* mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos.',
+            pass: '🎟️ *Gamepass de Roblox:* déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días.',
+            group: '👥 *Robux desde nuestro grupo:* recuerda que debes llevar *al menos 14 días* en el grupo.',
         },
         delivered: {
-            key: `🔗 Discord Nitro de 3 meses: el link para activarlo está arriba en este chat.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}`,
-            pass: '⏳ Gamepass de Roblox: ya lo compramos. Roblox deja esos Robux como pendientes y te los acredita en unos 5 días.',
+            key: `🔗 *Discord Nitro de 3 meses:* el link para activarlo está arriba en este chat.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}`,
+            keyAbove: `🔗 *Discord Nitro de 3 meses:* el link para activarlo está arriba en este chat.\n${NITRO_ABOVE.ES}`,
+            pass: '⏳ *Gamepass de Roblox:* ya lo compramos. Roblox deja esos Robux como pendientes y te los acredita en unos 5 días.',
         },
     },
     EN: {
         confirmed: {
-            key: `🔗 3-month Discord Nitro: we'll leave the link to activate it right here.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}`,
-            server: '🚀 Discord boosts: keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you.',
-            pass: "🎟️ Roblox Gamepass: keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days.",
-            group: '👥 Robux from our group: remember you must have been in the group for at least 14 days.',
+            key: `🔗 *3-month Discord Nitro:* we'll leave the link to activate it right here.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}`,
+            server: '🚀 *Discord boosts:* keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you.',
+            pass: "🎟️ *Roblox Gamepass:* keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days.",
+            group: '👥 *Robux from our group:* remember you must have been in the group for *at least 14 days*.',
         },
         delivered: {
-            key: `🔗 3-month Discord Nitro: the link to activate it is above in this chat.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}`,
-            pass: '⏳ Roblox Gamepass: we bought it. Roblox holds those Robux as pending and credits them in about 5 days.',
+            key: `🔗 *3-month Discord Nitro:* the link to activate it is above in this chat.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}`,
+            keyAbove: `🔗 *3-month Discord Nitro:* the link to activate it is above in this chat.\n${NITRO_ABOVE.EN}`,
+            pass: '⏳ *Roblox Gamepass:* we bought it. Roblox holds those Robux as pending and credits them in about 5 days.',
         },
     },
 };
@@ -170,8 +181,8 @@ const EXTRA = {
 // Productos que reparten Diamantes cada día. Solos, el mensaje de entrega ya lo dice (DONE); con otros productos en el
 // pedido se añade esta línea, o el cliente cree que le faltan.
 const DAILY = [
-    { group: 'fftarjetas', ES: '💎 Free Fire: entra al juego cada día para recoger los Diamantes de tu tarjeta.', EN: '💎 Free Fire: log in every day to collect your membership Diamonds.' },
-    { group: 'mlsemanal', ES: '💎 Mobile Legends: entra al juego cada día para recibir los Diamantes de tu pase.', EN: '💎 Mobile Legends: log in every day to get your pass Diamonds.' },
+    { group: 'fftarjetas', ES: '💎 *Free Fire:* entra al juego *cada día* para recoger los Diamantes de tu tarjeta.', EN: '💎 *Free Fire:* log in *every day* to collect your membership Diamonds.' },
+    { group: 'mlsemanal', ES: '💎 *Mobile Legends:* entra al juego *cada día* para recibir los Diamantes de tu pase.', EN: '💎 *Mobile Legends:* log in *every day* to get your pass Diamonds.' },
 ];
 
 // «A», «A y B», «A, B y C».
@@ -235,13 +246,16 @@ const pick = (map, kind, games = []) => {
     return typeof v === 'function' ? v(games.length ? games : ['Fortnite']) : v;
 };
 
+/** «tu cuenta de Epic Games (la que usas en Fortnite)»: qué cuenta es, en negrita. */
+const account = (s) => s.replace(/^[^(.]+?(?= \(|\.|$)/, bold);
+
 // Regalos (tienda y pases): se nombra lo que compró. Con 3 o más productos, repetidos o con un nombre larguísimo, se dice
 // cuántos son.
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 function giftNames(names, and) {
     const list = names.map(clean).filter(Boolean);
     const ok = list.length === names.length && list.length < 3 && new Set(list).size === list.length && list.every((n) => n.length <= 60);
-    return ok ? list.join(and) : '';
+    return ok ? list.map(lit).join(and) : '';
 }
 const GIFT = {
     ES: {
@@ -249,25 +263,28 @@ const GIFT = {
             : group === 'pases' ? 'tu pase' : group === 'fntienda' ? 'lo que elegiste de la tienda' : 'tu pedido'),
         sent: (names, group) => giftNames(names, ' y ') || (names.length > 1 ? `tus ${names.length} regalos`
             : group === 'pases' ? 'tu pase' : group === 'fntienda' ? 'tu regalo' : 'tu pedido'),
+        // Tras el nombre no va «Acéptalo»: con «Alas de Cristal» o «Guitarra Eléctrica» no concuerda.
+        take: (names) => (giftNames(names, '') ? `Acepta ${names.length > 1 ? 'los regalos' : 'el regalo'}` : names.length > 1 ? 'Acéptalos' : 'Acéptalo'),
     },
     EN: {
         will: (names, group) => giftNames(names, ' and ') || (names.length > 1 ? `what you picked (${names.length} items)`
             : group === 'pases' ? 'your pass' : group === 'fntienda' ? 'what you picked from the shop' : 'your order'),
         sent: (names, group) => giftNames(names, ' and ') || (names.length > 1 ? `your ${names.length} gifts`
             : group === 'pases' ? 'your pass' : group === 'fntienda' ? 'your gift' : 'your order'),
+        take: (names) => `Accept ${giftNames(names, '') ? (names.length > 1 ? 'the gifts' : 'the gift') : names.length > 1 ? 'them' : 'it'}`,
     },
 };
 
 // Cómo enviar el acceso a su cuenta (el formulario del botón ya cuenta quién lo ve y cuánto se guarda).
 const SAFE = {
-    ES: '👉 Toca el botón verde «Enviar acceso de forma segura»: tu contraseña viaja cifrada y se borra al terminar.\n\n⚠️ Nunca escribas tu contraseña en el chat.',
-    EN: '👉 Tap the green "Send access securely" button: your password is encrypted and deleted when we finish.\n\n⚠️ Never type your password in the chat.',
+    ES: '👉 Toca el botón verde *«Enviar acceso de forma segura»*: tu contraseña viaja cifrada y se borra al terminar.\n\n⚠️ *Nunca escribas tu contraseña en el chat.*',
+    EN: '👉 Tap the green *"Send access securely"* button: your password is encrypted and deleted when we finish.\n\n⚠️ *Never type your password in the chat.*',
 };
 
 // Donde se entra con un código (paymentProof.js → codeLogin): solo se pide el correo.
 const SAFE_CODE = {
-    ES: '👉 Toca el botón verde «Enviar acceso de forma segura» y escribe el correo de tu Supercell ID. No necesitamos ninguna contraseña.\n\n📩 Cuando entremos, te llegará un código a ese correo: escríbelo aquí apenas lo recibas.',
-    EN: '👉 Tap the green "Send access securely" button and enter your Supercell ID email. We don\'t need any password.\n\n📩 When we sign in, a code will arrive at that email: type it here as soon as you get it.',
+    ES: '👉 Toca el botón verde *«Enviar acceso de forma segura»* y escribe el correo de tu Supercell ID. No necesitamos ninguna contraseña.\n\n📩 Cuando entremos, te llegará *un código a ese correo*: escríbelo aquí apenas lo recibas.',
+    EN: '👉 Tap the green *"Send access securely"* button and enter your Supercell ID email. We don\'t need any password.\n\n📩 When we sign in, *a code will arrive at that email*: type it here as soon as you get it.',
 };
 // …y junto a otras cuentas que sí la piden.
 const CODE_ASIDE = {
@@ -279,13 +296,13 @@ const CODE_ASIDE = {
  *  primero de cada una. */
 function accountNames(accounts, lang) {
     const names = accounts.length > 1 ? accounts.map((a) => a[0]) : accounts[0] ?? [];
-    return LIST[lang].format(accounts.length > 1 || names.length < 3 ? names : [names[0], `${names.length - 1} ${lang === 'EN' ? 'more' : 'más'}`]);
+    return LIST[lang].format(accounts.length > 1 || names.length < 3 ? names.map(lit) : [lit(names[0]), `${names.length - 1} ${lang === 'EN' ? 'more' : 'más'}`]);
 }
 
 // Un regalo de Fortnite junto a productos de otro juego: a ese no se le pide la cuenta de Fortnite.
 const GIFT_ASIDE = {
-    ES: '🎁 Tu regalo de Fortnite va aparte y sin contraseña: si aún no nos tienes de amigo, agrega a uno de nuestros bots (KIDSTORE0001 al KIDSTORE0020). Epic pide 48 h de amistad.',
-    EN: "🎁 Your Fortnite gift goes separately, no password needed: if you're not friends with us yet, add one of our bots (KIDSTORE0001 to KIDSTORE0020). Epic requires 48 h of friendship.",
+    ES: '🎁 *Tu regalo de Fortnite va aparte y sin contraseña:* si aún no nos tienes de amigo, agrega a uno de nuestros bots (*KIDSTORE0001 al KIDSTORE0020*). Epic pide *48 h de amistad*.',
+    EN: "🎁 *Your Fortnite gift goes separately, no password needed:* if you're not friends with us yet, add one of our bots (*KIDSTORE0001 to KIDSTORE0020*). Epic requires *48 h of friendship*.",
 };
 
 // Al entregar, una línea para que la próxima vez compre en la web automática (a quién y qué página: lib/netInvite.js).
@@ -293,207 +310,206 @@ const GIFT_ASIDE = {
 // Los precios de pavos, paquetes y Club no son los de aquí: no decir que cuestan lo mismo ni menos.
 const NET_LINE = {
     ES: {
-        gift: '⚡ ¿Quieres otro regalo? Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n\nSi no borras al bot, no esperas las 48 h otra vez.',
-        pavos: '⚡ ¿Vas a querer más pavos? Cómpralos tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/pavos',
-        packs: '⚡ ¿Quieres otro paquete? Cómpralo tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/packs',
-        club: '⚡ Cuando termine tu Club, renuévalo tú mismo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/club\n\n⚠️ No compres otro antes: perderías el nuevo.',
+        gift: '⚡ *¿Quieres otro regalo?* Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n_Si no borras al bot, no esperas las 48 h otra vez._',
+        pavos: '⚡ *¿Vas a querer más pavos?* Cómpralos tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/pavos',
+        packs: '⚡ *¿Quieres otro paquete?* Cómpralo tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/packs',
+        club: '⚡ *Cuando termine tu Club*, renuévalo tú mismo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/club\n⚠️ *No compres otro antes:* perderías el nuevo.',
         // Pedido con otros productos además del Club, y el Club fue con un código: en vez de invitar, se le recuerda.
-        code: '🎟️ Tu código del Club está arriba en este chat. Canjéalo aquí 👇\nhttps://www.kidstoreperu.net/club',
+        code: '🎟️ Tu código del Club está arriba en este chat. *Canjéalo aquí* 👇\nhttps://www.kidstoreperu.net/club',
     },
     EN: {
-        gift: "⚡ Want another gift? Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n\nIf you keep the bot as a friend, you won't wait the 48 h again.",
-        pavos: '⚡ Need more V-Bucks later? Buy them yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/pavos',
-        packs: '⚡ Want another bundle? Buy it yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/packs',
-        club: "⚡ When your Crew ends, renew it yourself on our automatic website 👇\nhttps://www.kidstoreperu.net/club\n\n⚠️ Don't buy another before that: you'd lose it.",
-        code: '🎟️ Your Crew code is above in this chat. Redeem it here 👇\nhttps://www.kidstoreperu.net/club',
+        gift: "⚡ *Want another gift?* Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n_If you keep the bot as a friend, you won't wait the 48 h again._",
+        pavos: '⚡ *Need more V-Bucks later?* Buy them yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/pavos',
+        packs: '⚡ *Want another bundle?* Buy it yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/packs',
+        club: "⚡ *When your Crew ends*, renew it yourself on our automatic website 👇\nhttps://www.kidstoreperu.net/club\n⚠️ *Don't buy another before that:* you'd lose it.",
+        code: '🎟️ Your Crew code is above in this chat. *Redeem it here* 👇\nhttps://www.kidstoreperu.net/club',
     },
 };
 /** Final del mensaje de entrega: la invitación (si toca) y las gracias. */
-const bye = (lang, invite) => (NET_LINE[lang][invite] ? `\n\n${NET_LINE[lang][invite]}` : '')
-    + (lang === 'EN' ? '\n\nThanks for shopping at KidStore! 💜' : '\n\n¡Gracias por comprar en KidStore! 💜');
+const bye = (lang, invite) => (NET_LINE[lang][invite] ? `\n\n${NET_LINE[lang][invite]}` : '') + THANKS[lang];
 
 // Con la tienda cerrada no se dice «ya estamos» ni «hoy mismo»: se dice cuándo (`off`: lib/hours.js → offHoursInfo).
 const say = {
-    ES: (off, now, later, rest = '') => (off ? `🌙 Ahora estamos fuera de horario: ${later}${rest} ${off.when}, apenas abramos.` : `${now}${rest}.`),
-    EN: (off, now, later, rest = '') => (off ? `🌙 We're closed right now: ${later}${rest} ${off.when}, as soon as we open.` : `${now}${rest}.`),
+    ES: (off, now, later, rest = '') => (off ? `🌙 Ahora estamos fuera de horario: apenas abramos, ${bold(off.when)}, ${later}${rest}.` : `${now}${rest}.`),
+    EN: (off, now, later, rest = '') => (off ? `🌙 We're closed right now: as soon as we open, ${bold(off.when)}, ${later}${rest}.` : `${now}${rest}.`),
+};
+
+// Frases que se repiten. Negrita y cursiva como en WhatsApp (lib/chatFormat.js): en negrita lo que hay que ver de un vistazo
+// (qué pasó, sus datos, plazos y lo que no debe hacer); en cursiva, lo secundario. Un dato del cliente va siempre con lit().
+const PAID = { ES: '✅ *¡Pago confirmado!*', EN: '✅ *Payment confirmed!*' };
+const HEY = { ES: (name) => bold(`¡Listo${name ? `, ${name}` : ''}!`), EN: (name) => bold(`All set${name ? `, ${name}` : ''}!`) };
+const THANKS = { ES: '\n\n¡Gracias por comprar en KidStore! 💜', EN: '\n\nThanks for shopping at KidStore! 💜' };
+const SHOTS = {
+    ES: (shot, of = '') => (shot ? ` Arriba tienes ${shot > 1 ? 'las capturas' : 'la captura'}${of} 📸` : ''),
+    EN: (shot, of = '') => (shot ? ` The ${of}${shot > 1 ? 'screenshots are' : 'screenshot is'} above 📸` : ''),
 };
 
 const T = {
     ES: {
         received: ({ name, orderId, off }) =>
-            `¡Hola${name ? `, ${name}` : ''}! 👋 Recibimos tu comprobante del pedido #${orderId}.\n\n` +
-            (off ? `🌙 Ahora estamos cerrados: lo revisamos ${off.when} y te avisamos aquí mismo.\n\n${off.joke}`
-                : 'Lo estamos verificando y te avisamos aquí mismo. No tienes que hacer nada más por ahora.'),
+            `¡Hola${name ? `, ${name}` : ''}! 👋 *Recibimos tu comprobante* del pedido #${orderId}.\n\n` +
+            (off ? `🌙 Ahora estamos cerrados: lo revisamos ${bold(off.when)} y te avisamos aquí mismo.\n\n_${off.joke}_`
+                : 'Lo estamos verificando y te avisamos aquí mismo. _No tienes que hacer nada más por ahora._'),
         confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo }) => club
-            ? '✅ ¡Pago confirmado! Ahora elige cómo quieres activar tu Club de Fortnite:\n\n' +
-              '🎟️ Activarlo tú mismo: te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
-              '🔐 Que lo activemos nosotros: nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
+            ? `${PAID.ES} Ahora elige cómo quieres activar tu Club de Fortnite:\n\n` +
+              '🎟️ *Activarlo tú mismo:* te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
+              '🔐 *Que lo activemos nosotros:* nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
               '👉 Toca la opción que prefieras en esta página.'
             : kind === 'uid'
             ? (mode === 'mixed'
-              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos con tu pedido', 'lo entregamos')}\n\n` +
+              ? `${PAID.ES} ${say.ES(off, 'Ya estamos con tu pedido', 'entregamos tu pedido')}\n\n` +
                 'No necesitamos tu contraseña. Te avisamos aquí apenas esté listo.'
               : mode === 'group'
-              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Te enviamos', 'te enviamos', ` ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario «${epicId}»` : ''}`)}\n\n` +
-                'Recuerda que debes llevar al menos 14 días en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
+              ? `${PAID.ES} ${say.ES(off, 'Te enviamos', 'te enviamos', ` ${what} desde nuestro grupo de Roblox${epicId ? ` a tu usuario ${bold(`«${epicId}»`)}` : ''}`)}\n\n` +
+                'Recuerda que debes llevar *al menos 14 días* en el grupo. No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas te lleguen.'
               : mode === 'user'
-              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos con tu pedido: enviaremos', 'enviaremos', ` ${what} a tu usuario de Roblox${epicId ? ` «${epicId}»` : ''}`)}\n\n` +
+              ? `${PAID.ES} ${say.ES(off, 'Ya estamos con tu pedido: enviaremos', 'enviaremos', ` ${what} a tu usuario de Roblox${epicId ? ` ${bold(`«${epicId}»`)}` : ''}`)}\n\n` +
                 'No necesitamos tu contraseña: no tienes que hacer nada más. Te avisamos aquí apenas estén en tu cuenta.'
               : mode === 'pass'
-              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos comprando', 'compramos', ' tu Gamepass de Roblox')}\n\n` +
-                'Déjalo a la venta y no le cambies el precio hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días. No necesitamos tu contraseña.'
+              ? `${PAID.ES} ${say.ES(off, 'Ya estamos comprando', 'compramos', ' tu Gamepass de Roblox')}\n\n` +
+                '*Déjalo a la venta y no le cambies el precio* hasta que te avisemos. Después de la compra, Roblox te acredita los Robux en unos 5 días. No necesitamos tu contraseña.'
               : mode === 'key'
-              ? `✅ ¡Pago confirmado! ${say.ES(off, 'En breve te dejamos', 'te dejamos', ` aquí mismo el link ${off ? `de ${what}` : `para activar ${what} de 3 meses`}`)}\n\n` +
+              ? `${PAID.ES} ${say.ES(off, 'En breve te dejamos', 'te dejamos', ` aquí mismo el link ${off ? `de ${what}` : `para activar ${what} de 3 meses`}`)}\n\n` +
                 `${NITRO.ES.steps}\n\n${NITRO.ES.rules}\n\nNo necesitamos tu cuenta ni tu contraseña.`
               : mode === 'server'
-              ? `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos aplicando', 'aplicamos', ` ${what} a tu servidor${link ? ` (${link})` : ''}`)}\n\n` +
-                'Mantén el enlace de invitación activo (sin caducidad ni límite de usos) y el filtro anti-raid desactivado hasta que te avisemos. No necesitamos tu contraseña.'
-              : `✅ ¡Pago confirmado! ${say.ES(off, 'Ya estamos cargando', 'cargamos', ` ${what} a tu ${idName(group, 0)}${uid ? ` «${uid}»` : ''}`)}\n\n` +
+              ? `${PAID.ES} ${say.ES(off, 'Ya estamos aplicando', 'aplicamos', ` ${what} a tu servidor${link ? ` (${link})` : ''}`)}\n\n` +
+                '*Mantén el enlace de invitación activo* (sin caducidad ni límite de usos) y *el filtro anti-raid desactivado* hasta que te avisemos. No necesitamos tu contraseña.'
+              : `${PAID.ES} ${say.ES(off, 'Ya estamos cargando', 'cargamos', ` ${what} a tu ${idName(group, 0)}${uid ? ` ${bold(`«${uid}»`)}` : ''}`)}\n\n` +
                 'No necesitamos tu contraseña ni ningún acceso: no tienes que hacer nada más. Te avisamos aquí apenas esté listo.')
             : kind === 'gift'
-            ? `🎁 Te enviaremos ${GIFT.ES.will(items, group)} como regalo ${epicId ? `a tu Epic ID «${epicId}»` : 'dentro de Fortnite'}.\n\n` +
-              '👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: KIDSTORE0001 al KIDSTORE0020.\n\n' +
-              `Epic pide 48 h de amistad. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${off.when}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
-              (rest ? '\n\nLo demás de tu pedido va aparte: te avisamos aquí.' : '')
-            : `Para cargar ${what} necesitamos entrar a ${pick(ACCOUNT.ES, kind, games.map(epic))}.${lanLas ? ' En League of Legends son dos cuentas, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${codeLogin(kind) ? SAFE_CODE.ES : SAFE.ES}`,
+            ? `🎁 Te enviaremos ${GIFT.ES.will(items, group)} como regalo ${epicId ? `a tu Epic ID ${bold(`«${epicId}»`)}` : 'dentro de Fortnite'}.\n\n` +
+              '👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: *KIDSTORE0001 al KIDSTORE0020*.\n\n' +
+              `Epic pide *48 h de amistad*. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${bold(off.when)}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
+              (rest ? '\n\n_Lo demás de tu pedido va aparte: te avisamos aquí._' : '')
+            : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${codeLogin(kind) ? SAFE_CODE.ES : SAFE.ES}`,
         club_code: ({ off }) =>
-            '🎟️ ¡Perfecto! Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
-            (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${off.when}, apenas abramos.` : ': te llega en unos minutos.') +
-            '\n\nCuando lo tengas, lo canjeas aquí 👇\nhttps://www.kidstoreperu.net/club\n\nSi cambias de opinión, puedes elegir la otra opción en esta página.',
+            '🎟️ *¡Perfecto!* Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
+            (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${bold(off.when)}, apenas abramos.` : ': te llega en unos minutos.') +
+            '\n\nCuando lo tengas, lo canjeas aquí 👇\nhttps://www.kidstoreperu.net/club\n\n_Si cambias de opinión, puedes elegir la otra opción en esta página._',
         club_access: () =>
-            `🔐 ¡Perfecto! Para activar tu Club de Fortnite necesitamos entrar a ${ACCOUNT.ES.access}.\n\n${SAFE.ES}`,
+            `🔐 *¡Perfecto!* Para activar tu Club de Fortnite necesitamos entrar a ${account(ACCOUNT.ES.access)}.\n\n${SAFE.ES}`,
         via_account: ({ some, already }) =>
-            (some ? '🔁 Una parte de tus Robux ya llegó a tu cuenta, pero no pudimos enviar el resto a tu usuario. Lo que falta lo cargamos'
-                : '🔁 No pudimos enviar los Robux a tu usuario. Los cargamos') + ` entrando a ${ACCOUNT.ES.roblox}, al mismo precio.\n\n` +
+            (some ? '🔁 Una parte de tus Robux ya llegó a tu cuenta, pero *no pudimos enviar el resto* a tu usuario. Lo que falta lo cargamos'
+                : '🔁 *No pudimos enviar los Robux a tu usuario.* Los cargamos') + ` entrando a ${ACCOUNT.ES.roblox}, *al mismo precio*.\n\n` +
             (already ? 'Si ya nos enviaste el acceso a esa cuenta, no tienes que hacer nada más. Si aún no:\n\n' : '') +
             `${SAFE.ES}\n\n` +
             (some ? '¿Prefieres que te devolvamos el dinero de lo que falta?' : '¿Prefieres que te devolvamos el dinero?') + ' Escríbenos aquí mismo.',
         access: ({ kind, games, off, access: a }) => {
             const its = a?.got.length ? `el acceso de ${accountNames(a.got, 'ES')}` : '';
-            const lack = !a?.left ? '' : a.open.length ? ` ${a.left > 1 ? 'Faltan los' : 'Falta el'} de ${accountNames(a.open, 'ES')}` : a.left > 1 ? ` Faltan ${a.left} más` : ' Falta el de otra cuenta';
+            const lack = !a?.left ? '' : a.open.length ? ` ${a.left > 1 ? 'Faltan los' : 'Falta el'} de ${bold(accountNames(a.open, 'ES'))}` : a.left > 1 ? ` *Faltan ${a.left} más*` : ' *Falta el de otra cuenta*';
             // Del segundo en adelante, corto: lo del código y no iniciar sesión ya se dijo.
             if (a && !a.first) return `🔒 ${a.news ? (its ? `Recibimos también ${its}` : 'Recibimos otro acceso') : `Recibimos de nuevo ${its || 'tu acceso'}`}.` +
                 (lack ? `${lack}.` : a.news ? ` ${off ? say.ES(off, '', 'empezamos con tu pedido') : 'Ya tenemos todo: ¡empezamos con tu pedido!'}` : '');
-            if (codeLogin(kind)) return `🔒 Recibimos tu correo de forma segura. ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}\n\n` +
-                `📩 Cuando entremos, Supercell te enviará un código a ese correo: escríbelo aquí apenas te llegue (si recibes varios, el último). Hasta que te avisemos, no inicies sesión en ${GAMES[kind]}.`;
-            return `🔒 Recibimos ${lack && its ? its : 'tu acceso'} de forma segura.` +
+            if (codeLogin(kind)) return `🔒 *Recibimos tu correo* de forma segura. ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}\n\n` +
+                `📩 Cuando entremos, Supercell te enviará *un código a ese correo*: escríbelo aquí apenas te llegue (si recibes varios, el último).\n\n⚠️ Hasta que te avisemos, *no inicies sesión* en ${GAMES[kind]}.`;
+            return `🔒 *Recibimos ${lack && its ? its : 'tu acceso'}* de forma segura.` +
                 (lack ? `${lack}: ${a.left > 1 ? 'envíalos' : 'envíalo'} con el botón verde «Enviar acceso de forma segura».` : ` ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}`) + '\n\n' +
-                `Si ${pick(CODE_FROM.ES, kind)} te envía un código de verificación a tu correo o celular, escríbelo aquí. ` +
-                `Mientras tanto, no inicies sesión en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`;
+                `📩 Si ${pick(CODE_FROM.ES, kind)} te envía *un código de verificación* a tu correo o celular, escríbelo aquí.\n\n` +
+                `⚠️ Mientras tanto, *no inicies sesión* en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`;
         },
-        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
-            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! Tu código del Club de Fortnite está arriba en este chat${shot ? `, y también ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.'}\n\n` +
-              `🎟️ Canjéalo aquí 👇\nhttps://www.kidstoreperu.net/club\n\nVale hasta que se active; no lo compartas.` + '\n\n¡Gracias por comprar en KidStore! 💜'
+        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite, linkAbove }) => clubCode
+            ? `🎉 ${HEY.ES(name)} Tu código del Club de Fortnite está arriba en este chat${shot ? `, y también ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.'}\n\n` +
+              '🎟️ *Canjéalo aquí* 👇\nhttps://www.kidstoreperu.net/club\n_Vale hasta que se active; no lo compartas._' + THANKS.ES
             : kind === 'uid' && mode === 'key'
-            // Prueba de Discord Nitro: el link está arriba; aquí van los pasos para activarlo.
-            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.\n\n${NITRO.ES.steps}\n\n${NITRO.ES.rules}` +
-              (shot ? `\n\nArriba también te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
+            // Prueba de Discord Nitro: el link está arriba.
+            ? `🎉 ${HEY.ES(name)} ${DONE.ES[group] || DONE.ES.mixed}${shot ? ` y ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.'}\n\n${linkAbove ? NITRO_ABOVE.ES : `${NITRO.ES.steps}\n\n${NITRO.ES.rules}`}` + THANKS.ES
             : kind === 'gift'
-            ? `🎁 ¡Listo${name ? `, ${name}` : ''}! Ya te enviamos ${GIFT.ES.sent(items, group)}.\n\nAcepta ${items.length > 1 ? 'los regalos' : 'el regalo'} en Fortnite` +
+            ? `🎁 ${HEY.ES(name)} Ya te enviamos ${bold(GIFT.ES.sent(items, group))}. ${GIFT.ES.take(items)} en Fortnite` +
               (shot ? `; arriba tienes ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.') +
               (rest ? '\n\n✅ Lo demás de tu pedido también está entregado.' : '') + bye('ES', invite)
-            : kind === 'uid'
-            ? `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.` +
-              (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} de la entrega 📸` : '') + '\n\n¡Gracias por comprar en KidStore! 💜'
-            : `🎉 ¡Listo${name ? `, ${name}` : ''}! ${DONE.ES[group] || DONE.ES.mixed}.` +
-              (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} de la entrega 📸` : '') + '\n\n' +
-              (codeLogin(kind) ? '🔒 Ya borramos el acceso que nos enviaste.' : '🔒 Ya borramos el acceso que nos enviaste; si quieres, puedes cambiar tu contraseña.') + bye('ES', invite),
+            : `🎉 ${HEY.ES(name)} ${DONE.ES[group] || DONE.ES.mixed}.${SHOTS.ES(shot)}` +
+              (kind === 'uid' ? THANKS.ES
+                  : `\n\n🔒 Ya borramos el acceso que nos enviaste.${codeLogin(kind) ? '' : ' _Si quieres, puedes cambiar tu contraseña._'}${bye('ES', invite)}`),
         rejected: () =>
-            'Si crees que es un error, envíanos aquí otra captura del pago donde se vean el monto, la fecha y el n.º de operación, y lo revisamos. 🙏',
+            'Si crees que es un error, envíanos aquí otra captura del pago donde se vean *el monto, la fecha y el n.º de operación*, y lo revisamos. 🙏',
         new_proof: ({ off }) =>
-            '📸 Recibimos tu nueva captura. ' + (off ? `Ahora estamos cerrados: la revisamos ${off.when} y te avisamos aquí mismo.` : 'La revisamos y te avisamos aquí mismo.')
-            + ' No tienes que enviarla otra vez.',
+            '📸 *Recibimos tu nueva captura.* ' + (off ? `Ahora estamos cerrados: la revisamos ${bold(off.when)} y te avisamos aquí mismo.` : 'La revisamos y te avisamos aquí mismo.')
+            + ' _No tienes que enviarla otra vez._',
         refunded: ({ name, amount, shot }) =>
-            `💸 ${name ? `${name}, te` : 'Te'} devolvimos ${amount || 'tu dinero'}.` +
-            (shot ? ` Arriba te dejamos ${shot > 1 ? 'las capturas' : 'la captura'} del reembolso 📸` : '') + '\n\n' +
-            'Según tu banco o app, puede tardar unos minutos en verse en tu cuenta. Si tienes alguna duda, escríbenos aquí mismo.',
+            `💸 ${bold(`${name ? `${name}, te` : 'Te'} devolvimos ${amount || 'tu dinero'}.`)}${SHOTS.ES(shot, ' del reembolso')}\n\n` +
+            'Según tu banco o app, puede tardar unos minutos en verse en tu cuenta. _Si tienes alguna duda, escríbenos aquí mismo._',
     },
     EN: {
         received: ({ name, orderId, off }) =>
-            `Hi${name ? ` ${name}` : ''}! 👋 We received the payment proof for order #${orderId}.\n\n` +
-            (off ? `🌙 We're closed right now: we'll check it ${off.when} and let you know right here.\n\n${off.joke}`
-                : "We're checking it and will let you know right here. You don't need to do anything else for now."),
+            `Hi${name ? ` ${name}` : ''}! 👋 *We received the payment proof* for order #${orderId}.\n\n` +
+            (off ? `🌙 We're closed right now: we'll check it ${bold(off.when)} and let you know right here.\n\n_${off.joke}_`
+                : "We're checking it and will let you know right here. _You don't need to do anything else for now._"),
         confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo }) => club
-            ? '✅ Payment confirmed! Now choose how you want to activate your Fortnite Crew:\n\n' +
-              "🎟️ Activate it yourself: we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
-              '🔐 Let us activate it: send us your Epic Games account access with the secure button.\n\n' +
+            ? `${PAID.EN} Now choose how you want to activate your Fortnite Crew:\n\n` +
+              "🎟️ *Activate it yourself:* we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
+              '🔐 *Let us activate it:* send us your Epic Games account access with the secure button.\n\n' +
               '👉 Tap the option you prefer on this page.'
             : kind === 'uid'
             ? (mode === 'mixed'
-              ? `✅ Payment confirmed! ${say.EN(off, "We're working on your order", "we'll deliver it")}\n\n` +
+              ? `${PAID.EN} ${say.EN(off, "We're working on your order", "we'll deliver your order")}\n\n` +
                 "We don't need your password. We'll let you know here as soon as it's ready."
               : mode === 'group'
-              ? `✅ Payment confirmed! ${say.EN(off, "We'll send", "we'll send", ` ${what} from our Roblox group${epicId ? ` to your username "${epicId}"` : ''}`)}\n\n` +
-                "Remember you must have been in the group for at least 14 days. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
+              ? `${PAID.EN} ${say.EN(off, "We'll send", "we'll send", ` ${what} from our Roblox group${epicId ? ` to your username ${bold(`"${epicId}"`)}` : ''}`)}\n\n` +
+                "Remember you must have been in the group for *at least 14 days*. We don't need your password: you don't have to do anything else. We'll let you know here as soon as they arrive."
               : mode === 'user'
-              ? `✅ Payment confirmed! ${say.EN(off, "We're on your order: we'll send", "we'll send", ` ${what} to your Roblox username${epicId ? ` "${epicId}"` : ''}`)}\n\n` +
+              ? `${PAID.EN} ${say.EN(off, "We're on your order: we'll send", "we'll send", ` ${what} to your Roblox username${epicId ? ` ${bold(`"${epicId}"`)}` : ''}`)}\n\n` +
                 "We don't need your password: you don't have to do anything else. We'll let you know here as soon as they're in your account."
               : mode === 'pass'
-              ? `✅ Payment confirmed! ${say.EN(off, "We're buying", "we'll buy", ' your Roblox Gamepass')}\n\n` +
-                "Keep it on sale and don't change its price until we tell you. After the purchase, Roblox credits the Robux in about 5 days. We don't need your password."
+              ? `${PAID.EN} ${say.EN(off, "We're buying", "we'll buy", ' your Roblox Gamepass')}\n\n` +
+                "*Keep it on sale and don't change its price* until we tell you. After the purchase, Roblox credits the Robux in about 5 days. We don't need your password."
               : mode === 'key'
-              ? `✅ Payment confirmed! ${say.EN(off, "We'll leave", "we'll leave", ` the link ${off ? `for ${what} right here` : `to activate ${what} (3 months) right here shortly`}`)}\n\n` +
+              ? `${PAID.EN} ${say.EN(off, "We'll leave", "we'll leave", ` the link ${off ? `for ${what} right here` : `to activate ${what} (3 months) right here shortly`}`)}\n\n` +
                 `${NITRO.EN.steps}\n\n${NITRO.EN.rules}\n\nWe don't need your account or your password.`
               : mode === 'server'
-              ? `✅ Payment confirmed! ${say.EN(off, "We're applying", "we'll apply", ` ${what} to your server${link ? ` (${link})` : ''}`)}\n\n` +
-                "Keep the invite link active (no expiry or use limit) and the anti-raid filter off until we tell you. We don't need your password."
-              : `✅ Payment confirmed! ${say.EN(off, "We're loading", "we'll load", ` ${what} to your ${idName(group, 1)}${uid ? ` "${uid}"` : ''}`)}\n\n` +
+              ? `${PAID.EN} ${say.EN(off, "We're applying", "we'll apply", ` ${what} to your server${link ? ` (${link})` : ''}`)}\n\n` +
+                "*Keep the invite link active* (no expiry or use limit) and *the anti-raid filter off* until we tell you. We don't need your password."
+              : `${PAID.EN} ${say.EN(off, "We're loading", "we'll load", ` ${what} to your ${idName(group, 1)}${uid ? ` ${bold(`"${uid}"`)}` : ''}`)}\n\n` +
                 "We don't need your password or any access: you don't have to do anything else. We'll let you know here as soon as it's done.")
             : kind === 'gift'
-            ? `🎁 We'll send ${GIFT.EN.will(items, group)} as a gift ${epicId ? `to your Epic ID "${epicId}"` : 'in Fortnite'}.\n\n` +
-              '👉 Not friends with us yet? Add one of our bots: KIDSTORE0001 to KIDSTORE0020.\n\n' +
-              `Epic requires 48 h of friendship. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${off.when}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
-              (rest ? "\n\nThe rest of your order goes separately: we'll let you know here." : '')
-            : `To load ${what} we need to log in to ${pick(ACCOUNT.EN, kind, games.map(epic))}.${lanLas ? ' For League of Legends there are two accounts, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${codeLogin(kind) ? SAFE_CODE.EN : SAFE.EN}`,
+            ? `🎁 We'll send ${GIFT.EN.will(items, group)} as a gift ${epicId ? `to your Epic ID ${bold(`"${epicId}"`)}` : 'in Fortnite'}.\n\n` +
+              '👉 Not friends with us yet? Add one of our bots: *KIDSTORE0001 to KIDSTORE0020*.\n\n' +
+              `Epic requires *48 h of friendship*. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${bold(off.when)}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
+              (rest ? "\n\n_The rest of your order goes separately: we'll let you know here._" : '')
+            : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${codeLogin(kind) ? SAFE_CODE.EN : SAFE.EN}`,
         club_code: ({ off }) =>
-            "🎟️ Great! We'll leave your code to activate the Fortnite Crew right here" +
-            (off ? `.\n\n🌙 We're closed right now: we'll send it ${off.when}, as soon as we open.` : ': it arrives in a few minutes.') +
-            '\n\nOnce you have it, redeem it here 👇\nhttps://www.kidstoreperu.net/club\n\nIf you change your mind, you can pick the other option on this page.',
+            "🎟️ *Great!* We'll leave your code to activate the Fortnite Crew right here" +
+            (off ? `.\n\n🌙 We're closed right now: we'll send it ${bold(off.when)}, as soon as we open.` : ': it arrives in a few minutes.') +
+            '\n\nOnce you have it, redeem it here 👇\nhttps://www.kidstoreperu.net/club\n\n_If you change your mind, you can pick the other option on this page._',
         club_access: () =>
-            `🔐 Great! To activate your Fortnite Crew we need to log in to ${ACCOUNT.EN.access}.\n\n${SAFE.EN}`,
+            `🔐 *Great!* To activate your Fortnite Crew we need to log in to ${account(ACCOUNT.EN.access)}.\n\n${SAFE.EN}`,
         via_account: ({ some, already }) =>
-            (some ? "🔁 Some of your Robux already reached your account, but we couldn't send the rest to your username. We'll load what's missing"
-                : "🔁 We couldn't send the Robux to your username. We'll load them") + ` by logging in to ${ACCOUNT.EN.roblox}, at the same price.\n\n` +
+            (some ? "🔁 Some of your Robux already reached your account, but *we couldn't send the rest* to your username. We'll load what's missing"
+                : "🔁 *We couldn't send the Robux to your username.* We'll load them") + ` by logging in to ${ACCOUNT.EN.roblox}, *at the same price*.\n\n` +
             (already ? "If you already sent us the access to that account, you don't need to do anything else. If not yet:\n\n" : '') +
             `${SAFE.EN}\n\n` +
             (some ? 'Would you rather get your money back for what\'s missing?' : 'Would you rather get your money back?') + ' Message us right here.',
         access: ({ kind, games, off, access: a }) => {
             const its = a?.got.length ? `the access for ${accountNames(a.got, 'EN')}` : '';
-            const lack = !a?.left ? '' : a.open.length ? ` We still need the ${a.left > 1 ? 'ones' : 'one'} for ${accountNames(a.open, 'EN')}` : a.left > 1 ? ` We still need ${a.left} more` : ' We still need the one for another account';
+            const lack = !a?.left ? '' : a.open.length ? ` We still need the ${a.left > 1 ? 'ones' : 'one'} for ${bold(accountNames(a.open, 'EN'))}` : a.left > 1 ? ` *We still need ${a.left} more*` : ' *We still need the one for another account*';
             if (a && !a.first) return `🔒 We ${a.news ? (its ? `also received ${its}` : 'received another access') : `received ${its || 'your access'} again`}.` +
                 (lack ? `${lack}.` : a.news ? ` ${off ? say.EN(off, '', "we'll start on your order") : "We have everything now: we're on it!"}` : '');
-            if (codeLogin(kind)) return `🔒 We received your email securely. ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}\n\n` +
-                `📩 When we sign in, Supercell will send a code to that email: type it here as soon as you get it (if you get several, the last one). Please don't log in to ${GAMES[kind]} until we tell you.`;
-            return `🔒 We received ${lack && its ? its : 'your access'} securely.` +
+            if (codeLogin(kind)) return `🔒 *We received your email* securely. ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}\n\n` +
+                `📩 When we sign in, Supercell will send *a code to that email*: type it here as soon as you get it (if you get several, the last one).\n\n⚠️ Please *don't log in* to ${GAMES[kind]} until we tell you.`;
+            return `🔒 *We received ${lack && its ? its : 'your access'}* securely.` +
                 (lack ? `${lack}: send ${a.left > 1 ? 'them' : 'it'} with the green "Send access securely" button.` : ` ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}`) + '\n\n' +
-                `If ${pick(CODE_FROM.EN, kind)} sends a verification code to your email or phone, type it here. ` +
-                `Meanwhile, please don't log in to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`;
+                `📩 If ${pick(CODE_FROM.EN, kind)} sends *a verification code* to your email or phone, type it here.\n\n` +
+                `⚠️ Meanwhile, please *don't log in* to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`;
         },
-        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite }) => clubCode
-            ? `🎉 All set${name ? `, ${name}` : ''}! Your Fortnite Crew code is above in this chat${shot ? `, along with the ${shot > 1 ? 'screenshots' : 'screenshot'} 📸` : '.'}\n\n` +
-              `🎟️ Redeem it here 👇\nhttps://www.kidstoreperu.net/club\n\nIt's valid until it's activated; don't share it.` + '\n\nThanks for shopping at KidStore! 💜'
+        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite, linkAbove }) => clubCode
+            ? `🎉 ${HEY.EN(name)} Your Fortnite Crew code is above in this chat${shot ? `, along with the ${shot > 1 ? 'screenshots' : 'screenshot'} 📸` : '.'}\n\n` +
+              "🎟️ *Redeem it here* 👇\nhttps://www.kidstoreperu.net/club\n_It's valid until it's activated; don't share it._" + THANKS.EN
             : kind === 'uid' && mode === 'key'
-            ? `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.\n\n${NITRO.EN.steps}\n\n${NITRO.EN.rules}` +
-              (shot ? `\n\nWe also left you ${shot > 1 ? 'some screenshots' : 'a screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
+            ? `🎉 ${HEY.EN(name)} ${DONE.EN[group] || DONE.EN.mixed}${shot ? `, along with the ${shot > 1 ? 'screenshots' : 'screenshot'} 📸` : '.'}\n\n${linkAbove ? NITRO_ABOVE.EN : `${NITRO.EN.steps}\n\n${NITRO.EN.rules}`}` + THANKS.EN
             : kind === 'gift'
-            ? `🎁 All set${name ? `, ${name}` : ''}! We sent you ${GIFT.EN.sent(items, group)}.\n\nAccept the ${items.length > 1 ? 'gifts' : 'gift'} in Fortnite` +
+            ? `🎁 ${HEY.EN(name)} We sent you ${bold(GIFT.EN.sent(items, group))}. ${GIFT.EN.take(items)} in Fortnite` +
               (shot ? `; the ${shot > 1 ? 'screenshots are' : 'screenshot is'} above 📸` : '.') +
               (rest ? '\n\n✅ The rest of your order was delivered too.' : '') + bye('EN', invite)
-            : kind === 'uid'
-            ? `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.` +
-              (shot ? ` We left you the delivery ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\nThanks for shopping at KidStore! 💜'
-            : `🎉 All set${name ? `, ${name}` : ''}! ${DONE.EN[group] || DONE.EN.mixed}.` +
-              (shot ? ` We left you the delivery ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\n' +
-              (codeLogin(kind) ? '🔒 We deleted the access you sent us.' : '🔒 We deleted the access you sent us; you can change your password if you like.') + bye('EN', invite),
+            : `🎉 ${HEY.EN(name)} ${DONE.EN[group] || DONE.EN.mixed}.${SHOTS.EN(shot)}` +
+              (kind === 'uid' ? THANKS.EN
+                  : `\n\n🔒 We deleted the access you sent us.${codeLogin(kind) ? '' : ' _You can change your password if you like._'}${bye('EN', invite)}`),
         rejected: () =>
-            "If you think this is a mistake, send us another screenshot of the payment here showing the amount, date and transaction number, and we'll check it. 🙏",
+            "If you think this is a mistake, send us another screenshot of the payment here showing *the amount, date and transaction number*, and we'll check it. 🙏",
         new_proof: ({ off }) =>
-            '📸 We received your new screenshot. ' + (off ? `We're closed right now: we'll check it ${off.when} and let you know right here.` : "We'll check it and let you know right here.")
-            + " You don't need to send it again.",
+            '📸 *We received your new screenshot.* ' + (off ? `We're closed right now: we'll check it ${bold(off.when)} and let you know right here.` : "We'll check it and let you know right here.")
+            + " _You don't need to send it again._",
         refunded: ({ name, amount, shot }) =>
-            `💸 ${name ? `${name}, we` : 'We'} refunded you ${amount || 'your money'}.` +
-            (shot ? ` We left you the refund ${shot > 1 ? 'screenshots' : 'screenshot'} above 📸` : '') + '\n\n' +
-            'Depending on your bank or app, it may take a few minutes to show up in your account. If you have any questions, message us right here.',
+            `💸 ${bold(`${name ? `${name}, we` : 'We'} refunded you ${amount || 'your money'}.`)}${SHOTS.EN(shot, 'refund ')}\n\n` +
+            'Depending on your bank or app, it may take a few minutes to show up in your account. _If you have any questions, message us right here._',
     },
 };
 
@@ -504,22 +520,29 @@ const T = {
  *           clubCode?: boolean, invite?: 'gift'|'pavos'|'packs'|'club'|'code'|null, access?: { got: string[][], open: string[][], left: number, first: boolean, news: boolean } | null }} o
  * access: qué acceso llegó y qué falta (lib/chat.js → addAccess); null = el pedido pide una sola cuenta.
  * items: nombres de los regalos, uno por unidad; rest: el pedido lleva además otros productos (solo cuando kind es 'gift'). invite: ver lib/netInvite.js (solo en 'delivered').
+ * linkAbove: el link de Discord Nitro ya se envió como tarjeta, con sus pasos (solo en 'delivered').
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
     const what = WHAT[L][group] || WHAT[L].mixed;
     // El acceso solo se confirma si de verdad lo pedimos (no en regalos ni recargas por UID).
     if (key === 'access' && !needsAccess(kind)) return null;
-    const text = tpl({ name: firstName(name), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
-        epicId: String(epicId || '').trim().slice(0, 40), uid: String(uid || '').trim().slice(0, 40),
-        link: String(link || '').trim().slice(0, 120), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo });
+    const text = tpl({ name: lit(firstName(name)), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
+        epicId: lit(String(epicId || '').trim().slice(0, 40)), uid: lit(String(uid || '').trim().slice(0, 40)),
+        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
-    const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m]).filter(Boolean);
-    return [text, ...extra].join('\n\n');
+    const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m === 'key' && linkAbove ? 'keyAbove' : m] ?? EXTRA[L][key]?.[m]).filter(Boolean);
+    return extra.reduce((t, e) => withLine(t, e, L), text);
+}
+
+/** Añade algo a un mensaje; al entregar, antes de dar las gracias. */
+function withLine(text, line, lang) {
+    const end = THANKS[lang], thanks = text.endsWith(end);
+    return `${thanks ? text.slice(0, -end.length) : text}\n\n${line}${thanks ? end : ''}`;
 }
 
 /** Mobile Legends guarda su Zone ID en `server`: así se llama en los avisos. */
@@ -579,6 +602,8 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     // Al entregar: si el Club fue con un código, le recuerda canjearlo (no habla de su cuenta); y la invitación a la web
     // automática, con el mismo criterio que el correo.
     const extras = key === 'delivered' ? await deliveredExtras(orderId, o.products, db) : null;
+    const linkAbove = key === 'delivered' && directModes(o.products).includes('key')
+        && !!(await db.query(`SELECT EXISTS (SELECT 1 FROM order_messages WHERE order_id = $1 AND meta->>'activationLink' IS NOT NULL) AS sent`, [orderId])).rows[0]?.sent;
     // Regalos: solo se nombran los que se envían como regalo; Robux, Lattices, Diamantes… del mismo pedido van aparte.
     // Con un regalo de Fortnite y otro juego solo se pide la cuenta del otro.
     let accounts = accountsOf(o.names);
@@ -614,13 +639,14 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         clubCode: club && !!extras?.clubCode,
         invite: extras?.clubCode ? 'code' : extras?.invite ?? null,
         access,
+        linkAbove,
     });
     if (!text) return null;
     // Un regalo junto a algo que pide su cuenta: el mensaje solo habla de la cuenta, así que el regalo se explica aparte.
     if (key === 'confirmed' && kind !== 'gift' && o.products.some((id) => deliveryKind([id]) === 'gift')) text += `\n\n${GIFT_ASIDE[lang]}`;
-    if (key === 'delivered') for (const d of DAILY) if (only !== d.group && o.products.some((id) => productGroup(id) === d.group)) text += `\n\n${d[lang]}`;
+    if (key === 'delivered') for (const d of DAILY) if (only !== d.group && o.products.some((id) => productGroup(id) === d.group)) text = withLine(text, d[lang], lang);
     if (many && key === 'confirmed') {
-        text += `\n\n${lang === 'EN' ? 'Details for each product:' : 'Datos de cada producto:'}\n${lines.join('\n')}`;
+        text += `\n\n${lang === 'EN' ? '*Details for each product:*' : '*Datos de cada producto:*'}\n${lines.map(lit).join('\n')}`;
     }
     return addMessage(orderId, { sender: 'admin', kind: 'text', body: text, meta: { auto: key } }, db);
 }

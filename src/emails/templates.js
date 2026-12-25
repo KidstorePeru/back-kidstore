@@ -3,6 +3,7 @@
 
 import { renderEmail, esc, currencySymbol, BRAND } from './shell.js';
 import { codeLogin, nameWithRegion, usesZone } from '../lib/paymentProof.js';
+import { chatHtml } from '../lib/chatFormat.js';
 import { breakLinks, teamText } from '../lib/links.js';
 import { clientFields, mailName } from '../lib/mailText.js';
 import { payMethodName } from '../lib/payMethods.js';
@@ -797,10 +798,11 @@ const CHAT_T = {
     },
 };
 
-export function chatMessageEmail({ orderId, name, text = '', image = false, lang = 'ES', trackUrl }) {
+/** `auto`: el mensaje lo escribió el sistema (lib/chatAuto.js). */
+export function chatMessageEmail({ orderId, name, text = '', image = false, auto = false, fmt = true, lang = 'ES', trackUrl }) {
     const T = CHAT_T[lang] || CHAT_T.ES;
     const greeting = STATUS_T[lang]?.greeting || STATUS_T.ES.greeting;
-    const preview = text ? esc(text.length > 400 ? `${text.slice(0, 400)}…` : text).replace(/\n/g, '<br>') : T.image;
+    const preview = text ? chatHtml(text, { auto, fmt, max: 400, esc }) : T.image;
     const content = `
     <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
       <tr><td style="padding:38px 36px 0;">

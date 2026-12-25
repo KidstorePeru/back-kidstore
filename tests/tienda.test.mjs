@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { productGroup, proofFlowKeyFor, deliveryKind, netInviteKind, orderGroup, needsAccess } from '../src/lib/paymentProof.js';
-import { addAutoMessage, autoText } from '../src/lib/chatAuto.js';
+import { addAutoMessage, autoText, read } from './mensajes.mjs';
 import { itemGame } from '../src/lib/reviewGames.js';
 import { orderStatusEmail } from '../src/emails/templates.js';
 import { deliveredExtras } from '../src/lib/netInvite.js';
@@ -31,7 +31,7 @@ test('los mensajes del chat no le llaman "pase" a un regalo de la tienda', () =>
     assert.match(autoText('confirmed', { kind: 'gift', group: 'pases' }), /Te enviaremos tu pase como regalo dentro de Fortnite/);
     assert.match(autoText('confirmed', { kind: 'gift', group: 'mixed' }), /Te enviaremos tu pedido como regalo/);
     assert.match(autoText('confirmed', { kind: 'gift', group: 'fntienda', lang: 'EN' }), /We'll send what you picked from the shop as a gift/);
-    assert.match(autoText('delivered', { kind: 'gift', group: 'fntienda' }), /Ya te enviamos tu regalo\.\n\nAcepta el regalo en Fortnite\./);
+    assert.match(autoText('delivered', { kind: 'gift', group: 'fntienda' }), /Ya te enviamos tu regalo\. Acéptalo en Fortnite\./);
 });
 
 test('regalos: el chat nombra lo que compró; con 3 o más, repetidos o nombres larguísimos, dice cuántos', () => {
@@ -42,9 +42,9 @@ test('regalos: el chat nombra lo que compró; con 3 o más, repetidos o nombres 
     assert.match(say('confirmed', ['A', 'A']), /lo que elegiste \(2 productos\)/);
     assert.match(say('confirmed', ['x'.repeat(61)]), /lo que elegiste de la tienda/);
     assert.match(say('confirmed', ['A', 'B'], 'EN'), /We'll send A and B as a gift to your Epic ID "JugadorX"/);
-    assert.match(say('delivered', ['Kim K festiva']), /Ya te enviamos Kim K festiva\.\n\nAcepta el regalo en Fortnite\./);
-    assert.match(say('delivered', ['A', 'B', 'C']), /Ya te enviamos tus 3 regalos\.\n\nAcepta los regalos en Fortnite\./);
-    assert.match(say('delivered', ['A', 'B', 'C'], 'EN'), /We sent you your 3 gifts\.\n\nAccept the gifts/);
+    assert.match(say('delivered', ['Kim K festiva']), /Ya te enviamos Kim K festiva\. Acepta el regalo en Fortnite\./);
+    assert.match(say('delivered', ['A', 'B', 'C']), /Ya te enviamos tus 3 regalos\. Acéptalos en Fortnite\./);
+    assert.match(say('delivered', ['A', 'B', 'C'], 'EN'), /We sent you your 3 gifts\. Accept them in/);
 });
 
 // Pedido completo con una base simulada: devuelve el texto que se guarda en el chat.
@@ -57,7 +57,7 @@ async function chatText(key, ids, { codeSent = false, lang = 'ES' } = {}) {
         if (/INSERT INTO order_messages/.test(sql)) body = params.find((x) => typeof x === 'string' && x.length > 60);
         return { rows: [{ id: 1, created_at: new Date() }] };
     } }, { shot: 1 });
-    return body;
+    return read(body);
 }
 
 test('regalo junto a productos de otros juegos: solo se llama regalo a lo que va como regalo', async () => {
@@ -65,7 +65,7 @@ test('regalo junto a productos de otros juegos: solo se llama regalo a lo que va
     const paid = await chatText('confirmed', mix), done = await chatText('delivered', mix), en = await chatText('delivered', mix, { lang: 'EN' });
     assert.match(paid, /Te enviaremos «Kim K festiva» como regalo/);
     assert.match(paid, /Lo demás de tu pedido va aparte: te avisamos aquí\./);
-    assert.match(done, /Ya te enviamos «Kim K festiva»\.\n\nAcepta el regalo en Fortnite; arriba/);
+    assert.match(done, /Ya te enviamos «Kim K festiva»\. Acepta el regalo en Fortnite; arriba/);
     assert.match(done, /Lo demás de tu pedido también está entregado\./);
     assert.match(en, /The rest of your order was delivered too\./);
     for (const t of [paid, done, en]) assert.doesNotMatch(t, /robux/i);
@@ -76,6 +76,7 @@ test('Diamantes de cada día: el aviso de entrarlos a recoger llega también en 
     const ask = /Free Fire: entra al juego cada día para recoger los Diamantes de tu tarjeta\./;
     for (const ids of [['ff-pase-booyah', 'ff-tarjeta-semanal'], ['ff-tarjeta-mensual', 'ff-341-diamantes'], [OFFER, 'ff-tarjeta-semanal']]) assert.match(await chatText('delivered', ids), ask, ids.join());
     assert.match(await chatText('delivered', ['ff-pase-booyah', 'ff-tarjeta-semanal'], { lang: 'EN' }), /log in every day to collect your membership Diamonds/);
+    assert.match(await chatText('delivered', ['ff-pase-booyah', 'ff-tarjeta-semanal']), /tarjeta\.\n\n¡Gracias por comprar en KidStore! 💜$/); // las gracias, al final
     assert.match(await chatText('delivered', ['ml-pase-semanal', 'ml-86-diamantes']), /Mobile Legends: entra al juego cada día/);
     const one = await chatText('delivered', ['ff-tarjeta-semanal']), two = await chatText('delivered', ['ff-tarjeta-semanal', 'ff-tarjeta-mensual']);
     assert.match(one, /Tu tarjeta ya está activa en tu cuenta de Free Fire: entra al juego cada día/);

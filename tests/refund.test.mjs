@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 test('reembolso: mensaje automático ES/EN con monto y capturas', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const es = autoText('refunded', { name: 'Ana', amount: 'S/ 45.00', shot: 1 });
     assert.ok(es.includes('Ana, te devolvimos S/ 45.00'));
     assert.ok(es.includes('la captura del reembolso'));
@@ -15,13 +15,13 @@ test('reembolso: mensaje automático ES/EN con monto y capturas', async () => {
 });
 
 test('entrega con varias capturas: singular o plural en el chat y en el correo', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const { orderStatusEmail } = await import('../src/emails/templates.js');
-    assert.ok(autoText('delivered', { shot: 1 }).includes('la captura de la entrega'));
-    assert.ok(autoText('delivered', { shot: 3 }).includes('las capturas de la entrega'));
+    assert.ok(autoText('delivered', { shot: 1 }).includes('Arriba tienes la captura 📸'));
+    assert.ok(autoText('delivered', { shot: 3 }).includes('Arriba tienes las capturas 📸'));
     assert.ok(autoText('delivered', { shot: 3, kind: 'gift' }).includes('arriba tienes las capturas'));
     assert.ok(autoText('delivered', { shot: 1, kind: 'gift' }).includes('arriba tienes la captura'));
-    assert.ok(autoText('delivered', { lang: 'EN', shot: 2 }).includes('delivery screenshots'));
+    assert.ok(autoText('delivered', { lang: 'EN', shot: 2 }).includes('The screenshots are above'));
     assert.ok(!autoText('delivered', { shot: 0 }).includes('captura'));
     assert.ok(orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, shot: 2 }).html.includes('las capturas de la entrega'));
     assert.ok(orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, shot: 1 }).html.includes('la captura de la entrega'));

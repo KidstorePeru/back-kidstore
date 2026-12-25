@@ -39,7 +39,7 @@ test('correo de mensaje nuevo: ES/EN, escapa HTML y no rompe con imagen', () => 
 });
 
 test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async () => {
-    const { autoText, isOpenNow } = await import('../src/lib/chatAuto.js');
+    const { autoText, isOpenNow } = await import('./mensajes.mjs');
     const off = { when: 'mañana a las 9:00 a. m.', joke: 'El admin está AFK… 👀', hours: 'Lun–Vie …' };
     const r = autoText('received', { name: 'Ana María López', orderId: 123, off });
     assert.ok(r.startsWith('¡Hola, Ana!'));
@@ -52,7 +52,7 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     const gift = autoText('confirmed', { kind: 'gift', group: 'pases', epicId: 'Jugador123' });
     assert.ok(gift.includes('«Jugador123»') && gift.includes('48 h') && gift.includes('KIDSTORE0001') && !gift.includes('Enviar acceso'));
     assert.ok(!gift.includes('solicitud de amistad'));
-    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('Ya te enviamos tu pase.\n\nAcepta el regalo en Fortnite.'));
+    assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('Ya te enviamos tu pase. Acéptalo en Fortnite.'));
     assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
     assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
     // Wild Rift: su cuenta (no la de Epic), LAN/LAS y no entrar a Wild Rift mientras tanto
@@ -102,7 +102,7 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
 });
 
 test('con la tienda cerrada, los mensajes y el correo dicen cuándo: nada de «ya estamos» ni «hoy mismo»', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const { offHoursInfo } = await import('../src/lib/hours.js');
     const { orderStatusEmail } = await import('../src/emails/templates.js');
     const gift = { kind: 'gift', group: 'pases', items: ['Pase de Batalla'], epicId: 'Ana' };
@@ -123,8 +123,8 @@ test('con la tienda cerrada, los mensajes y el correo dicen cuándo: nada de «y
     ]) {
         for (const [key, o] of uses) {
             const a = autoText(key, { ...o, off: at(day, 'ES') }), b = autoText(key, { ...o, lang: 'EN', off: at(day, 'EN') });
-            assert.ok(a.includes(`${es}, apenas abramos`) && !NOW.test(a), `${day} ${o.mode || key}: ${a}`);
-            assert.ok(b.includes(`${en}, as soon as we open`) && !NOW.test(b), `${day} ${o.mode || key}: ${b}`);
+            assert.ok(a.includes(es) && /apenas abramos/.test(a) && !NOW.test(a), `${day} ${o.mode || key}: ${a}`);
+            assert.ok(b.includes(en) && /as soon as we open/.test(b) && !NOW.test(b), `${day} ${o.mode || key}: ${b}`);
             assert.ok(!/undefined|null|\.\.|  /.test(a + b), a + b);
         }
         for (const o of [{ proof: true, kind: 'gift' }, { proof: true, kind: 'uid', modes: ['uid'] }, { proof: true, kind: 'uid', modes: ['key'] }, {}]) {
@@ -149,9 +149,9 @@ test('correo con los enlaces de los pedidos: escapa y lista cada pedido', async 
 });
 
 test('entregado con captura: el mensaje y el correo la mencionan', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     const { orderStatusEmail } = await import('../src/emails/templates.js');
-    assert.ok(autoText('delivered', { shot: true }).includes('captura de la entrega'));
+    assert.ok(autoText('delivered', { shot: true }).includes('Arriba tienes la captura 📸'));
     assert.ok(!autoText('delivered', { shot: false }).includes('captura'));
     assert.ok(orderStatusEmail({ orderId: 1, status: 'delivered', proof: true, shot: true }).html.includes('captura de la entrega'));
     assert.ok(!orderStatusEmail({ orderId: 1, status: 'delivered', proof: true }).html.includes('captura de la entrega'));
@@ -208,7 +208,7 @@ test('correos de la prueba de Discord Nitro: link de activación y requisitos', 
 });
 
 test('textos automáticos del resto de juegos', async () => {
-    const { autoText } = await import('../src/lib/chatAuto.js');
+    const { autoText } = await import('./mensajes.mjs');
     assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicristales' }).includes('cuenta de HoYoverse'));
     for (const group of ['gicristales', 'gicrononucleos', 'giwelkin']) for (const lang of ['ES', 'EN']) for (const t of ['confirmed', 'delivered'])
         assert.doesNotMatch(autoText(t, { kind: 'genshin', group, lang }), /undefined|tu pedido|your order/i, `${t} ${group} ${lang}`);

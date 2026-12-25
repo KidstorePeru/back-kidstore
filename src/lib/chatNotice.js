@@ -4,6 +4,7 @@
 import pool from '../db.js';
 import { sendEmail } from '../services/email.service.js';
 import { chatMessageEmail } from '../emails/templates.js';
+import { plainChat } from './chatFormat.js';
 import { trackUrl } from '../controllers/orders.controller.js';
 import { pushToOrder, customerTexts } from './push.js';
 
@@ -11,10 +12,10 @@ const AWAY_MS = 90_000;
 const RECHECK_MIN = 2;
 const GAP_MIN = 30;
 
-/** @param {{ text?: string, image?: boolean, pushText?: string }} sent mensaje que se acaba de guardar */
+/** @param {{ text?: string, fmt?: boolean, auto?: boolean, image?: boolean, pushText?: string }} sent mensaje que se acaba de guardar */
 export async function notifyCustomer(order, sent) {
     const lang = order.lang === 'EN' ? 'EN' : 'ES';
-    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.pushText || sent.text, image: sent.image, lang }));
+    const pushed = await pushToOrder(order.id, customerTexts.message({ orderId: order.order_id, token: order.access_token, text: sent.pushText || (sent.fmt ? plainChat(sent.text, !!sent.auto) : sent.text), image: sent.image, lang }));
     if (pushed > 0) return;
     const away = !order.customer_seen_at || Date.now() - new Date(order.customer_seen_at).getTime() > AWAY_MS;
     if (away) await mailUnread(order.id);
@@ -24,10 +25,10 @@ export async function notifyCustomer(order, sent) {
 /** Correo con el último mensaje del equipo que no ha leído ni recibido por correo. Devuelve si lo mandó. */
 async function mailUnread(id) {
     const r = await pool.query(
-        `SELECT o.order_id, o.lang, o.user_email, o.access_token, o.chat_emailed_at, o.form_data->>'name' AS name, m.body, m.kind,
+        `SELECT o.order_id, o.lang, o.user_email, o.access_token, o.chat_emailed_at, o.form_data->>'name' AS name, m.body, m.kind, m.auto, m.fmt,
                 (o.chat_emailed_at > NOW() - make_interval(mins => $2)) AS too_soon
            FROM orders o JOIN LATERAL (
-                SELECT body, kind FROM order_messages
+                SELECT body, kind, meta->>'auto' AS auto, meta->>'fmt' AS fmt FROM order_messages
                  WHERE order_id = o.id AND sender = 'admin' AND kind IN ('text', 'image') AND id > o.customer_seen_msg
                    AND COALESCE(meta->>'auto', 'via_account') = 'via_account'
                    AND created_at > GREATEST(COALESCE(o.chat_emailed_at, '-infinity'), NOW() - INTERVAL '24 hours')
@@ -45,7 +46,7 @@ async function mailUnread(id) {
           WHERE id = $1 AND (chat_emailed_at IS NULL OR chat_emailed_at < NOW() - make_interval(mins => $2)) RETURNING id`, [id, GAP_MIN]);
     if (!claim.rowCount) return false;
     const mail = chatMessageEmail({
-        orderId: o.order_id, name: o.name || '', text: o.body || '', image: o.kind === 'image',
+        orderId: o.order_id, name: o.name || '', text: o.body || '', image: o.kind === 'image', auto: !!o.auto, fmt: !!o.fmt,
         lang: o.lang === 'EN' ? 'EN' : 'ES', trackUrl: trackUrl(o.access_token),
     });
     try {

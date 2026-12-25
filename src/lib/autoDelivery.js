@@ -18,6 +18,7 @@ import { robloxProfile } from './robloxUser.js';
 import { applyOrderStatus } from './orderStatus.js';
 import { addMessage } from './chat.js';
 import { autoText } from './chatAuto.js';
+import { bold, lit } from './chatFormat.js';
 import { offHoursInfo } from './hours.js';
 import { accessGames, clubCodeOption, nameWithRegion } from './paymentProof.js';
 import { notifyOrder } from './chatBus.js';
@@ -907,15 +908,15 @@ export async function finishOrder(orderId) {
     const came = items.filter((it) => done(it) && fresh.some((f) => f.item_id === it.id));
     if (came.length && o.proof_key) {
         // Los Robux de un Gamepass comprado todavía no están en su cuenta: Roblox los acredita unos 5 días después.
-        const pass = came.filter((it) => isGamepass(autoProduct(it.product_id)?.game)).map((it) => it.name).join(', ');
-        const here = came.filter((it) => !isGamepass(autoProduct(it.product_id)?.game)).map((it) => it.name).join(', ');
+        const pass = came.filter((it) => isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');
+        const here = came.filter((it) => !isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');
         const off = offHoursInfo(o.lang); // lo que falta lo hace una persona
         const body = o.lang === 'EN'
-            ? [here && `🎉 Already in your account: ${here}.`, pass && `🎟️ We bought your Gamepass (${pass}): Roblox credits those Robux in about 5 days.`,
-               off ? `We'll get back to the rest of your order ${off.when}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
-            : [here && `🎉 Ya está en tu cuenta: ${here}.`, pass && `🎟️ Ya compramos tu Gamepass (${pass}): Roblox te acredita esos Robux en unos 5 días.`,
-               off ? `Seguimos con el resto de tu pedido ${off.when}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
-        await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: body.filter(Boolean).join(' ') });
+            ? [here && `🎉 *Already in your account:* ${here}.`, pass && `🎟️ *We bought your Gamepass* (${pass}): Roblox credits those Robux in *about 5 days*.`,
+               off ? `We'll get back to the rest of your order ${bold(off.when)}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
+            : [here && `🎉 *Ya está en tu cuenta:* ${here}.`, pass && `🎟️ *Ya compramos tu Gamepass* (${pass}): Roblox te acredita esos Robux en *unos 5 días*.`,
+               off ? `Seguimos con el resto de tu pedido ${bold(off.when)}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
+        await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: body.filter(Boolean).join('\n\n') });
     }
     notifyOrder(o.id);
     // Lo que falló ya tuvo su propio aviso; esto es para lo que nunca iba a entregarse solo.

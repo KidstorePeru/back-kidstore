@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 const { clubCodeOption, deliveryKind, needsAccess } = await import('../src/lib/paymentProof.js');
 const { parseClubCode, clubCodeText, clubRedeemUrl } = await import('../src/lib/club.js');
-const { autoText } = await import('../src/lib/chatAuto.js');
+const { autoText } = await import('./mensajes.mjs');
 const { orderStatusEmail } = await import('../src/emails/templates.js');
 
 test('solo el Club Global (solo o con productos sin acceso) da a elegir el código', () => {

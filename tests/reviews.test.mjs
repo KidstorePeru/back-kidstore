@@ -26,7 +26,7 @@ test('cada producto va a su juego (una reseña de pavos no sale en Pokémon GO)'
 });
 
 test('pago confirmado: lista los datos de cada producto solo si son distintos', async () => {
-    const { perItemLines, autoText } = await import('../src/lib/chatAuto.js');
+    const { perItemLines, autoText } = await import('./mensajes.mjs');
     const two = perItemLines([
         { name: '800 Tokens', details: { uid: '111' } },
         { name: '980 Lunita', details: { uid: '222', server: 'América' } },

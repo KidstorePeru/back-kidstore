@@ -280,6 +280,21 @@ test('C2: el mismo envío repetido no sale dos veces (cliente y panel, texto e i
     assert.equal((await post(`/orders/track/${other.token}/messages`, { text: 'hola', clientId: 'cliente-0001' })).status, 201);
 });
 
+test('chat con negrita: la página nueva recibe las marcas, la de antes el texto limpio, y un panel de antes escribe sin formato', async () => {
+    const o = await buy();
+    const path = `/orders/track/${o.token}/messages`, adminPath = `/admin/orders/${o.dbId}/messages`;
+    await post(adminPath, { text: '*Listo* _ya_', fmt: true }, { admin: true });
+    await post(adminPath, { text: 'Epic ID: _Luna_' }, { admin: true });
+    await post(path, { text: 'ok *gracias*', fmt: true }); // el cliente no puede dar formato
+    const seen = async (p, on) => (await call(p, on)).messages.filter((m) => m.text).slice(-3).map((m) => [m.text, m.fmt]);
+    for (const [p, on] of [[path], [adminPath, { admin: true }]]) {
+        assert.deepEqual(await seen(`${p}?after=0&fmt=1`, on), [['*Listo* _ya_', true], ['Epic ID: _Luna_', undefined], ['ok *gracias*', undefined]]);
+        assert.deepEqual(await seen(`${p}?after=0`, on), [['Listo ya', undefined], ['Epic ID: _Luna_', undefined], ['ok *gracias*', undefined]]);
+    }
+    const all = (await call(`${path}?after=0&fmt=1`)).messages.filter((m) => m.auto);
+    assert.ok(all.length > 0 && all.every((m) => m.fmt === true));
+});
+
 test('C3: pedidos con mensajes del equipo sin leer', async () => {
     const s = await post('/auth/login', { identifier: 'duena@example.com', password: 'clave-segura' });
     const o = await buy({ email: 'duena@example.com' }, { token: s.token });
