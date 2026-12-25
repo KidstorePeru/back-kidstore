@@ -7,6 +7,13 @@
 export const HOURS = { 0: [14, 23], 1: [9, 23], 2: [9, 23], 3: [9, 23], 4: [9, 23], 5: [9, 23], 6: [14, 23] };
 
 const LIMA_OFFSET_MS = 5 * 3600_000;
+const DAY_MS = 86_400_000;
+
+/** Días sin atención (descanso, feriado): horas en punto, hora de Perú. Los mismos que en front/src/lib/serviceHours.ts. */
+export const BREAKS = [
+    { from: Date.parse('2026-12-24T22:00:00-05:00'), to: Date.parse('2026-12-26T14:00:00-05:00') },
+];
+const breakAt = (ms) => BREAKS.find((b) => ms >= b.from && ms < b.to) ?? null;
 
 function limaClock(ms) {
     const d = new Date(ms - LIMA_OFFSET_MS);
@@ -16,18 +23,21 @@ function limaClock(ms) {
 export function isOpenNow(date = new Date()) {
     const { day, hour } = limaClock(date.getTime());
     const [open, close] = HOURS[day];
-    return hour >= open && hour < close;
+    return hour >= open && hour < close && !breakAt(date.getTime());
 }
 
 function nextOpening(ms) {
-    const { day, hour } = limaClock(ms);
-    for (let k = 0; k < 8; k++) {
-        const d = (day + k) % 7;
-        if (k === 0 && hour >= HOURS[d][0]) continue;
-        return { inDays: k, day: d, hour: HOURS[d][0] };
+    const today = Math.floor((ms - LIMA_OFFSET_MS) / DAY_MS);
+    const label = (at) => ({ inDays: Math.floor((at - LIMA_OFFSET_MS) / DAY_MS) - today, ...limaClock(at) });
+    // Un descanso que termina con la tienda en horario: se abre a esa hora.
+    const back = breakAt(ms)?.to;
+    if (back && isOpenNow(new Date(back))) return label(back);
+    for (let k = 0; ; k++) {
+        const start = (today + k) * DAY_MS + LIMA_OFFSET_MS + HOURS[(limaClock(ms).day + k) % 7][0] * 3600_000;
+        if (start <= ms) continue; // la apertura de hoy ya pasó
+        const at = breakAt(start)?.to ?? start;
+        if (isOpenNow(new Date(at))) return label(at);
     }
-    const d = (day + 1) % 7;
-    return { inDays: 1, day: d, hour: HOURS[d][0] };
 }
 
 const DAY_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
@@ -74,6 +84,14 @@ const LINES = {
         ['Fin de semana = admin en modo pijama hasta las 2:00 p. m. 🛋️', 'Weekend = admin in pajama mode until 2:00 PM. 🛋️'],
         ['El admin está en su desayuno de campeón. Con suerte revisa el celular entre bocado y bocado. 🍳', 'The admin is having a champion’s breakfast. With luck, they’ll check their phone between bites. 🍳'],
     ],
+    // De descanso no hay «quizás te atiende»: ANYTIME no entra.
+    rest: [
+        ['El admin entró en modo descanso. Hasta los NPC tienen día libre. 😴', 'The admin is in rest mode. Even NPCs get a day off. 😴'],
+        ['Hoy el admin recarga su propia energía. Vuelve con la batería al 100 %. 🔋', 'Today the admin is topping up their own energy. Back at 100%. 🔋'],
+        ['El admin puso la partida en pausa para estar con los suyos. 💜', 'The admin paused the match to spend time with loved ones. 💜'],
+        ['Hasta los jefes finales descansan. El admin también. 🛌', 'Even final bosses rest. So does the admin. 🛌'],
+        ['El admin salió del lobby a descansar. Tu pedido se queda guardando sitio. 🎮', 'The admin left the lobby to rest. Your order is keeping its spot. 🎮'],
+    ],
 };
 const ANYTIME = [
     ['Si tienes suerte, el admin sigue conectado. Nunca se sabe. 🍀', 'If you’re lucky, the admin is still online. You never know. 🍀'],
@@ -86,6 +104,7 @@ const ANYTIME = [
 ];
 
 function closedMoment(ms) {
+    if (breakAt(ms)) return 'rest';
     const { day, hour } = limaClock(ms);
     if (hour >= 23 || hour < 3) return 'night';
     if (hour < 9) return 'dawn';
@@ -94,7 +113,8 @@ function closedMoment(ms) {
 
 /** Una frase graciosa al azar para este momento (ES o EN). */
 export function funnyLine(lang = 'ES', date = new Date()) {
-    const list = [...LINES[closedMoment(date.getTime())], ...ANYTIME];
+    const moment = closedMoment(date.getTime());
+    const list = moment === 'rest' ? LINES.rest : [...LINES[moment], ...ANYTIME];
     const [es, en] = list[Math.floor(Math.random() * list.length)];
     return lang === 'EN' ? en : es;
 }

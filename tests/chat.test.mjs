@@ -101,6 +101,24 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(info && info.when === 'today at 2:00 PM' && info.joke.length > 10 && /Peru time/.test(info.hours));
 });
 
+test('días de descanso (BREAKS): cerrado, con la fecha de vuelta y sin frases de «quizás te atiende»', async () => {
+    const { BREAKS, isOpenNow, offHoursInfo } = await import('../src/lib/hours.js');
+    const { autoText } = await import('./mensajes.mjs');
+    const at = (s) => new Date(`${s}-05:00`);
+    assert.equal(isOpenNow(at('2026-12-24T21:59:00')), true);
+    assert.equal(isOpenNow(at('2026-12-25T12:00:00')), false);
+    assert.equal(isOpenNow(new Date(BREAKS[0].to)), true);
+    for (const [day, es, en] of [['2026-12-24T23:43:00', 'el sábado a las 2:00 p. m.', 'on Saturday at 2:00 PM'], ['2026-12-25T12:00:00', 'mañana a las 2:00 p. m.', 'tomorrow at 2:00 PM'], ['2026-12-26T10:00:00', 'hoy a las 2:00 p. m.', 'today at 2:00 PM']]) {
+        for (let i = 0; i < 30; i++) for (const [lang, when] of [['ES', es], ['EN', en]]) {
+            const off = offHoursInfo(lang, at(day));
+            assert.equal(off.when, when);
+            assert.doesNotMatch(off.joke, /quiz[aá]s|suerte|si el admin|sigue|lucky|might|still/i);
+            const text = autoText('received', { lang, name: 'Ana', orderId: '1', off });
+            assert.ok(text.includes(when) && text.includes(off.joke));
+        }
+    }
+});
+
 test('con la tienda cerrada, los mensajes y el correo dicen cuándo: nada de «ya estamos» ni «hoy mismo»', async () => {
     const { autoText } = await import('./mensajes.mjs');
     const { offHoursInfo } = await import('../src/lib/hours.js');
