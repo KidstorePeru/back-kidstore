@@ -67,7 +67,7 @@ test('fechas en hora de Perú', () => {
 test('textos: cortos, con el dato justo y sin nada roto', () => {
     const far = Date.now() + 90 * 3600_000;
     for (const lang of ['ES', 'EN']) for (const items of [['Pico_de *oro*'], ['Uno', 'Dos']]) for (const accounts of [[], ['KS_0001'], ['A1', 'A2', 'A3', 'A4']]) for (const x of [{}, { leavesAt: far, readyAt: new Date(far).toISOString() }, { leavesAt: Date.now() + 3600_000 }]) {
-        for (const step of ['not_added', 'pending_acceptance', 'waiting_friendship', 'unavailable']) {
+        for (const step of ['not_added', ...(accounts.length ? ['full'] : []), 'pending_acceptance', 'waiting_friendship', 'unavailable']) {
             const t = giftStepText(step, { lang, items, accounts, ...x });
             assert.ok(words(t) <= 65, `${step} ${lang}: ${words(t)}`);
             assert.doesNotMatch(plainChat(t, true), /undefined|null|NaN|\\|\*48| {2}/, t);

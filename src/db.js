@@ -355,6 +355,7 @@ async function prepare() {
             CREATE INDEX IF NOT EXISTS idx_supplier_orders_due ON supplier_orders(next_at) WHERE status IN ('queued', 'sending', 'processing');
             -- Regalos de la tienda de Fortnite (dic 2026, ver lib/gifts.js): también son filas de supplier_orders, con
             --   supplier = 'gift' · reference = el external_id de la API · supplier_order_id = el pedido en el panel de regalos
+            --   (los que se piden juntos comparten los dos: su número está en info.ref, y reference sigue siendo única)
             --   server = plataforma del nombre (epic, psn, xbl) · info = lo que dice el panel de ese regalo
             --   wake_at = cuándo se vuelve a mirar (next_at queda en 'infinity': el motor de las recargas no las toca nunca).
             ALTER TABLE supplier_orders ADD COLUMN IF NOT EXISTS supplier VARCHAR(8) NOT NULL DEFAULT 'eyad';

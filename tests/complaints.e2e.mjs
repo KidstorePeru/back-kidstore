@@ -196,7 +196,10 @@ test('dos envíos iguales a la vez: una hoja, una copia y un aviso', async () =>
     assert.equal(mails('doble@example.com').length, 1);
 });
 
-test('recordatorio: una vez al día, solo las que vencen pronto y en horario de atención', async () => {
+test('recordatorio: una vez al día, solo las que vencen pronto y en horario de atención', async (t) => {
+    // Un día de descanso (hours.js) no se manda: la prueba usa la fecha de hoy, así que los quita mientras corre.
+    const { BREAKS } = await import('../src/lib/hours.js'), rest = BREAKS.splice(0);
+    t.after(() => { BREAKS.push(...rest); });
     const noon = (day) => new Date(`${day}T17:00:00Z`); // 12 m. en Lima
     const today = L.limaDay();
     await pool.query('UPDATE complaints SET due_on = $1::date WHERE number = 2', [today]);

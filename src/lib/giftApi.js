@@ -56,6 +56,37 @@ export async function giftCall(method, path, body, { timeoutMs = 20_000 } = {}) 
         return { ...none, why: String(err?.cause?.code || err?.name || 'error').slice(0, 40) };
     }
 }
+const MAX_IMAGE = 3 * 1024 * 1024;
+/** Baja una imagen de la API, en base64. null = no la hay o no se pudo (nunca lanza error). Se pide otra vez, una sola, si el
+ *  panel avisa que le faltó una foto o que está dibujando otras. */
+export async function giftImage(path, { timeoutMs = 10_000, again = true } = {}) {
+    if (giftMode() === 'off') return null;
+    try {
+        const res = await fetch(base() + path, { headers: { Authorization: `Bearer ${key()}`, Accept: 'image/jpeg, image/png' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok || !/^image\//i.test(res.headers.get('content-type') || '')) {
+            await res.body?.cancel();
+            const wait = Number(res.headers.get('retry-after')) || 1;
+            if (again && (res.status === 429 || res.status >= 500) && wait <= 6) {
+                await new Promise((ok) => { setTimeout(ok, wait * 1000); });
+                return await giftImage(path, { timeoutMs, again: false });
+            }
+            console.warn(`⚠️ Regalos: el panel no dio la foto del comprobante (${res.status})`);
+            return null;
+        }
+        const parts = [];
+        let size = 0;
+        for await (const part of res.body) {
+            size += part.length;
+            if (size > MAX_IMAGE) return null; // al salir del bucle se corta la descarga
+            parts.push(part);
+        }
+        const data = Buffer.concat(parts).toString('base64');
+        return again && res.headers.get('kidstore-receipt-incomplete') === 'true' ? await giftImage(path, { timeoutMs, again: false }) ?? data : data;
+    } catch (err) {
+        console.warn('⚠️ Regalos: foto del comprobante sin respuesta:', String(err?.cause?.code || err?.name || 'error').slice(0, 40));
+        return null;
+    }
+}
 /** No se sabe si se hizo: sin respuesta, o un error de su servidor. */
 export const unsure = (r) => r.http === 0 || r.http >= 500 || r.http === 408;
 /** Hay que esperar: demasiadas peticiones por minuto (el tope de pruebas al día, no: ese no se pasa esperando un momento). */

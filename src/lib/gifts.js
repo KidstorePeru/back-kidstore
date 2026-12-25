@@ -2,15 +2,19 @@
 // de cobrarle y, al confirmar el pago, el regalo se pide solo y se sigue hasta que llega.
 //
 // Reglas de seguridad:
-//  · Un objeto = una fila de supplier_orders (supplier 'gift') = un pedido en el panel de regalos, con su propio
-//    external_id. Así cada uno se cancela, se corrige o se reintenta sin tocar los demás.
+//  · Un objeto = una fila de supplier_orders (supplier 'gift'). Los de un mismo pedido que van al mismo jugador se piden
+//    JUNTOS: un solo pedido en el panel, que los envía seguidos y los pone en una sola foto. Las filas comparten entonces
+//    `supplier_order_id` y el número (`info.ref`, ver refOf); lo demás sigue siendo de cada una.
+//  · Si el panel no acepta uno, ese queda para el equipo y los demás se piden igual. Al cancelar uno, el panel deja en la cola
+//    a los demás; si alguna vez cancelara el pedido completo, se vuelven a pedir solos con otro número (`regroup` → requeue).
 //  · Se anota ANTES de pedirlo. Sin respuesta se repite la MISMA petición con el MISMO número: nunca sale dos veces. Tras
 //    un intento sin respuesta, un «no» tampoco se cree hasta buscar el pedido por su número.
 //  · 'queued' = todavía no se pidió · 'sending' = pidiéndose o saliendo ahora · 'processing' = en la cola del panel (48 h,
 //    cupo o pavos). Sigue vivo hasta que el PANEL diga enviado, fallido o cancelado.
 //  · Los avisos (webhooks) solo despiertan al motor: lo que vale es lo que responde GET /orders/{id}.
 //  · El interruptor solo decide si se piden regalos NUEVOS. Lo ya pedido se sigue siempre.
-//  · needs_check = puede que sí haya llegado: nunca se vuelve a pedir ni se devuelve dinero sin que alguien lo acepte.
+//  · needs_check = puede que sí haya llegado: nunca se vuelve a pedir ni se devuelve dinero sin que alguien lo acepte. El panel
+//    lo aclara solo con el historial de Fortnite: aunque aquí ya esté cerrado, se sigue mirando un día (doubtAt).
 import pool from '../db.js';
 import { badGiftKey, busy, giftCall, giftMode, giftReady, keyMark, locked, unsure } from './giftApi.js';
 import {
@@ -25,6 +29,8 @@ import { publicName } from './productNames.js';
 
 const LEASE_S = 120;                     // mientras una instancia trabaja una fila, otra no la toma
 const GIVE_UP_MS = 30 * 60_000;          // sin poder pedirlo: queda para el equipo
+const REGROUP_MS = 3 * 3600_000;         // se canceló en el panel por culpa de otro regalo: hasta cuándo se vuelve a pedir solo (aunque el panel tarde en volver)
+const MAX_ITEMS = 20;                    // objetos por pedido del panel
 const SLOW_MS = 10 * 60_000;             // pidiéndose sin saber cómo terminó: se avisa al equipo…
 const SLOW_AGAIN_MS = 3 * 3600_000;      // …y se le recuerda
 const SOON_MS = 10 * 60_000;             // sale de la tienda en menos de esto: no da tiempo de verificar el pago
@@ -36,6 +42,12 @@ const inSeconds = (s) => new Date(Date.now() + s * 1000);
 const clip = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const iso = (v) => { const t = Date.parse(v ?? ''); return Number.isFinite(t) ? new Date(t).toISOString() : null; };
 const dot = (s) => (s && !/[.!?]$/.test(s) ? `${s}.` : s);
+/** El panel explica todas las causas posibles antes de decir la que dio Epic: se deja el principio y el final. */
+export function shortReason(raw, max = 230) {
+    const s = clip(raw, 2000), at = s.search(/ Puede ser porque/i), end = s.lastIndexOf('Detalle de Epic:');
+    const t = at > 0 && end > at ? `${s.slice(0, at)} ${s.slice(end)}` : s;
+    return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+}
 
 /* ── Cupo de peticiones ────────────────────────────────────────────────────── */
 // La API deja 30 por minuto entre comprobar clientes y crear pedidos: los pedidos (ya pagados) tienen sitio reservado.
@@ -82,10 +94,23 @@ function takeCheck(ip, team) {
     return true;
 }
 
-/** ¿Llega a tiempo? true · false (con su motivo) · null = no se puede saber ahora (no frena la compra). */
+/** Le toca agregar a otra cuenta: ninguna lo tiene, o la que agregó está llena y no lo va a aceptar. */
+const mustAdd = (status, accounts) => status === 'not_added' || (status === 'pending_acceptance' && accounts?.length > 0);
+/** La única cuenta que agregó está desconectada o en descanso, y además le faltan horas de amistad: el panel solo dice «ahora
+ *  no se puede». Arreglar la cuenta no basta: lo que falta de verdad es esa espera. */
+function friendOf(d) {
+    const list = d?.status === 'unavailable' && d.needs_owner === true && Array.isArray(d.friend_accounts) ? d.friend_accounts.filter(Boolean) : [];
+    if (!list.length || list.some((a) => a.friendship === 'complete')) return d;
+    const at = list.filter((a) => a.friendship === 'waiting').map((a) => Date.parse(a.ready_at ?? '')).filter(Number.isFinite);
+    return at.length ? { ...d, message: '', status: 'waiting_friendship', ready_at: new Date(Math.min(...at)).toISOString() } : d;
+}
+/** Ese jugador no lo puede recibir, llegue cuando llegue: ya lo tiene, ya va en camino o no acepta regalos. */
+const CANNOT = { already_sent: 'owned', already_owned: 'owned', already_queued: 'coming', gifts_disabled: 'off' };
+/** ¿Le puede llegar? true · false (con su motivo) · null = no se puede saber ahora (no frena la compra). */
 async function verdict(item, status) {
     const base = { id: item.offer_id, name: clip(item.name, 120), leavesAt: iso(item.leaves_at), from: iso(item.earliest_delivery_at) };
     if (item.deliverable === true) return { ...base, ok: true };
+    if (CANNOT[item.reason]) return { ...base, ok: false, reason: CANNOT[item.reason] };
     if (item.reason === 'not_in_shop') {
         // Recién cambiada la tienda, el panel puede tener todavía la de ayer: solo vale si ya leyó la de hoy.
         const s = await getShop();
@@ -95,21 +120,22 @@ async function verdict(item, status) {
 }
 
 /**
- * @param {{ player: string, platform?: string, offers?: string[], refresh?: boolean, ip?: string, team?: boolean, paid?: boolean }} o
+ * @param {{ player: string, platform?: string, offers?: string[], refresh?: boolean, ip?: string, team?: boolean, paid?: boolean, buying?: boolean }} o
  *   refresh: el cliente dice que ya agregó la cuenta: se vuelve a preguntar a Fortnite · team: lo pide el panel
  *   paid: su regalo ya se pidió, y se sigue aunque se apague el interruptor
+ *   buying: todavía no compra: se mira además si puede recibir cada objeto (con el pedido hecho, el panel diría «ya va en camino»)
  * @returns {Promise<{ enabled: false } | { enabled: true, status: string, message?: string, player?: string, platform?: string,
- *   readyAt?: string|null, accounts?: string[], wait?: number, items?: { id: string, name: string, ok: boolean|null, reason?: 'gone'|'leaves'|'soon', leavesAt: string|null, from: string|null }[] }>}
+ *   readyAt?: string|null, accounts?: string[], wait?: number, items?: { id: string, name: string, ok: boolean|null, reason?: 'gone'|'leaves'|'soon'|'owned'|'coming'|'off', leavesAt: string|null, from: string|null }[] }>}
  *   status: los de la API, más 'not_found' | 'ambiguous' | 'format' (el dato no puede ser un nombre) | 'unavailable_api' (no se
  *   pudo preguntar: la compra sigue como siempre) · wait: segundos para poder preguntar otra vez a Fortnite
  *   enabled: false = los regalos van a mano, como siempre.
  */
-export async function checkGift({ player, platform, offers = [], refresh = false, ip = '', team = false, paid = false }) {
+export async function checkGift({ player, platform, offers = [], refresh = false, ip = '', team = false, paid = false, buying = false }) {
     if (team || paid ? !giftReady() : !(await giftsOn())) return { enabled: false };
     const name = giftPlayer(player), plat = giftPlatform(platform);
     if (!name) return { enabled: true, status: 'format' };
-    const ids = [...new Set(offers.filter(isGift))].slice(0, 20), key = `${plat}|${name.toLowerCase()}`, now = Date.now();
-    const hit = checks.get(key), fresh = hit && hit.at >= shopDay() && now - hit.at < hit.ttl && ids.every((id) => !hit.items || hit.items.some((i) => i.id === id));
+    const ids = [...new Set(offers.filter(isGift))].slice(0, 20), key = `${plat}|${name.toLowerCase()}`, memo = buying ? `${key}|b` : key, now = Date.now();
+    const hit = checks.get(memo), fresh = hit && hit.at >= shopDay() && now - hit.at < hit.ttl && ids.every((id) => !hit.items || hit.items.some((i) => i.id === id));
     let wait = 0;
     if (refresh) {
         // Un sitio queda siempre para el equipo (regalos ya pagados) y un solo visitante no gasta los de todos.
@@ -121,26 +147,26 @@ export async function checkGift({ player, platform, offers = [], refresh = false
     // Quien pidió preguntar otra vez a Fortnite y no se pudo, siempre se entera: lo que recibe puede ser lo de hace un rato.
     const told = (p) => (wait ? p.then((r) => ({ ...r, wait })) : p);
     if (fresh && !refresh) return { ...show(hit, ids), ...(wait ? { wait } : {}) };
-    const flight = `${key}|${ids.join()}|${refresh}`;
+    const flight = `${memo}|${ids.join()}|${refresh}`;
     if (asking.has(flight)) return told(asking.get(flight));
     if (!takeCheck(ip, team)) return { enabled: true, status: 'unavailable_api', ...(wait ? { wait } : {}) };
     if (refresh) { refreshes.push({ at: now, ip }); cooled.set(key, now); if (cooled.size > 2000) cooled.clear(); }
-    const going = askCustomer({ name, plat, ids, refresh, key }).finally(() => asking.delete(flight));
+    const going = askCustomer({ name, plat, ids, refresh, key: memo, buying }).finally(() => asking.delete(flight));
     asking.set(flight, going);
     return told(going);
 }
 
-async function askCustomer({ name, plat, ids, refresh, key }) {
+async function askCustomer({ name, plat, ids, refresh, key, buying }) {
     const who = isPlayerId(name) ? { player_id: name.toLowerCase() } : { player_name: name, platform: plat };
-    const r = await call('POST', '/customers/check', { ...who, ...(ids.length ? { offer_ids: ids } : {}), ...(refresh ? { refresh: true } : {}) }, { timeoutMs: 12_000 });
+    const r = await call('POST', '/customers/check', { ...who, ...(ids.length ? { offer_ids: ids, ...(buying ? { check_eligibility: true } : {}) } : {}), ...(refresh ? { refresh: true } : {}) }, { timeoutMs: buying ? 14_000 : 12_000 });
     const keep = (res, ttl) => {
         checks.set(key, { at: Date.now(), ttl, ...res });
         if (checks.size > 2000) for (const k of [...checks.keys()].slice(0, 1000)) checks.delete(k);
         return show(res, ids);
     };
     if (r.http === 200 && STATUSES.includes(r.data.status)) {
-        const d = r.data, items = await Promise.all((Array.isArray(d.items) ? d.items : []).filter((i) => i && typeof i.offer_id === 'string').map((i) => verdict(i, d.status)));
-        const firm = ['ready', 'waiting_friendship'].includes(d.status) && items.every((i) => i.ok);
+        const d = friendOf(r.data), items = await Promise.all((Array.isArray(d.items) ? d.items : []).filter((i) => i && typeof i.offer_id === 'string').map((i) => verdict(i, d.status)));
+        const firm = ['ready', 'waiting_friendship'].includes(d.status) && items.every((i) => i.ok || ['owned', 'coming'].includes(i.reason));
         return keep({ status: d.status, message: clip(d.message, 400), player: clip(d.player?.name || name, 60), platform: PLATFORMS[d.player?.platform] ? d.player.platform : plat, readyAt: iso(d.ready_at),
             accounts: (Array.isArray(d.add_accounts) ? d.add_accounts : []).map((a) => clip(a?.name ?? a, 40)).filter(Boolean).slice(0, 6), items }, firm ? 120_000 : 20_000);
     }
@@ -184,16 +210,29 @@ async function save(row, fields = {}, info = {}, db = pool) {
                                 WHERE id = $1 AND attempts = $2 RETURNING *`, values);
     return r.rows[0] ?? null;
 }
+/** Su número en el panel: el del pedido en que va junto con otros o, si va solo, el suyo. */
+export const refOf = (row) => row.info?.ref || row.reference;
+const REF = "COALESCE(info->>'ref', reference)";
+/** Desde cuándo se está intentando pedir (al volver a pedirlo se empieza de nuevo). */
+const bornAt = (row) => Date.parse(row.info?.since ?? '') || new Date(row.created_at).getTime();
 const load = async (id) => (await pool.query('SELECT * FROM supplier_orders WHERE id = $1', [id])).rows[0];
 /** Toma la fila para trabajarla ahora mismo desde el panel: lo que estuviera haciendo el motor con ella ya no se guarda. */
 const take = async (id) => (await pool.query(
     `UPDATE supplier_orders SET attempts = attempts + 1, wake_at = CASE WHEN wake_at IS NULL THEN NULL ELSE NOW() + make_interval(secs => $2) END WHERE id = $1 RETURNING *`, [id, LEASE_S])).rows[0];
 
+/** Lo mismo con varias a la vez, dentro de una operación. */
+const takeAll = async (c, rows, info = {}) => (await c.query(
+    `UPDATE supplier_orders SET attempts = attempts + 1, wake_at = NOW() + make_interval(secs => $2), info = COALESCE(info, '{}'::jsonb) || $3::jsonb WHERE id = ANY($1) RETURNING *`,
+    [rows.map((r) => r.id), LEASE_S, JSON.stringify(info)])).rows.sort((a, b) => a.item_id - b.item_id);
+
 const IS_LAST = 'NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id)';
 const isLast = async (row) => (await pool.query(`SELECT ${IS_LAST} AS yes FROM supplier_orders s WHERE s.id = $1`, [row.id])).rows[0]?.yes === true;
-/** El último intento de cada regalo del pedido, con el nombre del objeto. */
+/** El último intento de cada regalo del pedido, con el nombre del objeto. `past`: con un intento anterior sí le llegó ('sent') o
+ *  puede que sí ('check'). */
+const PAST = `(SELECT CASE WHEN bool_or(p.info->>'lateSent' = 'true') THEN 'sent' WHEN bool_or(p.info->>'check' = 'true') THEN 'check' END
+    FROM supplier_orders p WHERE p.item_id = s.item_id AND p.unit = s.unit AND p.id < s.id)`;
 const lastRows = async (orderId, db = pool) => (await db.query(
-    `SELECT s.*, i.name FROM supplier_orders s JOIN order_items i ON i.id = s.item_id WHERE s.order_id = $1 AND s.supplier = 'gift' AND ${IS_LAST} ORDER BY s.item_id`, [orderId])).rows;
+    `SELECT s.*, i.name, ${PAST} AS past FROM supplier_orders s JOIN order_items i ON i.id = s.item_id WHERE s.order_id = $1 AND s.supplier = 'gift' AND ${IS_LAST} ORDER BY s.item_id`, [orderId])).rows;
 
 /** ¿Hace falta todavía? El pedido espera la entrega, no se entregó ni se reembolsó DESPUÉS de pedirlo (si luego se reabre,
  *  lo decide el equipo) y nadie lo detuvo. */
@@ -208,6 +247,8 @@ async function wanted(row, db = pool, lock = '') {
 /** Número del regalo en el panel: el del pedido (lo ve el cliente), el interno (el otro lo elige el navegador y puede
  *  repetirse), el del producto y, si se vuelve a pedir, cuántas veces va. */
 const newRef = (o, itemId, n) => `${o.order_id}-${o.id}-${itemId}${n > 1 ? `-${n}` : ''}`;
+/** Otro número para el mismo regalo: el de antes ya lo tiene un pedido del panel. */
+const otherRef = (row) => `${row.reference.replace(/-r[0-9a-z]+$/, '')}-r${Date.now().toString(36)}`;
 
 async function insertRow(c, o, it, { past, status = 'queued', reason = null, info = {} }) {
     const { player, platform } = giftTarget(it.details, o.form_data);
@@ -249,33 +290,58 @@ export async function queueGifts(orderId, { retry = false } = {}) {
 }
 
 /* ── Paso a paso ───────────────────────────────────────────────────────────── */
+/** Avisa al equipo. Si a los que van juntos les pasa lo mismo a la vez, basta un aviso: el pedido los muestra todos. */
+async function alertGift(row, kind, reason = row.reason) {
+    if (row.info?.ref && kind !== 'late') {
+        const told = await tx(async (c) => {
+            await c.query('SELECT 1 FROM orders WHERE id = $1 FOR UPDATE', [row.order_id]);
+            const what = `${kind}: ${reason}`.slice(0, 300);
+            const r = await c.query(`SELECT 1 FROM supplier_orders s WHERE order_id = $1 AND supplier = 'gift' AND id <> $2 AND ${REF} = $3 AND info->'said'->>'what' = $4
+                AND (info->'said'->>'at')::timestamptz > NOW() - INTERVAL '30 seconds' AND status NOT IN ('completed', 'manual', 'cancelled') AND ${IS_LAST}`, [row.order_id, row.id, refOf(row), what]);
+            if (!r.rowCount) await c.query("UPDATE supplier_orders SET info = info || jsonb_build_object('said', jsonb_build_object('what', $2::text, 'at', NOW())) WHERE id = $1", [row.id, what]);
+            return r.rowCount > 0;
+        });
+        if (told) return;
+    }
+    await alertRow(row, kind, reason);
+}
+
 /** Termina sin haberlo enviado. Avisa al equipo, salvo que lo haya parado él mismo (`quiet`). */
 async function close(row, status, reason, info = {}, { quiet = false, fields = {} } = {}) {
     const out = await tx(async (c) => {
         const state = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0]?.status;
-        const saved = await save(row, { ...fields, status, reason, finished_at: state === 'delivered' ? CLOCK : NOW, wake_at: null }, info, c);
+        const saved = await save(row, { ...fields, status, reason, finished_at: state === 'delivered' ? CLOCK : NOW, wake_at: info.check ? inSeconds(180) : null }, info, c);
         return saved && { saved, state };
     });
     if (!out) return load(row.id);
     notifyOrder(row.order_id);
     if (!quiet && status !== 'cancelled') {
-        if (out.state === 'processing') await alertRow(out.saved, status, reason);
-        else if (out.state === 'delivered' && row.sent_at) await alertRow(out.saved, 'failed', `Ya lo marcaste Entregado, pero este regalo no salió: si no lo enviaste a mano, el cliente no lo tiene. ${reason}`);
+        if (out.state === 'processing') await alertGift(out.saved, status, reason);
+        else if (out.state === 'delivered' && row.sent_at) await alertGift(out.saved, 'failed', `Ya lo marcaste Entregado, pero este regalo no salió: si no lo enviaste a mano, el cliente no lo tiene. ${reason}`);
     }
     return out.saved;
 }
 
 /** Seguro que no se pidió nada: vuelve a la cola, hasta media hora. */
 async function later(row, reason, seconds = 45, info = {}) {
-    if (Date.now() - new Date(row.created_at).getTime() > GIVE_UP_MS) return close(row, 'held', `${dot(reason)} Se intentó durante media hora.`);
-    return await save(row, { status: 'queued', reason, request: null, wake_at: inSeconds(seconds) }, info) ?? load(row.id);
+    if (Date.now() - bornAt(row) > GIVE_UP_MS) return close(row, 'held', `${dot(reason)} Se intentó durante media hora.`);
+    return await save(row, { status: 'queued', reason, request: null, wake_at: inSeconds(seconds) }, { ref: null, ...info }) ?? load(row.id);
 }
 
+/** Se cerró sin saber si llegó: cuándo volver a mirar si el panel ya lo aclaró (null = ya no hace falta, o pasó un día). */
+function doubtAt(row, check = row.info?.check) {
+    const age = Date.now() - new Date(row.finished_at ?? row.created_at).getTime();
+    return check && age < 24 * 3600_000 ? inSeconds(age < 2 * 3600_000 ? 600 : 3600) : null;
+}
 const sentAge = (row) => Date.now() - new Date(row.sent_at || row.created_at).getTime();
 
 /** El panel no contestó (o ya no reconoce la clave o el pedido): no se sabe cómo va. NUNCA se da por no enviado. */
 async function lost(row, r) {
-    if (!LIVE.includes(row.status)) return { ...(await save(row, { wake_at: null }) ?? row), unknown: true };
+    if (!LIVE.includes(row.status)) {
+        // Algo hizo mirarlo (un aviso del panel, un botón): si solo fue un corte, se vuelve a mirar un rato más.
+        const n = Number(row.info?.misses) || 0, soon = (unsure(r) || busy(r)) && n < 15 ? inSeconds(Math.max(r.retryAfter || 0, Math.min(1800, 60 * 2 ** Math.min(5, n)))) : null;
+        return { ...(await save(row, { wake_at: soon ?? doubtAt(row) }, { misses: soon ? n + 1 : 0 }) ?? row), unknown: true };
+    }
     const gone = locked(r) || r.http === 404;
     const why = locked(r) ? `Tu panel de regalos ya no acepta la clave de la web${r.message ? ` («${clip(r.message, 90)}»)` : ''}.`
         : r.http === 404 ? 'Tu panel de regalos no encuentra este pedido con la clave de ahora.'
@@ -286,145 +352,228 @@ async function lost(row, r) {
     const wait = busy(r) ? r.retryAfter || 60 : gone ? 1800 : Math.min(300, 15 * 2 ** Math.min(5, Number(row.info?.misses) || 0));
     const saved = await save(row, { wake_at: inSeconds(wait), ...(gone ? { reason: why } : {}), ...(tellTeam ? { alerted_at: new Date() } : {}) },
         { lostAt: new Date(since).toISOString(), misses: (Number(row.info?.misses) || 0) + 1 });
-    if (saved && tellTeam) await alertRow(saved, 'slow', `${why} El regalo puede salir igual: míralo en tu panel antes de enviarlo a mano o devolver el dinero. Pedido ${row.reference}.`);
+    if (saved && tellTeam) await alertGift(saved, 'slow', `${why} El regalo puede salir igual: míralo en tu panel antes de enviarlo a mano o devolver el dinero. Pedido ${refOf(row)}.`);
     return { ...(saved ?? row), unknown: true };
 }
 
 const itemOf = (data, row) => (Array.isArray(data?.items) ? data.items.find((i) => i?.offer_id === row.product_id) : null);
+/** En una vuelta del motor, lo que se pregunta por un pedido del panel vale para todos los regalos que van en él. */
+const once = (map, key, ask) => (map ? map.get(key) ?? map.set(key, ask()).get(key) : ask());
 /** ¿Está en el panel con ese número? { order } · { none } · { unknown, r } */
-async function seek(row) {
-    const r = await call('GET', `/orders?external_id=${encodeURIComponent(row.reference)}`, null, { timeoutMs: 10_000 });
+async function seek(row, got) {
+    const ref = refOf(row), r = await once(got, `ref ${ref}`, () => call('GET', `/orders?external_id=${encodeURIComponent(ref)}`, null, { timeoutMs: 10_000 }));
     if (r.http !== 200 || !Array.isArray(r.data.orders)) return { unknown: true, r };
-    const order = r.data.orders.find((o) => o?.external_id === row.reference);
+    const order = r.data.orders.find((o) => o?.external_id === ref);
     return order ? { order } : { none: true };
 }
 /** Ese número ya lo tiene otro pedido del panel (no debería pasar): se pide con uno nuevo, una sola vez. */
 async function renumber(row) {
-    if (row.info?.renamed) return close(row, 'held', `Tu panel de regalos ya tenía otro pedido con el número ${row.reference}: envíalo a mano.`);
-    return await save(row, { status: 'queued', request: null, reference: `${row.reference}-r${Date.now().toString(36)}`, wake_at: new Date() }, { renamed: true, unsure: null }) ?? load(row.id);
+    if (row.info?.renamed) return close(row, 'held', `Tu panel de regalos ya tenía otro pedido con el número ${refOf(row)}: envíalo a mano.`);
+    return await save(row, { status: 'queued', request: null, reference: otherRef(row), wake_at: new Date() }, { ref: null, keep: null, renamed: true, unsure: null }) ?? load(row.id);
 }
-async function adopt(row, order, opts) {
-    if (!itemOf(order, row)) return renumber(row);
-    const saved = await save(row, { supplier_order_id: clip(order.id, 80), player_name: clip(order.player?.name, 80) || null }, { unsure: null });
-    return saved ? settle(saved, order, opts) : load(row.id);
+/** Se canceló en el panel (o no se puede reintentar allá) sin que nadie lo quisiera parar: se pide otra vez, con otro
+ *  número. Ya estaba pedido, así que sigue aunque se haya apagado el interruptor. */
+async function requeue(row, info = {}) {
+    const saved = await save(row, { status: 'queued', reason: 'Se vuelve a pedir: iba junto con otro regalo que se cambió.', request: null, reference: otherRef(row), supplier_order_id: null, sent_at: null, finished_at: null, wake_at: new Date() },
+        { ...info, ref: null, keep: null, regroup: null, again: null, renamed: null, unsure: null, posted: null, cancelling: false, byTeam: true, since: new Date().toISOString() });
+    if (saved) { notifyOrder(row.order_id); giftKick(); }
+    return saved ?? load(row.id);
+}
+/** El pedido está en el panel. También es de los demás regalos que se pidieron con ese número, incluso de uno que se
+ *  detuvo sin saber si había entrado: al mirarlo, se cancela allá. (Si ese regalo se volvió a pedir con el mismo número, el
+ *  pedido es del intento nuevo.) */
+async function adoptAll(rows, order, opts) {
+    await pool.query(
+        `UPDATE supplier_orders s SET supplier_order_id = $1, wake_at = NOW() WHERE order_id = $2 AND supplier = 'gift' AND supplier_order_id IS NULL AND ${REF} = $3 AND product_id = ANY($4) AND NOT id = ANY($5)
+            AND NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.id > s.id AND COALESCE(n.info->>'ref', n.reference) = $3)`,
+        [clip(order.id, 80), rows[0].order_id, refOf(rows[0]), (Array.isArray(order.items) ? order.items : []).map((i) => String(i?.offer_id)), rows.map((r) => r.id)]);
+    // Primero se anotan todos, con su fecha límite: el mensaje al cliente habla de los que van juntos.
+    const saved = await Promise.all(rows.map((r) => { const item = itemOf(order, r); return item ? save(r, { supplier_order_id: clip(order.id, 80), player_name: clip(order.player?.name, 80) || null }, { unsure: null, leaves: iso(item.leaves_at) }) : 'no'; }));
+    return Promise.all(rows.map((r, i) => (saved[i] === 'no' ? renumber(r) : saved[i] ? settle(saved[i], order, opts) : load(r.id))));
 }
 
+const TWIN = 'Ese mismo objeto ya va en este pedido para el mismo jugador y Fortnite solo deja tenerlo una vez: pregúntale para quién es.';
+/** Pide un regalo y, con él, los demás del pedido que esperan pedirse para ese mismo jugador: el primero que llega se lleva
+ *  a todos. Lo que no se puede pedir queda aparte, con su motivo. */
 async function create(row) {
-    if (!(await wanted(row))) return close(row, 'cancelled', 'El pedido cambió antes de enviarlo.');
-    // El servidor estuvo apagado (o sin clave) un buen rato: para entonces el equipo ya pudo enviarlo a mano.
-    if (Date.now() - new Date(row.created_at).getTime() > GIVE_UP_MS + 5 * 60_000) return close(row, 'held', 'Pasó demasiado tiempo sin poder pedirse. Si no lo enviaste a mano, pulsa Reintentar.');
-    if (!(await giftConfig()).on && !row.info?.byTeam) return close(row, 'held', 'Los regalos automáticos están apagados: envíalo a mano, o enciéndelos y pulsa Reintentar.');
-    const today = await getShop();
-    if (!today) return later(row, 'Tu panel de regalos no respondió.', 30);
-    const offer = today.offers.get(row.product_id);
-    if (!offer) {
-        if (!today.fresh) return later(row, 'Esperando a que tu panel lea la tienda de hoy.', 45);
-        return close(row, 'held', 'Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.');
-    }
-    const vbucks = Number(offer.price_vbucks);
-    const { rate } = await loadConfig();
-    const sent = await tx(async (c) => {
+    const today = await getShop(), { on } = await giftConfig(), { rate } = await loadConfig();
+    const out = await tx(async (c) => {
         const o = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0];
-        if (!(await wanted(row, c))) return { cancelled: true };
-        const items = (await c.query('SELECT id, price, quantity FROM order_items WHERE order_id = $1', [row.order_id])).rows, it = items.find((i) => i.id === row.item_id);
-        const pay = { price: it.price, currency: o.currency, total: o.total, sum: items.reduce((a, i) => a + Number(i.price) * i.quantity, 0), method: o.payment_method, rate };
-        if (!row.info?.force && !paidEnough(pay, vbucks)) {
-            const cost = (vbucks / 100) * PEN_PER_100, low = Number(it.price) + 0.02 < cost;
-            return { low: low ? `Cuesta ${vbucks} pavos (S/ ${cost.toFixed(2)}) y el pedido lleva S/ ${Number(it.price).toFixed(2)}.` : `El total del pedido no cubre este regalo (${vbucks} pavos).` };
+        const waiting = (await c.query(
+            `SELECT * FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' AND status = 'queued' AND supplier_order_id IS NULL AND simulated = $2 ORDER BY item_id FOR UPDATE`, [row.order_id, row.simulated])).rows;
+        const me = waiting.find((r) => r.id === row.id), to = (r) => ({ player: r.user_id, platform: r.server });
+        if (me?.attempts !== row.attempts) return null; // otra vuelta la tomó
+        const rows = await takeAll(c, me.info?.apart ? [me] : waiting.filter((r) => r.id === me.id || (!r.info?.apart && sameGiftTarget(to(r), to(me)))));
+        const items = (await c.query('SELECT id, price, quantity FROM order_items WHERE order_id = $1', [row.order_id])).rows, sum = items.reduce((a, i) => a + Number(i.price) * i.quantity, 0);
+        const go = [], no = [];
+        for (const r of rows) {
+            const say = (why, x = {}) => no.push({ r, why, ...x });
+            if (!(await wanted(r, c))) { say(r.info?.stop ? STOPPED : 'El pedido cambió antes de enviarlo.', { status: r.info?.stop ? 'held' : 'cancelled' }); continue; }
+            // El servidor estuvo apagado (o sin clave) un buen rato: para entonces el equipo ya pudo enviarlo a mano.
+            if (Date.now() - bornAt(r) > GIVE_UP_MS + 5 * 60_000) { say('Pasó demasiado tiempo sin poder pedirse. Si no lo enviaste a mano, pulsa Reintentar.'); continue; }
+            if (!on && !r.info?.byTeam) { say('Los regalos automáticos están apagados: envíalo a mano, o enciéndelos y pulsa Reintentar.'); continue; }
+            if (!today) { say('Tu panel de regalos no respondió.', { wait: 30 }); continue; }
+            const offer = today.offers.get(r.product_id);
+            if (!offer) { today.fresh ? say('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.') : say('Esperando a que tu panel lea la tienda de hoy.', { wait: 45 }); continue; }
+            if (go.some((g) => g.r.product_id === r.product_id)) { say(TWIN); continue; }
+            const it = items.find((i) => i.id === r.item_id), vbucks = Number(offer.price_vbucks), cost = (vbucks / 100) * PEN_PER_100;
+            if (!r.info?.force && !paidEnough({ price: it.price, currency: o.currency, total: o.total, sum, method: o.payment_method, rate }, vbucks)) {
+                say(`${Number(it.price) + 0.02 < cost ? `Cuesta ${vbucks} pavos (S/ ${cost.toFixed(2)}) y el pedido lleva S/ ${Number(it.price).toFixed(2)}.` : `El total del pedido no cubre este regalo (${vbucks} pavos).`} Revisa el pago: si está bien, pulsa «Enviar igual».`, { low: true });
+                continue;
+            }
+            go.length < MAX_ITEMS ? go.push({ r, vbucks, cents: Math.round(Number(it.price) * 100) }) : say('Son muchos regalos: van en otro pedido.', { wait: 5 });
         }
+        if (!go.length) return { no, sent: [] };
+        const first = go[0].r, ref = go.map((g) => g.r.info?.keep).find(Boolean) ?? first.reference;
         const request = {
-            external_id: row.reference, ...(isPlayerId(row.user_id) ? { player_id: row.user_id.toLowerCase() } : { player_name: row.user_id, platform: row.server || 'epic' }),
-            items: [{ offer_id: row.product_id, expected_price_vbucks: vbucks, paid_cents: Math.round(Number(it.price) * 100) }],
+            external_id: ref, ...(isPlayerId(first.user_id) ? { player_id: first.user_id.toLowerCase() } : { player_name: first.user_id, platform: first.server || 'epic' }),
+            items: go.map((g) => ({ offer_id: g.r.product_id, expected_price_vbucks: g.vbucks, paid_cents: g.cents })),
             message: o.lang === 'EN' ? 'Thanks for shopping at KidStore Peru! Enjoy it.' : '¡Gracias por tu compra en KidStore Perú! Disfrútalo.',
         };
-        return { row: await save(row, { status: 'sending', request, reason: null, sent_at: new Date(), wake_at: inSeconds(LEASE_S) }, { key: keyMark(), posted: new Date().toISOString(), unsure: null, lostAt: null }, c) };
+        const sent = [];
+        for (const g of go) {
+            sent.push(await save(g.r, { status: 'sending', request, reason: null, sent_at: new Date(), wake_at: inSeconds(LEASE_S) },
+                { ref: go.length > 1 || ref !== g.r.reference ? ref : null, key: keyMark(), posted: new Date().toISOString(), unsure: null, lostAt: null }, c));
+        }
+        return { no, sent };
     });
-    if (sent.cancelled) return close(row, 'cancelled', 'El pedido cambió antes de enviarlo.');
-    if (sent.low) return close(row, 'held', `${sent.low} Revisa el pago: si está bien, pulsa «Enviar igual».`, { low: true });
-    if (!sent.row) return load(row.id); // otra vuelta la tomó
+    if (!out) return;
+    await Promise.all(out.no.map((n) => (n.wait ? later(n.r, n.why, n.wait) : close(n.r, n.status ?? 'held', n.why, n.low ? { low: true } : {}, { quiet: n.why === STOPPED }))));
+    if (!out.sent.length) return;
     notifyOrder(row.order_id);
-    return post(sent.row, true);
+    await post(out.sent, true);
 }
 
-/** Manda el pedido. `first`: seguro que aún no hay nada con ese número, así que un «no» prueba que no se creó. */
-async function post(row, first) {
-    if (!room()) return first ? later(row, 'Muchos regalos a la vez: sale en un momento.', 8) : await save(row, { wake_at: inSeconds(8) }) ?? load(row.id);
+/** Manda el pedido, con todos los regalos que van juntos. `first`: seguro que aún no hay nada con ese número, así que un
+ *  «no» prueba que no se creó. Devuelve cómo quedó cada uno, en el mismo orden. */
+async function post(rows, first) {
+    const hold = (s) => Promise.all(rows.map(async (r) => (first ? later(r, 'Muchos regalos a la vez: sale en un momento.', s) : await save(r, { wake_at: inSeconds(s) }) ?? load(r.id))));
+    if (!room()) return hold(8);
     used.push({ at: Date.now() });
-    const r = await call('POST', '/orders', row.request, { timeoutMs: 25_000 });
-    if ((r.http === 200 || r.http === 201) && r.data.id) return adopt(row, r.data);
-    console.error('❌ Regalos: el panel no aceptó el pedido:', JSON.stringify({ http: r.http, code: r.code, message: r.message, why: r.why, external_id: row.reference }));
+    const r = await call('POST', '/orders', rows[0].request, { timeoutMs: 25_000 });
+    if ((r.http === 200 || r.http === 201) && r.data.id) return adoptAll(rows, r.data);
+    console.error('❌ Regalos: el panel no aceptó el pedido:', JSON.stringify({ http: r.http, code: r.code, message: r.message, why: r.why, external_id: refOf(rows[0]) }));
     if (unsure(r) || r.http < 400) {
-        const slow = sentAge(row) > SLOW_MS && (!row.alerted_at || Date.now() - new Date(row.alerted_at).getTime() > SLOW_AGAIN_MS);
-        const n = Number(row.info?.misses) || 0;
-        const saved = await save(row, { reason: 'Tu panel de regalos no respondió: se repite con el mismo número, así no sale dos veces.', wake_at: inSeconds(Math.min(300, 8 * 2 ** Math.min(5, n))), ...(slow ? { alerted_at: new Date() } : {}) }, { unsure: true, misses: n + 1, lostAt: row.info?.lostAt ?? new Date().toISOString() });
-        if (saved && slow) await alertRow(saved, 'slow', `Tu panel de regalos lleva más de 10 minutos sin responder. No lo envíes a mano todavía: podría llegar dos veces. Pedido ${row.reference}.`);
-        return saved ?? load(row.id);
+        return Promise.all(rows.map(async (row) => {
+            const slow = sentAge(row) > SLOW_MS && (!row.alerted_at || Date.now() - new Date(row.alerted_at).getTime() > SLOW_AGAIN_MS);
+            const n = Number(row.info?.misses) || 0;
+            const saved = await save(row, { reason: 'Tu panel de regalos no respondió: se repite con el mismo número, así no sale dos veces.', wake_at: inSeconds(Math.min(300, 8 * 2 ** Math.min(5, n))), ...(slow ? { alerted_at: new Date() } : {}) }, { unsure: true, misses: n + 1, lostAt: row.info?.lostAt ?? new Date().toISOString() });
+            if (saved && slow) await alertGift(saved, 'slow', `Tu panel de regalos lleva más de 10 minutos sin responder. No lo envíes a mano todavía: podría llegar dos veces. Pedido ${refOf(row)}.`);
+            return saved ?? load(row.id);
+        }));
     }
-    if (busy(r)) return first ? later(row, 'Muchos regalos a la vez: sale en un momento.', r.retryAfter || 60) : await save(row, { wake_at: inSeconds(r.retryAfter || 60) }) ?? load(row.id);
+    if (busy(r)) return hold(r.retryAfter || 60);
     if (!first || r.code === 'external_id_conflict') {
         // Un intento anterior pudo crearlo aunque no contestara: se busca antes de creer que no.
-        const s = await seek(row);
-        if (s.order) return adopt(row, s.order);
-        if (s.unknown) return lost(row, s.r);
+        const s = await seek(rows[0]);
+        if (s.order) return adoptAll(rows, s.order);
+        if (s.unknown) return Promise.all(rows.map((row) => lost(row, s.r)));
     }
-    return refuse(row, r);
+    return refuse(rows, r, first);
 }
 
 const NAMED = (row) => `«${row.user_id}»${row.server && row.server !== 'epic' ? ` en ${PLATFORMS[row.server]}` : ''}`;
-/** El panel dijo que no, y seguro que no lo creó. */
-async function refuse(row, r) {
-    const said = r.message ? ` Tu panel dijo: «${clip(r.message, 120).replace(/[.\s]+$/, '')}».` : '';
-    const hold = (text, info) => close(row, 'held', text, info);
+/** Lo que vale para todo el pedido. Con cualquier otro «no» se culpa solo al objeto que diga el panel. */
+const FOR_ALL = ['external_id_conflict', 'price_changed', 'player_not_found', 'player_ambiguous', 'no_accounts', 'shop_limit', 'test_limit'];
+/** El panel dijo que no. Con varios objetos rechaza el pedido entero: el que tiene el problema se queda y los demás se
+ *  piden ya, sin él. Si antes hubo un intento sin respuesta (`first` = false), se piden con el mismo número (`keep`): si
+ *  aquel llegara tarde, el panel lo diría en vez de enviar dos veces. */
+async function refuse(rows, r, first) {
+    const said = r.message ? ` Tu panel dijo: «${clip(r.message, 120).replace(/[.\s]+$/, '')}».` : '', [row] = rows;
+    const ids = [r.details?.offer_id, ...(Array.isArray(r.details?.offer_ids) ? r.details.offer_ids : [])], named = rows.filter((x) => ids.includes(x.product_id));
+    const bad = named.length ? named : rows, rest = rows.filter((x) => !bad.includes(x));
+    const hold = (text, info) => Promise.all(bad.map((x) => close(x, 'held', text, info)));
+    const same = (x) => (first ? {} : { keep: refOf(x) });
+    const wait = (list, reason, s, info = {}) => Promise.all(list.map((x) => later(x, reason, s, { ...same(x), ...(typeof info === 'function' ? info(x) : info) })));
+    // Estos no tienen ningún problema: su media hora de intentos empieza de nuevo.
+    const now = async (list, info = {}, s = 0) => {
+        await Promise.all(list.map((x) => save(x, { status: 'queued', reason: null, request: null, wake_at: inSeconds(s) }, { ref: null, ...same(x), since: new Date().toISOString(), byTeam: true, ...info })));
+        if (list.length && !s) giftKick();
+    };
+    // No dice cuál es: de uno en uno se sabe.
+    if (rows.length > 1 && !named.length && !FOR_ALL.includes(r.code) && !locked(r)) return now(rows, { apart: true });
+    if (r.code === 'price_changed') {
+        shop = null;
+        const tries = (x) => Number(x.info?.prices) || 0;
+        if (bad.every((x) => tries(x) < 2)) {
+            await now(rest, {}, 3);
+            return wait(bad, 'El precio cambió: se revisa otra vez.', 3, (x) => ({ prices: tries(x) + 1 }));
+        }
+    }
+    await now(rest);
     switch (r.code) {
-        case 'external_id_conflict': return renumber(row);
-        case 'price_changed':
-            shop = null;
-            if ((Number(row.info?.prices) || 0) < 2) return later(row, 'El precio cambió: se revisa otra vez.', 3, { prices: (Number(row.info?.prices) || 0) + 1 });
-            return hold(`El precio de este objeto está cambiando.${said}`);
+        case 'external_id_conflict': return Promise.all(rows.map(renumber));
+        case 'price_changed': return hold(`El precio de este objeto está cambiando.${said}`);
         case 'cannot_deliver_in_time': {
             // Puede ser con lo que Fortnite dijo hace rato: antes de dar la venta por perdida se le pregunta otra vez.
-            if (!row.info?.rechecked) {
-                const c = await checkGift({ player: row.user_id, platform: row.server, offers: [row.product_id], refresh: true, team: true });
-                if (c.items?.some((i) => i.ok !== false) || c.wait || c.status === 'unavailable_api') return later(row, 'Se vuelve a comprobar la amistad con el cliente.', c.wait ? c.wait + 1 : 10, { rechecked: !c.wait && c.status !== 'unavailable_api' });
-            }
-            return hold(`Sale de la tienda antes de poder enviarlo (faltan las 48 horas de amistad): ofrécele otro objeto o devuélvele su dinero.`);
+            const c = bad.some((x) => !x.info?.rechecked) ? await checkGift({ player: row.user_id, platform: row.server, offers: bad.map((x) => x.product_id), refresh: true, team: true }) : {};
+            const blind = !!c.wait || c.status === 'unavailable_api', fine = (x) => c.items?.some((i) => i.id === x.product_id && i.ok !== false);
+            return Promise.all(bad.map((x) => (!x.info?.rechecked && (blind || fine(x))
+                ? later(x, 'Se vuelve a comprobar la amistad con el cliente.', c.wait ? c.wait + 1 : 10, { ...same(x), rechecked: !blind, ...(rest.length ? { apart: true } : {}) })
+                : close(x, 'held', 'Sale de la tienda antes de poder enviarlo (faltan las 48 horas de amistad): ofrécele otro objeto o devuélvele su dinero.'))));
         }
         case 'item_not_in_shop': return hold('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.');
-        case 'player_not_found': return hold(`Fortnite no encuentra a ${NAMED(row)}: pídele su usuario exacto por el chat y corrígelo.`);
-        case 'player_ambiguous': return hold(`Hay varios jugadores llamados ${NAMED(row)}: pregúntale si es de Epic, PlayStation o Xbox y corrígelo.`);
+        case 'player_not_found': return hold(`Fortnite no encuentra a ${NAMED(row)}: pídele su usuario exacto por el chat y corrígelo.`, { who: true });
+        case 'player_ambiguous': return hold(`Hay varios jugadores llamados ${NAMED(row)}: pregúntale si es de Epic, PlayStation o Xbox y corrígelo.`, { who: true });
         case 'no_accounts': return hold('Tu panel de regalos no tiene cuentas conectadas.');
-        case 'shop_limit': return later(row, `Tu panel tiene demasiados regalos en cola.${said}`, 300);
+        case 'shop_limit': return wait(rows, `Tu panel tiene demasiados regalos en cola.${said}`, 300);
         case 'test_limit': return hold('Se llegó al tope de pedidos de prueba de hoy.');
         default: return hold(locked(r) ? `Tu panel de regalos no acepta la clave de la web.${said}` : `Tu panel no aceptó el regalo.${said || ` (error ${r.http})`}`);
     }
 }
 
-/** Se pidió y no se sabe si entró: primero se busca; si no está, se repite igual (o se cierra, si ya no hace falta). */
+/** Se pidió y no se sabe si entró: primero se busca; si no está, se repite igual, con los mismos regalos. Si alguno ya no
+ *  hace falta, no se repite: ese se cierra y los demás se piden sin él. */
 async function stepSending(row, opts = {}) {
-    const s = await seek(row);
-    if (s.order) return adopt(row, s.order, opts);
+    const s = await seek(row, opts.got);
+    if (s.order) return (await adoptAll([row], s.order, opts))[0];
     if (s.unknown) return lost(row, s.r);
-    if (opts.stop || !(await wanted(row))) {
-        // La última petición aún podría estar llegando: se vuelve a mirar antes de darlo por no pedido.
-        if (Date.now() - Date.parse(row.info?.posted ?? 0) < 90_000) return { ...(await save(row, { wake_at: inSeconds(20) }) ?? row), unknown: true };
-        return close(row, row.info?.stop ? 'held' : 'cancelled', row.info?.stop ? STOPPED : 'Se cambió el pedido a mano antes de enviarlo.', {}, { quiet: true });
-    }
-    if (row.info?.key && row.info.key !== keyMark()) return lost(row, { http: 404 });
-    const mine = await save(row, {}, { posted: new Date().toISOString() });
-    return mine ? post(mine, false) : load(row.id);
+    const mine = (list) => list.find((r) => r?.id === row.id);
+    const out = await tx(async (c) => {
+        await c.query('SELECT 1 FROM orders WHERE id = $1 FOR UPDATE', [row.order_id]);
+        const rows = (await c.query(`SELECT * FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' AND status = 'sending' AND supplier_order_id IS NULL AND ${REF} = $2 ORDER BY item_id FOR UPDATE`, [row.order_id, refOf(row)])).rows;
+        if (mine(rows)?.attempts !== row.attempts) return {};
+        const drop = [];
+        for (const r of rows) if ((opts.stop && (opts.all || r.id === row.id)) || !(await wanted(r, c))) drop.push(r.id);
+        // Si alguno de los que se pidieron ya salió del grupo (se rechazó, o se está pidiendo aparte), repetirla lo pediría dos veces.
+        const whole = (row.request?.items ?? []).every((i) => rows.some((r) => r.product_id === i.offer_id));
+        if (drop.length || !whole) {
+            // La última petición aún podría estar llegando: se vuelve a mirar antes de darlo por no pedido.
+            if (Date.now() - Math.max(...rows.map((r) => Date.parse(r.info?.posted ?? 0) || 0)) < 90_000) return { wait: true };
+            return { split: await takeAll(c, rows), drop };
+        }
+        if (row.info?.key && row.info.key !== keyMark()) return { lost: true };
+        return { again: await takeAll(c, rows, { posted: new Date().toISOString() }) };
+    });
+    if (out.wait) return { ...(await save(row, { wake_at: inSeconds(20) }) ?? row), unknown: true };
+    if (out.lost) return lost(row, { http: 404 });
+    if (out.again) { const r = mine(await post(out.again, false) ?? []); return r && { ...r, posted: true, unknown: r.status === 'sending' && !r.supplier_order_id }; } // unknown: sigue sin contestar
+    if (!out.split) return load(row.id); // otra vuelta los tomó
+    const done = await Promise.all(out.split.map((r) => (out.drop.includes(r.id)
+        ? close(r, r.info?.stop ? 'held' : 'cancelled', r.info?.stop ? STOPPED : 'Se cambió el pedido a mano antes de enviarlo.', {}, { quiet: true })
+        // Con el mismo número: si aquella petición llegara tarde, el panel lo diría en vez de enviarlo dos veces.
+        : save(r, { status: 'queued', reason: null, request: null, wake_at: new Date() }, { ref: null, keep: refOf(r), since: new Date().toISOString(), byTeam: true }))));
+    if (out.split.length > out.drop.length) giftKick();
+    return mine(done);
 }
 
 const STOPPED = 'Lo detuviste: ya no saldrá solo.';
+const NOT_THERE = 'No le llegó: tu panel lo comprobó en el historial de Fortnite.';
 const CHECK = 'Puede que SÍ haya llegado: Fortnite no contestó claro. Confírmalo con el cliente o en el historial de tu panel antes de reenviarlo o devolver el dinero.';
+/** Otros objetos de ese pedido del panel que también fallaron (`info.mates`; también vale si este se canceló allá): el que se
+ *  reintenta se pide aparte, con otro número, y así nunca se vuelve a enviar uno que nadie pidió reintentar. */
+const matesFailed = (data, row) => (Array.isArray(data?.items) ? data.items : []).some((i) => i?.offer_id !== row.product_id && i?.status === 'failed');
 
 async function look(row, opts = {}) {
-    const r = await call('GET', `/orders/${encodeURIComponent(row.supplier_order_id)}`, null, { timeoutMs: opts.timeoutMs ?? 15_000 });
+    const path = `/orders/${encodeURIComponent(row.supplier_order_id)}`;
+    const r = await once(opts.got, path, () => call('GET', path, null, { timeoutMs: opts.timeoutMs ?? 15_000 }));
     const item = r.http === 200 && itemOf(r.data, row);
     if (!item) return lost(row, r.http === 200 ? { http: 404 } : r);
-    if (row.info?.again && item.status === 'failed' && !item.needs_check && !opts.stop) {
-        const again = await call('POST', `/orders/${encodeURIComponent(row.supplier_order_id)}/retry`, {}, { timeoutMs: 15_000 });
+    if (row.info?.again && LIVE.includes(row.status) && item.status === 'failed' && !item.needs_check && !opts.stop && await wanted(row)) {
+        if (matesFailed(r.data, row)) return requeue(row);
+        const again = await call('POST', `${path}/retry`, { offer_ids: [row.product_id] }, { timeoutMs: 15_000 });
         if (unsure(again) || busy(again)) return await save(row, { wake_at: inSeconds(again.retryAfter || 20) }, unsure(again) ? { lostAt: row.info?.lostAt ?? new Date().toISOString() } : {}) ?? load(row.id);
-        const now = await call('GET', `/orders/${encodeURIComponent(row.supplier_order_id)}`);
+        const now = await call('GET', path);
         const it = now.http === 200 && itemOf(now.data, row);
         if (!it) return lost(row, now);
         const saved = await save(row, {}, { again: null });
@@ -436,17 +585,48 @@ async function look(row, opts = {}) {
 
 /** Cancela en el panel lo que ya no hace falta. Su respuesta no basta: se vuelve a leer cómo quedó.
  *  Antes se anota que lo cancelamos nosotros: el aviso del panel despierta al motor enseguida, con el pedido todavía sin
- *  cambiar, y si no, lo tomaría por algo cancelado allá («Regalo por revisar»). */
+ *  cambiar, y si no, lo tomaría por algo cancelado allá («Regalo por revisar»).
+ *  A los demás regalos que van en ese pedido se les anota que no fue por ellos: si el panel los cancelara también, se vuelven a
+ *  pedir (ver settle). Con `opts.all` se paran todos. */
 async function cancelThere(stale, opts) {
-    const row = await save(stale, {}, { ours: new Date().toISOString() });
+    const now = new Date().toISOString(), row = await save(stale, {}, { ours: now, regroup: null });
     if (!row) return load(stale.id);
+    const others = (set, safe = []) => pool.query(`UPDATE supplier_orders SET ${set}info = CASE WHEN product_id = ANY($5) THEN info - 'regroup' ELSE COALESCE(info, '{}'::jsonb) || $3::jsonb END
+        WHERE supplier = 'gift' AND supplier_order_id = $1 AND id <> $2 AND status = ANY($4) AND COALESCE(info->>'stop', '') <> 'true'`,
+        [row.supplier_order_id, row.id, JSON.stringify(opts.all ? { ours: now, regroup: null } : { regroup: now }), LIVE, safe]);
+    // Sube `attempts`: una lectura de los demás que venga en camino no sabe todavía que el pedido se está cancelando.
+    await others(opts.all ? '' : 'attempts = attempts + 1, ');
     const path = `/orders/${encodeURIComponent(row.supplier_order_id)}`;
-    const c = await call('POST', `${path}/cancel`, {}, { timeoutMs: opts.timeoutMs ?? 12_000 });
+    const c = await call('POST', `${path}/cancel`, opts.all ? {} : { offer_ids: [row.product_id] }, { timeoutMs: opts.timeoutMs ?? 12_000 });
+    // Contestó que a esos no los tocó: si más tarde alguien los cancela allá, ya es cosa suya.
+    const safe = (c.http === 200 && Array.isArray(c.data.items) ? c.data.items : []).filter((i) => i && !['cancelled', 'failed'].includes(i.status) && !i.cancel_requested).map((i) => String(i.offer_id));
+    // Lo que se hubiera leído de los demás antes de cancelar ya no vale: se miran de nuevo.
+    if (!opts.all && (await others('attempts = attempts + 1, wake_at = NOW(), ', safe)).rowCount) giftKick();
     const g = await call('GET', path, null, { timeoutMs: opts.timeoutMs ?? 12_000 });
     if (g.http === 200 && itemOf(g.data, row)) return settle(row, g.data, { ...opts, tried: true });
     if (c.http === 200 && itemOf(c.data, row)) return settle(row, c.data, { ...opts, tried: true });
     return lost(row, g.http === 200 ? c : g);
 }
+
+/** Lo que tiene que hacer el dueño para que ese regalo salga, según las cuentas que el cliente ya agregó (con arreglar una
+ *  basta), o null si solo hay que esperar. */
+function ownerMust(d) {
+    if (d.needs_owner !== true) return null;
+    const DO = { vbucks: (n, a) => `recargar ${a.missing_vbucks > 0 ? `${Number(a.missing_vbucks).toLocaleString('en-US')} ` : ''}pavos en ${n}`, disconnected: (n) => `volver a vincular ${n}`, paused: (n) => `quitarle el descanso a ${n}` };
+    const list = (Array.isArray(d.friend_accounts) ? d.friend_accounts : []).filter((a) => a && Object.hasOwn(DO, a.problem)).slice(0, 2).map((a) => DO[a.problem](clip(a.name, 40), a));
+    return list.join(' o ') || 'revisar tus cuentas';
+}
+/** Por qué no salió, cuando el panel lo dice con un código que tiene una salida clara. Con los demás, su propio texto. */
+const FAILED = {
+    already_owned: 'El jugador ya tiene este objeto y Fortnite solo deja tenerlo una vez: ofrécele otro o devuélvele su dinero.',
+    item_not_in_shop: 'El objeto salió de la tienda antes de poder enviarlo: ofrécele otro o devuélvele su dinero.',
+    price_changed: 'El objeto cambió de precio en la tienda: pulsa Reintentar para pedirlo con el de hoy.',
+};
+/** Lo mismo cuando puede que sí le haya llegado: nada de devolver el dinero todavía. */
+const DOUBT = { already_owned: 'Fortnite dice que el jugador ya lo tiene: lo más probable es que sí le llegó.', item_not_in_shop: 'El objeto ya salió de la tienda.', price_changed: '' };
+const OWNED_BEFORE = 'Fortnite dice que el jugador ya lo tiene: seguramente le llegó con un intento anterior. Confírmalo con el cliente antes de ofrecerle otro o devolverle el dinero.';
+const whyFailed = async (row, item, code) => (code === 'already_owned' && (await pool.query(`SELECT ${PAST} AS past FROM supplier_orders s WHERE s.id = $1`, [row.id])).rows[0]?.past ? OWNED_BEFORE
+    : FAILED[code] ?? (dot(shortReason(item.error)) || 'Fortnite no dejó enviarlo.'));
 
 /** Cuándo mirar otra vez. Con los avisos funcionando es solo por si uno se pierde. */
 function nextLook(row, item, delivery) {
@@ -459,11 +639,24 @@ function nextLook(row, item, delivery) {
 /** Aplica lo que dice el panel. @param {{ stop?: boolean, tried?: boolean }} opts stop: el equipo lo quiere parar · tried: ya
  *  se intentó cancelar */
 async function settle(row, data, opts = {}) {
-    const item = itemOf(data, row), d = data.delivery && typeof data.delivery === 'object' ? data.delivery : null;
+    const item = itemOf(data, row), d = data.delivery && typeof data.delivery === 'object' ? friendOf(data.delivery) : null;
+    const queue = data.items.filter((i) => i?.status === 'queued');
+    // Un envío del pedido quedó en duda y el panel está leyendo el historial: si llegó, los pavos ya se gastaron. No «faltan».
+    const looking = queue.some((i) => i.needs_check === true && i.waiting_code === 'epic_unavailable');
+    // Lo que el panel dice de la amistad es de todo el pedido: con varios, este puede ser justo el que sale ya.
+    const goesNow = queue.length > 1 && ['', 'epic_unavailable', 'retrying'].includes(item.waiting_code ?? '?');
+    // Tampoco espera la amistad que falta si otra cuenta ya es su amiga: ese puede salir antes, aunque el panel ponga a todos la
+    // fecha del último. (Con un solo regalo, el panel ya no habla de amistad en ese caso.)
+    const ripe = queue.length > 1 && Array.isArray(d?.friend_accounts) && d.friend_accounts.some((a) => a?.friendship === 'complete' && !['disconnected', 'paused'].includes(a.problem));
     const live = LIVE.includes(row.status), last = live || await isLast(row), mine = live || (last && row.status !== 'manual');
     const info = {
-        check: item.needs_check === true, cancelling: item.cancel_requested === true, wait: clip(item.waiting_reason, 200) || null, next: iso(item.next_attempt_at), leaves: iso(item.leaves_at),
+        check: item.needs_check === true, cancelling: item.cancel_requested === true, mates: item.status === 'cancelled' || matesFailed(data, row), wait: shortReason(item.waiting_reason, 200) || null, next: iso(item.next_attempt_at), leaves: iso(item.leaves_at),
         from: clip(item.sent_from, 60) || null, sentAt: iso(item.sent_at), seen: new Date().toISOString(), lostAt: null, misses: 0,
+        code: clip(item.status === 'failed' ? item.error_code : item.waiting_code, 40) || null, byHand: item.sent_by_hand === true,
+        // (Al que sale ya, o al que está en duda porque ya se intentó enviar, no le falta nada.)
+        ...(goesNow || (looking && item.needs_check === true) ? { owner: null } : looking ? {} : d && typeof d.needs_owner === 'boolean' ? { owner: ownerMust(d) } : {}),
+        ...(row.info?.again && item.status !== 'failed' ? { again: null } : {}), // el reintento ya entró
+        goes: goesNow || (ripe && Date.parse(item.leaves_at ?? '') <= Date.parse(d.ready_at ?? '')),
         // «unknown» = Fortnite no contestó esta vez: no borra lo que ya se sabía (a qué cuentas agregar, cuándo sale).
         ...(d && STATUSES.includes(d.status) && !(d.status === 'unknown' && row.info?.friend) ? { friend: d.status, readyAt: iso(d.ready_at), message: clip(d.message, 400), accounts: (Array.isArray(d.add_accounts) ? d.add_accounts : []).map((a) => clip(a?.name ?? a, 40)).filter(Boolean).slice(0, 6) } : {}),
     };
@@ -477,20 +670,32 @@ async function settle(row, data, opts = {}) {
             if (!mine) {
                 // Otro intento lo reemplazó (o se hizo a mano) y alguien lo volvió a poner en cola en el otro panel.
                 const saved = await save(row, { wake_at: inSeconds(60) }, { ...info, ...(row.info?.lateTold ? {} : { lateTold: true }) });
-                if (saved && !row.info?.lateTold) await alertRow(saved, 'late', `Este regalo volvió a la cola de tu panel (pedido ${row.reference}) y aquí ya se había resuelto: cancélalo allá para que no llegue dos veces.`);
+                if (saved && !row.info?.lateTold) await alertGift(saved, 'late', `Este regalo volvió a la cola de tu panel (pedido ${refOf(row)}) y aquí ya se había resuelto: cancélalo allá para que no llegue dos veces.`);
                 return again(saved);
             }
             const status = item.status === 'sending' ? 'sending' : 'processing';
             // Se pidió cancelarlo y sigue en la cola como si nada: se insiste enseguida, y nadie lo da por detenido.
             const stuck = opts.tried && status === 'processing' && !item.cancel_requested;
-            const saved = await save(row, { status, reason: info.wait, finished_at: null, wake_at: stuck ? inSeconds(20) : nextLook(row, item, d) }, info);
+            // Se canceló otro regalo de este pedido y este sigue en la cola: pasado un minuto, cancelarlo allá ya es cosa del equipo.
+            const kept = row.info?.regroup && status === 'processing' && !item.cancel_requested, past = kept && Date.now() - Date.parse(row.info.regroup) > 60_000;
+            if (info.owner === null && row.info?.ownerTold) info.ownerOk = true; // se arregló: si vuelve a pasar, se avisa otra vez
+            const saved = await save(row, { status, reason: info.wait, finished_at: null, wake_at: stuck ? inSeconds(20) : kept && !past ? inSeconds(65) : nextLook(row, item, d) }, { ...info, ...(past ? { regroup: null } : {}) });
             if (!saved) return load(row.id);
             if (status !== row.status || info.friend !== row.info?.friend || info.readyAt !== row.info?.readyAt) notifyOrder(row.order_id);
             if (want && status === 'processing') await tell(saved).catch((err) => console.error('❌ Regalos (aviso al cliente):', err.message));
+            // Le falta algo que solo puede hacer el dueño (pavos, volver a vincular la cuenta): se avisa al saberlo, aunque
+            // falten horas de amistad, y otra vez cuando ya tendría que salir. Sin motivo de espera, el panel está por enviarlo.
+            const must = saved.info?.owner, early = ['waiting_friendship', 'pending_acceptance', 'not_added'].includes(saved.info?.friend), stage = !must ? 0 : early ? 1 : saved.info.code ? 2 : 0;
+            const back = saved.info?.ownerOk && Date.now() - Date.parse(saved.info.ownerAt) > SLOW_AGAIN_MS;
+            if (want && status === 'processing' && stage && (back || stage > (saved.info.ownerTold ?? 0)) && !tooLate(saved.info)) {
+                const told = await save(saved, {}, { ownerTold: stage, ownerAt: new Date().toISOString(), ownerOk: null });
+                if (told) await alertGift(told, 'held', early ? `Sale solo ${saved.info.readyAt ? limaWhen(saved.info.readyAt) : 'al cumplirse las 48 horas de amistad'}, pero antes te toca ${must}.` : `Te toca ${must}. Sigue en la cola y sale solo apenas lo hagas: no lo envíes a mano.`);
+                return stuck ? { ...(told ?? saved), unknown: true } : told ?? load(row.id);
+            }
             // No nos agregó a tiempo: el equipo se entera ahora, no cuando el objeto salga de la tienda.
             if (want && status === 'processing' && !saved.info?.noTime && tooLate(saved.info)) {
                 const told = await save(saved, {}, { noTime: true });
-                if (told) await alertRow(told, 'held', 'El objeto sale de la tienda antes de cumplir las 48 horas de amistad: ofrécele otro o devuélvele su dinero.');
+                if (told) await alertGift(told, 'held', 'El objeto sale de la tienda antes de cumplir las 48 horas de amistad: ofrécele otro o devuélvele su dinero.');
             }
             return stuck ? { ...saved, unknown: true } : saved;
         }
@@ -501,19 +706,35 @@ async function settle(row, data, opts = {}) {
                 return again(saved);
             }
             const saved = await save(row, { wake_at: null }, { ...info, lateTold: true });
-            if (saved && !row.info?.lateSent) {
+            // «Ya lo envié a mano» aquí, y se envió desde el otro panel: es ese mismo envío, no hay nada que avisar.
+            if (saved && !row.info?.lateSent && !(info.byHand && row.status === 'manual')) {
                 await save(saved, {}, { lateSent: true });
-                await alertRow(saved, 'late', `Un intento anterior de este regalo (pedido ${row.reference}) salió igual. Si también se envió otra vez o a mano, avísale al cliente.`);
+                await alertGift(saved, 'late', info.byHand ? `Lo enviaste a mano desde tu panel (pedido ${refOf(row)}). Si aquí todavía figura pendiente, márcalo como enviado.` : `Un intento anterior de este regalo (pedido ${refOf(row)}) salió igual. Si también se envió otra vez o a mano, avísale al cliente.`);
             }
             return again(saved);
         }
         case 'failed': case 'cancelled': {
-            if (!live) return again(await save(row, { wake_at: null }, info));
-            const why = item.status === 'failed' ? dot(clip(item.error, 170)) || 'Fortnite no dejó enviarlo.' : '';
+            if (!live) {
+                // Se cerró con la duda y el panel ya la aclaró: no llegó. El equipo se entera, que lo tenía en pausa.
+                const cleared = !info.check && row.info?.check && row.status === 'held' && row.reason?.startsWith(CHECK);
+                const why = !cleared ? '' : info.code === 'already_owned' ? await whyFailed(row, item, info.code)
+                    : FAILED[info.code] ?? (Date.parse(info.leaves ?? '') <= Date.now() ? FAILED.item_not_in_shop : 'Puedes enviarlo otra vez.');
+                const now = why === OWNED_BEFORE ? why : `${NOT_THERE} ${why}`;
+                const saved = await save(row, { wake_at: doubtAt(row, info.check), ...(cleared ? { reason: now } : {}) }, info);
+                if (saved && cleared) {
+                    notifyOrder(row.order_id);
+                    const state = last && (await pool.query('SELECT status FROM orders WHERE id = $1', [row.order_id])).rows[0]?.status;
+                    if (state === 'processing') await alertGift(saved, 'held', now);
+                    else if (state === 'delivered' && why !== OWNED_BEFORE) await alertGift(saved, 'failed', 'Ya lo marcaste Entregado, pero tu panel comprobó que este regalo no le llegó: si no lo enviaste a mano, el cliente no lo tiene.');
+                }
+                return again(saved);
+            }
+            const why = item.status !== 'failed' ? '' : info.check && Object.hasOwn(DOUBT, info.code ?? '') ? DOUBT[info.code] : await whyFailed(row, item, info.code);
             const stopped = opts.stop || Date.now() - Date.parse(row.info?.ours ?? 0) < 60_000 || !(await wanted(row));
             if (info.check) return close(row, 'held', `${CHECK} ${why}`.trim(), info, { quiet: opts.stop });
             if (item.status === 'cancelled') {
                 if (row.info?.stop) return close(row, 'held', STOPPED, info, { quiet: true });
+                if (!opts.stop && Date.now() - Date.parse(row.info?.regroup ?? 0) < REGROUP_MS && await wanted(row)) return requeue(row, info);
                 if (stopped) return close(row, 'cancelled', 'Se cambió el pedido a mano antes de enviarlo.', info, { quiet: true });
                 return close(row, 'held', 'Se canceló desde tu panel de regalos: envíalo a mano o pulsa Reintentar.', info);
             }
@@ -525,10 +746,10 @@ async function settle(row, data, opts = {}) {
 }
 
 /* ── Contarle al cliente en qué va ─────────────────────────────────────────── */
-const RANK = { not_added: 1, pending_acceptance: 2, waiting_friendship: 3, unavailable: 4 };
+const RANK = { not_added: 1, pending_acceptance: 2, full: 2.5, waiting_friendship: 3, unavailable: 4 };
 /** Un mensaje por paso y por jugador, y nunca hacia atrás: aunque Fortnite vaya y venga, no se le escribe dos veces lo mismo. */
 async function tell(row) {
-    const rank = RANK[row.info?.friend];
+    const step = row.info?.friend === 'pending_acceptance' && mustAdd(row.info.friend, row.info.accounts) ? 'full' : row.info?.friend, rank = RANK[step];
     // Sin cupo hoy: suele resolverse en minutos. Solo se le escribe si de verdad va a esperar.
     if (!rank || rank <= (row.info.told ?? 0) || (row.info.friend === 'unavailable' && sentAge(row) < SLOW_MS)) return;
     const out = await tx(async (c) => {
@@ -538,15 +759,16 @@ async function tell(row) {
             `SELECT s.id, s.status, s.info, i.name, i.product_id, ${IS_LAST} AS last FROM supplier_orders s JOIN order_items i ON i.id = s.item_id
               WHERE s.order_id = $1 AND s.supplier = 'gift' AND lower(s.user_id) = lower($2) AND s.server = $3 ORDER BY s.item_id`, [row.order_id, row.user_id, row.server])).rows;
         if (rows.some((r) => (r.info?.told ?? 0) >= rank)) return null;
-        // Lo que ya no le puede llegar no se le promete: de eso habla el equipo con él.
-        const live = rows.filter((r) => r.last && LIVE.includes(r.status) && !tooLate({ friend: row.info.friend, readyAt: row.info.readyAt, leaves: r.info?.leaves }));
+        // El mensaje habla de esta espera. Lo que ya no le puede llegar no se le promete (de eso habla el equipo con él), y el que
+        // sale antes por otra cuenta tampoco va aquí.
+        const live = rows.filter((r) => r.last && LIVE.includes(r.status) && !r.info?.goes && !tooLate({ friend: row.info.friend, readyAt: row.info.readyAt, leaves: r.info?.leaves }));
         if (!live.length) return null;
         await c.query("UPDATE supplier_orders SET info = COALESCE(info, '{}'::jsonb) || $2::jsonb WHERE id = ANY($1)", [rows.map((r) => r.id), JSON.stringify({ told: rank })]);
         if (!o.proof_key) return null; // sin chat
         const leaves = live.map((r) => Date.parse(r.info?.leaves ?? '')).filter(Number.isFinite);
         // El primer paso también va por correo, y el nombre lo manda el navegador: publicName no deja pasar enlaces ni textos raros.
-        const text = giftStepText(row.info.friend, { lang: o.lang, items: live.map((r) => publicName({ id: r.product_id, name: r.name }, o.lang)), accounts: row.info.accounts ?? [], readyAt: row.info.readyAt, leavesAt: leaves.length ? Math.min(...leaves) : null });
-        await addMessage(o.id, { sender: 'admin', kind: 'text', body: text, meta: { auto: rank === 1 ? 'gift_add' : 'gift_wait' } }, c);
+        const text = giftStepText(step, { lang: o.lang, items: live.map((r) => publicName({ id: r.product_id, name: r.name }, o.lang)), accounts: row.info.accounts ?? [], readyAt: row.info.readyAt, leavesAt: leaves.length ? Math.min(...leaves) : null });
+        await addMessage(o.id, { sender: 'admin', kind: 'text', body: text, meta: { auto: ['not_added', 'full'].includes(step) ? 'gift_add' : 'gift_wait' } }, c);
         return { o, text };
     });
     if (!out) return;
@@ -571,7 +793,7 @@ export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) 
         if (!t.player) return null;
         const key = `${t.platform}|${t.player.toLowerCase()}`, g = groups.get(key) ?? { ...t, rows: [], items: [], offers: [] };
         const state = !paid ? 'waiting' : ['completed', 'manual'].includes(row?.status) ? 'sent' : row?.status === 'sending' && row.supplier_order_id ? 'sending' : LIVE.includes(row?.status) ? 'waiting' : 'team';
-        g.items.push({ name: it.name, state, offer: it.product_id, leaves: LIVE.includes(row?.status) ? row.info?.leaves : null });
+        g.items.push({ name: it.name, state, offer: it.product_id, leaves: LIVE.includes(row?.status) ? row.info?.leaves : null, goes: LIVE.includes(row?.status) && row.info?.goes });
         if (row) g.rows.push(row);
         if (state === 'waiting') g.offers.push(it.product_id);
         groups.set(key, g);
@@ -587,37 +809,60 @@ export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) 
             else if (!paid && !live) return null; // sin respuesta clara: la página se queda como siempre
             if (c.wait) out.wait = c.wait;
             else if (refresh && (!clear || c.status === 'unknown')) out.unsure = true;
-            for (const i of g.items) i.leaves ??= c.items?.find((x) => x.id === i.offer)?.leavesAt; // todavía sin pagar
+            for (const i of g.items) {
+                const v = c.items?.find((x) => x.id === i.offer);
+                i.leaves ??= v?.leavesAt; // todavía sin pagar
+                if (clear && c.status !== 'unknown' && v?.ok) i.goes = true; // le puede llegar, aunque la fecha del grupo sea la de otro
+            }
             // Si de verdad se le preguntó a Fortnite, el motor mira ya mismo: el cliente no espera a la siguiente vuelta.
             if (refresh && paid && clear && !c.wait) { await pool.query("UPDATE supplier_orders SET wake_at = LEAST(wake_at, NOW()) WHERE id = ANY($1) AND status = 'processing'", [g.rows.map((r) => r.id)]); giftKick(); }
         }
         // Cada objeto tiene su fecha: que uno ya no llegue no quita que los demás sí.
-        const late = (i) => i.state === 'waiting' && tooLate({ friend: out.status, readyAt: out.readyAt, leaves: i.leaves });
+        const late = (i) => i.state === 'waiting' && tooLate({ friend: out.status, readyAt: out.readyAt, leaves: i.leaves, goes: i.goes });
         const leaves = g.items.filter((i) => i.state === 'waiting' && !late(i)).map((i) => Date.parse(i.leaves ?? '')).filter(Number.isFinite);
-        if (out.status === 'not_added' && leaves.length) out.addBefore = new Date(Math.min(...leaves) - 48 * 3600_000).toISOString();
+        if (mustAdd(out.status, out.accounts) && leaves.length) out.addBefore = new Date(Math.min(...leaves) - 48 * 3600_000).toISOString();
         return { ...out, items: g.items.map((i) => ({ name: i.name, state: i.state, ...(late(i) ? { late: true } : {}) })) };
     }))).filter(Boolean);
 }
 
 /* ── Antes de cambiar el pedido a mano (o de devolver dinero) ──────────────── */
-/** Vuelve a leer del panel cómo va cada regalo que podría moverse. `unknown`: no se pudo saber. */
+/** Vuelve a leer del panel cómo va cada regalo que podría moverse. `unknown`: no se pudo saber. Los que van en el mismo
+ *  pedido del panel se preguntan una sola vez; al parar, después del primero, por si el panel canceló el pedido completo. */
 async function refreshRows(rows, opts = {}) {
-    await Promise.all(rows.map(async (r) => {
-        if (['completed', 'manual'].includes(r.status) || (!r.supplier_order_id && r.status !== 'sending')) return;
-        if (!giftReady() || r.simulated !== (giftMode() === 'test')) { r.unknown = LIVE.includes(r.status); return; }
-        for (let i = 0; i < 4; i++) {
-            const mine = await take(r.id);
-            if (!LIVE.includes(mine.status) && i) { Object.assign(r, mine, { unknown: false }); break; }
-            const out = mine.supplier_order_id ? await look(mine, { timeoutMs: 8_000, ...opts }) : await stepSending(mine, opts);
-            const now = await load(r.id);
-            Object.assign(r, now, { unknown: !!out?.unknown });
-            // Un aviso del panel despertó al motor justo ahora (al cancelar llega uno) y tomó la fila: lo de aquí no se guardó.
-            // Se vuelve a leer, que ya se sabe cómo quedó.
-            if (now.attempts === mine.attempts || !LIVE.includes(now.status) || out?.unknown) break;
-            await new Promise((ok) => { setTimeout(ok, 250); });
-        }
+    const groups = new Map();
+    for (const r of rows) { const k = r.supplier_order_id || refOf(r); groups.set(k, [...(groups.get(k) ?? []), r]); }
+    const limbo = (r) => r.status === 'sending' && !r.supplier_order_id;
+    await Promise.all([...groups.values()].map(async (list) => {
+        // Sin respuesta del panel, cada intento repite el pedido completo: basta uno, y los demás solo se releen.
+        const open = !opts.stop && list.find(limbo), first = opts.stop ? list[0] : open, got = new Map();
+        if (first) await refresh(first, opts);
+        await Promise.all(list.filter((r) => r !== first).map(async (r) => {
+            if (open) Object.assign(r, await load(r.id));
+            return open && limbo(r) ? Object.assign(r, { unknown: true }) : refresh(r, opts, got);
+        }));
     }));
     return rows;
+}
+async function refresh(r, opts, got) {
+    if (['completed', 'manual'].includes(r.status) || (!r.supplier_order_id && r.status !== 'sending')) return;
+    if (!giftReady() || r.simulated !== (giftMode() === 'test')) { r.unknown = LIVE.includes(r.status); return; }
+    for (let i = 0; i < 6; i++) {
+        const mine = await take(r.id);
+        // Se cerró, o volvió a la cola, mientras se miraba otro del mismo pedido.
+        if (!mine.supplier_order_id && mine.status !== 'sending') {
+            if (mine.status === 'queued' && opts.stop && LIVE.includes((await close(mine, mine.info?.stop ? 'held' : 'cancelled', mine.info?.stop ? STOPPED : 'Se cambió el pedido a mano antes de enviarlo.', {}, { quiet: true })).status)) continue; // el motor la tomó justo ahora
+            Object.assign(r, await load(r.id), { unknown: false });
+            break;
+        }
+        if (!LIVE.includes(mine.status) && i) { Object.assign(r, mine, { unknown: false }); break; }
+        const out = mine.supplier_order_id ? await look(mine, { timeoutMs: 8_000, ...opts, ...(got && !i ? { got } : {}) }) : await stepSending(mine, opts);
+        const now = await load(r.id);
+        Object.assign(r, now, { unknown: !!out?.unknown });
+        // Un aviso del panel despertó al motor justo ahora (al cancelar llega uno) y tomó la fila: lo de aquí no se guardó.
+        // Se vuelve a leer, que ya se sabe cómo quedó.
+        if (now.attempts === mine.attempts || out?.posted || !LIVE.includes(now.status) || out?.unknown) break;
+        await new Promise((ok) => { setTimeout(ok, 200); });
+    }
 }
 
 const names = (rows) => rows.map((r) => `«${r.name}»`).join(', ');
@@ -625,15 +870,20 @@ const names = (rows) => rows.map((r) => `«${r.name}»`).join(', ');
 function conflictsOf(rows, to, accept) {
     const money = ['refunded', 'cancelled', 'rejected'].includes(to);
     const live = (r) => LIVE.includes(r.status);
-    const unknown = rows.filter((r) => r.unknown && live(r)), sending = rows.filter((r) => !r.unknown && live(r) && (r.status === 'sending' || r.info?.cancelling));
-    const sent = money ? rows.filter((r) => r.status === 'completed') : [], check = money ? rows.filter((r) => r.info?.check && !live(r) && !['completed', 'manual'].includes(r.status)) : [];
+    // Con dinero de por medio, también el que aquí figura fallado: pudo enviarse desde el otro panel y no nos contesta.
+    const closed = (r) => money && ['failed', 'held'].includes(r.status) && !r.info?.check && !r.past;
+    const unknown = rows.filter((r) => r.unknown && (live(r) || closed(r))), sending = rows.filter((r) => !r.unknown && live(r) && (r.status === 'sending' || r.info?.cancelling));
+    // En duda también cuenta el que sigue en la cola: el panel está mirando si aquel envío llegó.
+    // Y lo que pasó con un intento anterior del mismo regalo (`past`).
+    const got = (r) => r.status === 'completed' || r.past === 'sent';
+    const sent = money ? rows.filter(got) : [], check = money ? rows.filter((r) => !got(r) && (r.info?.check || r.past === 'check') && !unknown.includes(r) && !['sending', 'manual'].includes(r.status)) : [];
     const waiting = to === 'delivered' ? rows.filter((r) => !r.unknown && ['queued', 'processing'].includes(r.status) && !r.info?.cancelling) : [];
     const from = sent.find((r) => r.info?.sentAt)?.info;
     return [
         sent.length && { ask: 'gift_sent', title: sent.length > 1 ? 'Esos regalos ya le llegaron' : 'Ese regalo ya le llegó', confirm: 'Seguir igual',
             error: `${names(sent)} ya se envió${from?.sentAt ? ` ${limaWhen(from.sentAt)}` : ''}${from?.from ? ` desde ${from.from}` : ''}. Si le devuelves el dinero, el cliente se queda con las dos cosas.` },
         check.length && { ask: 'gift_check', title: 'Puede que el regalo sí haya llegado', confirm: 'Ya lo comprobé',
-            error: `Fortnite no contestó claro al enviar ${names(check)}. Pregúntale al cliente o mira el historial de tu panel de regalos antes de seguir.` },
+            error: `Fortnite no contestó claro al enviar ${names(check)}. ${check.some(live) ? 'Tu panel lo está comprobando: espera un par de minutos y vuelve a mirar, o pregúntale al cliente.' : 'Pregúntale al cliente o mira el historial de tu panel de regalos antes de seguir.'}` },
         unknown.length && { ask: 'gift_unknown', title: 'No sabemos cómo va el regalo', confirm: 'Seguir igual',
             error: `Tu panel de regalos no nos confirma cómo va ${names(unknown)}. Míralo allá antes de seguir: si no se cancela, el regalo puede salir igual.` },
         sending.length && { ask: 'gift_sending', title: 'El regalo está saliendo ahora mismo', confirm: 'Seguir igual',
@@ -664,7 +914,7 @@ export async function releaseGifts(orderId, { accept = [], from, to, dry = false
     const live = rows.filter((r) => LIVE.includes(r.status));
     // Se decide con la fila recién tomada: el motor pudo empezar a pedirlo hace un instante.
     await Promise.all(live.filter((r) => r.status === 'queued').map(async (r) => { const mine = await take(r.id); Object.assign(r, mine.status === 'queued' ? await close(mine, 'cancelled', 'Se cambió el pedido a mano antes de enviarlo.') : mine); }));
-    await refreshRows(live.filter((r) => LIVE.includes(r.status) && !r.unknown), { stop: true });
+    await refreshRows(live.filter((r) => LIVE.includes(r.status) && !r.unknown), { stop: true, all: true });
     for (const r of live) if (stoppable(r)) r.unknown = true; // el panel no aceptó cancelarlo: todavía puede salir
     if (from && await state() !== from) return { changed: true };
     // Pudo salir justo mientras se cancelaba.
@@ -672,21 +922,27 @@ export async function releaseGifts(orderId, { accept = [], from, to, dry = false
 }
 
 const WAIT_TEXT = 'Ese regalo está saliendo ahora mismo: espera un minuto y mira cómo termina.';
-/** El equipo lo para (para enviarlo a mano, corregir el usuario o devolver el dinero). El pedido sigue en curso.
- *  @returns {Promise<{ status: string, error?: string }>} status: cómo quedó la fila ('held' = ya no saldrá solo) */
-export async function stopGift(orderId, rowId) {
-    const row = (await lastRows(orderId)).find((r) => Number(r.id) === rowId && LIVE.includes(r.status));
-    if (!row) return { status: 'gone', error: 'Ese regalo ya cambió: mira cómo quedó.' };
-    const mine = await take(row.id);
-    if (mine.status === 'queued') { await close(mine, 'held', STOPPED, { stop: true }, { quiet: true }); return { status: 'held' }; }
-    const saved = await save(mine, { wake_at: inSeconds(30) }, { stop: true });
-    if (saved) await refreshRows([saved], { stop: true });
-    const now = await load(row.id);
+/** El equipo los para (para enviarlos a mano, corregir el usuario o devolver el dinero). El pedido sigue en curso, y los demás
+ *  regalos también. @returns {Promise<{ id: number, status: string, error?: string }[]>} status: cómo quedó cada fila
+ *  ('held' = ya no saldrá solo) */
+export async function stopGifts(orderId, rowIds, info = {}) {
+    const rows = (await lastRows(orderId)).filter((r) => rowIds.includes(Number(r.id)) && LIVE.includes(r.status));
+    // Primero se anota en todos a la vez, pase lo que pase con el motor: desde aquí ninguno se pide ni se vuelve a pedir.
+    const mine = rows.length ? (await pool.query(`UPDATE supplier_orders SET attempts = attempts + 1, wake_at = NOW() + INTERVAL '30 seconds', info = COALESCE(info, '{}'::jsonb) || $3::jsonb, updated_at = NOW()
+        WHERE id = ANY($1) AND status = ANY($2) RETURNING *`, [rows.map((r) => r.id), LIVE, JSON.stringify({ ...info, stop: true })])).rows : [];
+    await Promise.all(mine.filter((r) => r.status === 'queued').map(async (r) => Object.assign(r, await close(r, 'held', STOPPED, {}, { quiet: true }))));
+    await refreshRows(mine.filter((r) => LIVE.includes(r.status)), { stop: true });
+    const out = await Promise.all(rowIds.map(async (id) => {
+        if (!rows.some((r) => Number(r.id) === id)) return { id, status: 'gone', error: 'Ese regalo ya cambió: mira cómo quedó.' };
+        const now = await load(id);
+        if (now.status === 'completed') return { id, status: 'completed', error: 'No se pudo detener: ese regalo acaba de enviarse.' };
+        if (LIVE.includes(now.status)) return { id, status: now.status, error: now.status === 'sending' ? WAIT_TEXT : 'Tu panel de regalos no respondió. Lo seguimos intentando: no lo envíes a mano hasta que aquí diga que está detenido.' };
+        return { id, status: now.status, ...(now.info?.check ? { error: CHECK } : {}) };
+    }));
     notifyOrder(orderId);
-    if (now.status === 'completed') return { status: 'completed', error: 'No se pudo detener: ese regalo acaba de enviarse.' };
-    if (LIVE.includes(now.status)) return { status: now.status, error: now.status === 'sending' ? WAIT_TEXT : 'Tu panel de regalos no respondió. Lo seguimos intentando: no lo envíes a mano hasta que aquí diga que está detenido.' };
-    return { status: now.status, ...(now.info?.check ? { error: CHECK } : {}) };
+    return out;
 }
+export const stopGift = async (orderId, rowId) => (await stopGifts(orderId, [rowId]))[0];
 
 /* ── Corregir el usuario, reintentar ───────────────────────────────────────── */
 /** Guarda el usuario corregido en la línea (y en los datos generales, si era el mismo). El pedido ya está bloqueado. */
@@ -723,26 +979,57 @@ export async function correctGift(orderId, itemId, fix) {
 }
 
 const ROW_WHY = { completed: 'Ese regalo ya se envió: el cliente ya lo tiene.', manual: 'Ese regalo ya lo hiciste a mano.', sending: WAIT_TEXT, queued: 'Ese regalo ya se está pidiendo.', processing: 'Ese regalo ya está en la cola de tu panel: saldrá solo.' };
+/** ¿Ese otro regalo del pedido tiene el mismo usuario equivocado? Espera junto con este, o Fortnite tampoco lo encontró. */
+const wrongToo = (r, row) => sameGiftTarget({ player: r.user_id, platform: r.server }, { player: row.user_id, platform: row.server })
+    && (['queued', 'processing'].includes(r.status) || (r.status === 'held' && r.info?.who === true));
 /**
  * Botones del panel: volver a enviar lo que no salió, o cambiarle el usuario (también si todavía espera en la cola).
- * @param {{ fix?: { uid: string, server?: string }|null, force?: boolean, accept?: string[] }} o force: enviarlo aunque el pago no cubra el precio
- * @returns {Promise<{ queued: number } | { why: string, reason?: string } | { ask: string, title: string, error: string, confirm: string }>}
+ * @param {{ fix?: { uid: string, server?: string }|null, force?: boolean, accept?: string[], all?: boolean|number[] }} o
+ *   force: enviarlo aunque el pago no cubra el precio · all: con `fix`, corregir también los demás regalos del pedido que
+ *   tienen ese mismo usuario equivocado (así salen juntos): los que aceptó quien corrige, o todos
+ *   note: los demás que no se pudieron cambiar con él
+ * @returns {Promise<{ queued: number, note?: string } | { why: string, reason?: string, note?: string } | { ask: string, title: string, error: string, confirm: string }>}
  */
-export async function retryGift(orderId, rowId, { fix = null, force = false, accept = [] } = {}) {
+export async function retryGift(orderId, rowId, opts = {}) {
+    const mates = [], out = await sendAgain(orderId, rowId, opts, mates);
+    // Los que se iban a corregir con él y no cambiaron (estaban saliendo, o el panel no contestó): que nadie crea que sí.
+    const left = mates.length ? (await lastRows(orderId)).filter((r) => mates.includes(r.id)) : [];
+    if (!left.length) return out;
+    const note = `No se cambió el usuario de ${names(left)}: mira cómo ${left.length > 1 ? 'quedaron y corrígelos' : 'quedó y corrígelo'} aparte.`;
+    if (out.queued) for (const r of left) await alertGift(r, 'held', note);
+    return { ...out, note };
+}
+/** @param {number[]} moving se llena con los demás regalos que se tocan */
+async function sendAgain(orderId, rowId, { fix = null, force = false, accept = [], all = false }, moving) {
     if (!giftReady()) return { why: 'off', reason: badGiftKey() ? 'La clave de tu panel de regalos no es válida.' : 'El servidor no tiene la clave de tu panel de regalos.' };
     const target = fix && readTarget(fix);
     if (target && !target.player) return { why: 'fix', reason: BAD_NAME };
-    let [row] = (await lastRows(orderId)).filter((r) => Number(r.id) === rowId);
+    const rows = await lastRows(orderId);
+    let row = rows.find((r) => Number(r.id) === rowId);
     if (!row) return { why: 'row' };
+    const also = target ? rows.filter((r) => r !== row && (Array.isArray(all) ? all.includes(Number(r.id)) : all && wrongToo(r, row))) : [], mates = also.filter((r) => wrongToo(r, row));
     // Cómo está AHORA en el panel: pudo salir, o volver a la cola, sin que aquí se viera todavía.
     if (row.supplier_order_id && row.status !== 'queued') [row] = await refreshRows([row]);
     if (row.unknown) return { why: 'row', reason: 'Tu panel de regalos no respondió y ese regalo podría salir. Inténtalo en un momento.' };
     if (row.info?.check && !LIVE.includes(row.status) && !accept.includes('gift_check')) return { ask: 'gift_check', title: 'Puede que ese regalo sí haya llegado', confirm: 'Ya lo comprobé: enviarlo otra vez',
         error: `Fortnite no contestó claro al enviar «${row.name}». Pregúntale al cliente si lo recibió, o mira el historial de tu panel de regalos: si lo tiene, no lo envíes otra vez.` };
-    if (LIVE.includes(row.status)) {
-        if (!fix || row.status === 'sending') return { why: 'row', reason: ROW_WHY[row.status] };
-        const s = await stopGift(orderId, rowId);
-        if (s.status !== 'held' || s.error) return { why: 'row', reason: s.error };
+    if (LIVE.includes(row.status) && (!fix || row.status === 'sending')) return { why: 'row', reason: ROW_WHY[row.status] };
+    if (![...LIVE, ...OPEN].includes(row.status)) return { why: 'row', reason: ROW_WHY[row.status] };
+    if (mates.length) {
+        // Antes de tocar los demás: ¿este se puede pedir con ese usuario?
+        const o = (await pool.query('SELECT form_data FROM orders WHERE id = $1', [orderId])).rows[0];
+        const items = (await pool.query('SELECT id, product_id, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows.filter((i) => isGift(i.product_id));
+        const to = { gameName: target.player, platform: PLATFORMS[target.platform] }, next = items.map((i) => (i.id === row.item_id || mates.some((m) => m.item_id === i.id) ? { ...i, details: { ...i.details, ...to } } : i));
+        const problem = giftProblem(next.find((i) => i.id === row.item_id), o, next);
+        if (problem) return { why: 'problem', reason: problem };
+    }
+    moving.push(...also.map((m) => m.id)); // también el que justo salió mientras se confirmaba: hay que decirlo
+    // Los que esperan en la cola se paran a la vez: si no, los demás volverían a pedirse con el usuario de antes. `who`: si
+    // algo sale mal, siguen contando como «con el usuario equivocado».
+    const live = [row, ...mates].filter((r) => LIVE.includes(r.status)).map((r) => Number(r.id));
+    if (live.length) {
+        const s = (await stopGifts(orderId, live, mates.length ? { who: true } : {})).find((x) => x.id === rowId);
+        if (s && (s.status !== 'held' || s.error)) return { why: 'row', reason: s.error };
         row = { ...row, ...await load(row.id) };
     }
     if (!OPEN.includes(row.status)) return { why: 'row', reason: ROW_WHY[row.status] };
@@ -757,22 +1044,33 @@ export async function retryGift(orderId, rowId, { fix = null, force = false, acc
         if (problem) return { why: 'problem', reason: problem };
         const same = sameGiftTarget({ player: now.user_id, platform: now.server }, giftTarget(it.details, o.form_data));
         // El mismo pedido del panel, si ahí figura como fallido: así nunca hay dos vivos para el mismo regalo.
-        if (now.status === 'failed' && now.supplier_order_id && same) {
+        // (Si allá falló también otro regalo del mismo pedido, este se pide aparte: ver matesFailed. Y si se acaba de parar a los demás para corregirlos, ese pedido ya está cancelado. Con otro precio, el pedido es otro.)
+        if (now.status === 'failed' && now.supplier_order_id && same && !now.info?.mates && !mates.length && now.info?.code !== 'price_changed') {
             await c.query(`UPDATE supplier_orders SET status = 'sending', reason = NULL, finished_at = NULL, alerted_at = NULL, created_at = NOW(), sent_at = NOW(), updated_at = NOW(), wake_at = NOW(), attempts = attempts + 1,
-                                  info = COALESCE(info, '{}'::jsonb) || '{"again": true, "stop": null}'::jsonb WHERE id = $1`, [now.id]);
+                                  info = COALESCE(info, '{}'::jsonb) || '{"again": true, "stop": null, "ownerTold": null, "ownerOk": null}'::jsonb WHERE id = $1`, [now.id]);
             return { queued: 1 };
         }
         const past = (await c.query("SELECT item_id, status FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' ORDER BY id", [orderId])).rows;
-        return { queued: await insertRow(c, o, it, { past, info: { byTeam: true, ...(force ? { force: true } : {}) } }) ? 1 : 0 };
+        const again = async (i, info = {}) => (await insertRow(c, o, i, { past, info: { byTeam: true, ...info } }) ? 1 : 0);
+        let queued = await again(it, force ? { force: true } : {});
+        // Los demás con ese mismo usuario equivocado: solo los que de verdad quedaron parados.
+        for (const m of queued ? mates : []) {
+            const i = items.find((x) => x.id === m.item_id), r = (await c.query(`SELECT s.* FROM supplier_orders s WHERE s.id = $1 AND s.status = 'held' AND ${IS_LAST} FOR UPDATE`, [m.id])).rows[0];
+            if (!r || r.info?.check) continue;
+            await saveTarget(c, o, i.id, target);
+            i.details = { ...i.details, gameName: target.player, platform: PLATFORMS[target.platform] };
+            if (!giftProblem(i, o, items)) queued += await again(i);
+        }
+        return { queued };
     });
     if (out.queued) { notifyOrder(orderId); giftKick(); }
     return out;
 }
 
 /* ── Motor ─────────────────────────────────────────────────────────────────── */
-async function step(row) {
-    if (row.supplier_order_id) return look(row);
-    if (row.status === 'sending') return stepSending(row);
+async function step(row, got) {
+    if (row.supplier_order_id) return look(row, { got });
+    if (row.status === 'sending') return stepSending(row, { got });
     if (row.status === 'queued') return create(row);
     return save(row, { wake_at: null });
 }
@@ -785,9 +1083,10 @@ export async function giftTick() {
         `UPDATE supplier_orders SET wake_at = NOW() + make_interval(secs => $2), attempts = attempts + 1
           WHERE id IN (SELECT id FROM supplier_orders WHERE supplier = 'gift' AND simulated = $1 AND wake_at <= NOW() ORDER BY wake_at LIMIT 8 FOR UPDATE SKIP LOCKED)
       RETURNING *`, [test, LEASE_S]);
+    const got = new Map(); // un pedido del panel con varios regalos se pregunta una sola vez
     await Promise.all(due.rows.map(async (row) => {
         try {
-            await step(row);
+            await step(row, got);
         } catch (err) {
             console.error(`❌ Regalo ${row.reference}:`, err.message);
             await save(row, { wake_at: inSeconds(30) }).catch(() => {});
@@ -818,8 +1117,8 @@ export async function giftOrphans() {
             AND (alerted_at IS NULL OR alerted_at < NOW() - INTERVAL '24 hours') RETURNING *`, [LIVE]);
     for (const row of [...held.rows, ...open.rows]) {
         if ((await pool.query('SELECT status FROM orders WHERE id = $1', [row.order_id])).rows[0]?.status !== 'processing') continue;
-        await alertRow(row, row.status === 'held' ? 'held' : 'slow', row.status === 'held' ? row.reason
-            : `${NO_KEY} y este sigue en su cola: puede salir igual. Míralo allá antes de enviarlo a mano (pedido ${row.reference}).`);
+        await alertGift(row, row.status === 'held' ? 'held' : 'slow', row.status === 'held' ? row.reason
+            : `${NO_KEY} y este sigue en su cola: puede salir igual. Míralo allá antes de enviarlo a mano (pedido ${refOf(row)}).`);
     }
     return held.rows.length + open.rows.length;
 }

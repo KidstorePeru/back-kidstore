@@ -64,7 +64,7 @@ export const getAutoController = async (req, res) => {
             pool.query(
                 `SELECT s.id, s.order_id AS db_id, o.order_id, o.status AS order_status, o.form_data->>'name' AS customer, i.name AS product, s.product_id,
                         s.game, s.unit, i.quantity, s.user_id, s.server, s.player_name, s.package_name, s.status, s.reason, s.charged_usd, s.max_usd,
-                        s.reference, s.supplier_order_id, s.supplier, s.info, s.simulated, s.created_at, s.finished_at,
+                        CASE WHEN s.supplier = 'gift' THEN COALESCE(s.info->>'ref', s.reference) ELSE s.reference END AS reference, s.supplier_order_id, s.supplier, s.info, s.simulated, s.created_at, s.finished_at,
                         NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id) AS last,
                         COALESCE(GREATEST(o.delivered_at, o.refunded_at) > s.created_at, FALSE) AS closed
                    FROM supplier_orders s JOIN orders o ON o.id = s.order_id JOIN order_items i ON i.id = s.item_id
@@ -225,7 +225,8 @@ export const targetAutoController = async (req, res) => {
 export const retryAutoController = async (req, res) => {
     const id = rowId(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
-    const { row, uid, server, force, accept, only } = req.body || {}; // only: 'gifts' | 'buys' (sin row) = solo los regalos o solo las recargas
+    // only: 'gifts' | 'buys' (sin row) = solo los regalos o solo las recargas · all: corregir también los demás regalos con ese mismo usuario
+    const { row, uid, server, force, accept, only, all } = req.body || {};
     if (row !== undefined && !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: WHY.row });
     let fix = null;
     if (uid !== undefined) {
@@ -234,11 +235,11 @@ export const retryAutoController = async (req, res) => {
     }
     try {
         if (row !== undefined && await giftRow(id, row)) {
-            const r = await retryGift(id, row, { fix, force: force === true, accept: Array.isArray(accept) ? accept.filter((a) => typeof a === 'string') : [] });
+            const r = await retryGift(id, row, { fix, force: force === true, all: Array.isArray(all) ? all.filter(Number.isSafeInteger) : all === true, accept: Array.isArray(accept) ? accept.filter((a) => typeof a === 'string') : [] });
             if (r.ask) return res.status(409).json({ success: false, code: 'GIFT_ASK', ...r });
-            if (r.why || !r.queued) return res.status(409).json({ success: false, error: r.reason || GIFT_WHY[r.why] || GIFT_WHY.row });
-            audit('gifts.retry', { order: id, row, ...(fix ? { fix } : {}), ...(force === true ? { force } : {}) });
-            return res.json({ success: true, queued: 1, held: 0 });
+            if (r.why || !r.queued) return res.status(409).json({ success: false, error: [r.reason || GIFT_WHY[r.why] || GIFT_WHY.row, r.note].filter(Boolean).join(' ') });
+            audit('gifts.retry', { order: id, row, ...(fix ? { fix } : {}), ...(force === true ? { force } : {}), ...(r.queued > 1 ? { gifts: r.queued } : {}) });
+            return res.json({ success: true, queued: r.queued, held: 0, ...(r.note ? { note: r.note } : {}) });
         }
         let r = only === 'gifts' ? { why: 'nothing' } : await queueAutoDelivery(id, { retry: true, row: row ?? null, fix });
         if (row === undefined && only !== 'buys') {

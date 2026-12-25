@@ -28,6 +28,7 @@ import { notifyOrder } from './chatBus.js';
 import { alertAdmins } from './adminAlert.js';
 import { GIFT_GAME, giftProblem, giftTarget, giftsOn, isGift, wouldGift } from './giftRules.js';
 import { adminTexts } from './push.js';
+import { dropReceipts, giftReceipts } from './giftReceipt.js';
 
 export const MAX_UNITS = 5;              // más unidades del mismo producto: las revisa el equipo
 const GIVE_UP_MS = 15 * 60_000;          // sin stock o sin poder comprobar el ID: se deja de intentar
@@ -358,7 +359,7 @@ async function tx(fn) {
 export const AUTO_SUMMARY_SQL = `(SELECT json_agg(json_build_object('id', a.id, 'product', a.product_id, 'unit', a.unit, 'status', a.status,
             'reason', a.reason, 'player', a.player_name, 'pack', a.package_name, 'charged', a.charged_usd, 'simulated', a.simulated,
             'at', a.updated_at, 'since', a.created_at, 'item', a.item_id, 'game', a.game, 'uid', a.user_id, 'server', a.server,
-            'supplier', a.supplier, 'reference', CASE WHEN a.supplier = 'gift' THEN a.reference END, 'gift', CASE WHEN a.supplier = 'gift' THEN a.info END) ORDER BY a.item_id, a.unit)
+            'supplier', a.supplier, 'reference', CASE WHEN a.supplier = 'gift' THEN COALESCE(a.info->>'ref', a.reference) END, 'gift', CASE WHEN a.supplier = 'gift' THEN a.info END) ORDER BY a.item_id, a.unit)
           FROM (SELECT DISTINCT ON (so.item_id, so.unit) so.* FROM supplier_orders so WHERE so.order_id = o.id ORDER BY so.item_id, so.unit, so.id DESC) a)`;
 
 const NOW = Symbol('NOW()'); // la hora de la base de datos (la misma con la que se guarda la entrega del pedido)
@@ -881,20 +882,30 @@ export async function spentToday(db = pool, { reserve = true } = {}) {
 
 /* ── Al llegar la recarga ──────────────────────────────────────────────────── */
 
-/** Todo el pedido listo → «Entregado». Una parte → aviso en el chat y el equipo termina el resto. */
-export async function finishOrder(orderId) {
+const finishing = new Map();
+/** Todo el pedido listo → «Entregado». Una parte → aviso en el chat y el equipo termina el resto.
+ *  De uno en uno por pedido: si dos entregas llegan a la vez, la segunda espera y mira cómo quedó. */
+export function finishOrder(orderId) {
+    const turn = (finishing.get(orderId) ?? Promise.resolve()).catch(() => {}).then(() => finishNow(orderId));
+    finishing.set(orderId, turn);
+    const done = () => { if (finishing.get(orderId) === turn) finishing.delete(orderId); };
+    turn.then(done, done);
+    return turn;
+}
+async function finishNow(orderId) {
     const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, delivered_at, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
     if (!o) return;
     const items = (await pool.query('SELECT id, product_id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const rows = (await pool.query('SELECT id, item_id, unit, status, supplier, created_at, info FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const giftItem = (id) => isGift(items.find((it) => it.id === id)?.product_id);
     const claim = async () => (await pool.query(
-        "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id, created_at, finished_at", [orderId])).rows;
+        "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id, created_at, finished_at, info", [orderId])).rows;
     if (o.status !== 'processing') {
         // Alguien cambió el pedido con la compra en curso y la recarga llegó igual. (Si lo entregó este mismo motor, la
         // recarga llegó ANTES de la entrega: no hay nada que avisar.)
         const byHand = o.status === 'delivered';
-        const late = (await claim()).filter((r) => !byHand || r.finished_at > o.delivered_at);
+        // (Un regalo que el equipo envió a mano desde su panel, después de marcarlo aquí, es ese mismo envío: tampoco.)
+        const late = (await claim()).filter((r) => !byHand || (r.finished_at > o.delivered_at && !r.info?.byHand));
         if (late.length) {
             const gift = giftItem(late[0].item_id);
             await alertRow({ order_id: o.id, item_id: late[0].item_id }, 'late', byHand
@@ -914,13 +925,16 @@ export async function finishOrder(orderId) {
     };
     // Se había marcado Entregado con la compra en curso, se reabrió y la recarga llegó igual: pudo recibirla dos veces.
     const warnTwice = async (claimed) => {
-        const r = claimed.find((x) => o.delivered_at && x.created_at < o.delivered_at && x.finished_at > o.delivered_at);
+        const r = claimed.find((x) => o.delivered_at && !x.info?.byHand && x.created_at < o.delivered_at && x.finished_at > o.delivered_at);
         const gift = r && giftItem(r.item_id);
         if (r) await alertRow({ order_id: o.id, item_id: r.item_id }, 'late', `Ya lo habías marcado Entregado antes. Si también ${gift ? 'lo enviaste' : 'la hiciste'} a mano, el cliente ${gift ? 'lo' : 'la'} recibió dos veces.`);
     };
     const missing = items.filter((it) => !done(it));
     if (!missing.length) {
-        const applied = await applyOrderStatus({ id: o.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', auto: true });
+        // La foto «¡REGALO ENVIADO!», si el panel de regalos la da: va con el aviso de entrega.
+        const stored = o.proof_key ? await giftReceipts(o.id) : [];
+        const applied = await applyOrderStatus({ id: o.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', stored, auto: true });
+        if (!applied) dropReceipts(stored);
         await warnTwice(await claim());
         applied?.announce();
         if (applied) console.log(`🤖 Pedido #${o.order_id} entregado solo`);

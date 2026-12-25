@@ -21,6 +21,8 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         now: () => Date.now() + api.skew, skew: 0, secret, hookUrl, calls: [], orders: [], events: [], players: {}, requests: {}, cancelled: 0,
         /** Antes de contestar: ({ method, path, body }) => undefined | { status, json, headers } | 'cut' (corta sin responder) | 'cut-after' (hace el trabajo y no responde) */
         on: null, sendDelay: 0, me: null,
+        /** La foto del comprobante (sus bytes; null = no la da) · cancelar y reintentar solo los objetos que se le digan (false = como antes del 2026-12-25: el pedido completo). */
+        receipt: null, partial: true,
         offers: [
             { offer_id: OFFERS.pico, name: 'Pico de ejemplo', type: 'Pico', price_vbucks: 800, days: 3 },
             { offer_id: OFFERS.traje, name: 'Traje de ejemplo', type: 'Traje', price_vbucks: 1500, days: 5 },
@@ -45,7 +47,8 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
     function delivery(p) {
         const left = p.readyAt ? Math.max(0, p.readyAt - api.now()) : 0;
         const status = p.status === 'waiting_friendship' && !left ? 'ready' : p.status;
-        return { status, ready_at: status === 'waiting_friendship' ? iso(p.readyAt) : null, add_accounts: status === 'not_added' ? ['Tienda0001', 'Tienda0002'] : [], message: {
+        // `owner`: las cuentas que agregó, con su problema (faltan pavos, hay que volver a vincularla…)
+        return { status, needs_owner: !!p.owner, friend_accounts: p.owner ?? p.friends ?? [], ready_at: status === 'waiting_friendship' ? iso(p.readyAt) : null, add_accounts: status === 'not_added' || p.full ? ['Tienda0001', 'Tienda0002'] : [], message: {
             ready: '¡Todo listo! Ya podemos enviarte tu regalo.',
             waiting_friendship: `Ya casi: Fortnite exige 48 horas de amistad antes de regalar. Podremos enviarlo en ${Math.floor(left / H)} h ${Math.floor((left % H) / 60_000)} min.`,
             pending_acceptance: 'Recibimos tu solicitud de amistad: la aceptamos en unos minutos y desde ahí cuentan 48 horas.',
@@ -53,7 +56,8 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
             unavailable: 'Ya somos amigos, pero hoy nuestras cuentas llegaron a su límite. Lo enviaremos apenas se pueda.', unknown: 'Fortnite no respondió. Inténtalo en unos minutos.',
         }[status] };
     }
-    const earliest = (p) => (p.readyAt && p.readyAt > api.now() ? p.readyAt : ['not_added', 'pending_acceptance'].includes(p.status) ? api.now() + 48 * H : api.now());
+    /** `first`: objetos que salen ya, por otra cuenta que sí es su amiga. */
+    const earliest = (p, id) => (p.first?.includes(id) ? api.now() : p.readyAt && p.readyAt > api.now() ? p.readyAt : ['not_added', 'pending_acceptance'].includes(p.status) ? api.now() + 48 * H : api.now());
     function find(body, test) {
         const platform = body.platform || 'epic';
         if (!['epic', 'psn', 'xbl'].includes(platform)) return fail(400, 'invalid_request', 'platform no es válido.');
@@ -64,10 +68,13 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         return p;
     }
 
+    /** Por qué espera un objeto, si no lo dicen ya la prueba (`api.code`) o el propio objeto. */
+    const waitCode = (p) => (p.owner ? (p.owner.some((a) => a.problem === 'vbucks') ? 'no_vbucks' : 'account_unavailable')
+        : { not_added: 'not_added', pending_acceptance: 'pending_acceptance', waiting_friendship: 'waiting_friendship', unavailable: 'no_slots' }[delivery(p).status] ?? '');
     const view = (o) => {
         const { _p, _sig, ...rest } = o;
         const live = o.items.some((i) => ['queued', 'sending'].includes(i.status));
-        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, ...i }) => i), ...(live ? { delivery: delivery(_p()) } : {}) }));
+        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, ...i }) => ({ ...i, waiting_code: i.status === 'queued' ? i.waiting_code ?? api.code?.(i) ?? waitCode(_p()) : '', error_code: i.error_code ?? '', sent_by_hand: !!i.sent_by_hand })), ...(live ? { delivery: delivery(_p()) } : {}) }));
     };
     const settle = (o) => {
         const s = o.items.map((i) => i.status), all = (x) => s.every((v) => v === x);
@@ -112,12 +119,15 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         if (method === 'POST' && path === '/customers/check') {
             const p = find(body, test);
             if (p.json) return p;
-            const from = earliest(p);
             const items = (body.offer_ids ?? []).slice(0, 20).map((id) => {
                 const o = api.offers.find((x) => x.offer_id === id);
                 if (!o) return { offer_id: id, deliverable: false, reason: 'not_in_shop' };
-                const v = offer(o), ok = !v.leaves_at || Date.parse(v.leaves_at) > from;
-                return { ...v, earliest_delivery_at: iso(from), deliverable: ok, ...(ok ? {} : { reason: 'leaves_before_delivery' }) };
+                const v = offer(o), from = earliest(p, id), ok = !v.leaves_at || Date.parse(v.leaves_at) > from;
+                // `eligible`: por objeto, lo que diría Fortnite. Lo que ya se pidió o se envió lo sabe el panel.
+                const has = (st) => api.orders.some((x) => x.test === test && x.player.id === p.id && x.items.some((i) => i.offer_id === id && st.includes(i.status)));
+                const can = !body.check_eligibility ? null : has(['sent']) ? 'already_sent' : has(['queued', 'sending']) ? 'already_queued' : p.eligible?.[id] ?? (test && /yalotiene/i.test(p.name) ? 'already_owned' : 'ok');
+                const no = can && !['ok', 'not_checked'].includes(can) ? can : ok ? '' : 'leaves_before_delivery';
+                return { ...v, earliest_delivery_at: iso(from), deliverable: !no, ...(no ? { reason: no } : {}), ...(can ? { eligibility: can } : {}) };
             });
             return { status: 200, json: { test, player: { id: p.id, name: p.name, platform: p.platform }, ...delivery(p), items, checked_at: iso(api.now()) } };
         }
@@ -129,16 +139,17 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
             if (old) return old._sig === sig ? { status: 200, json: view(old), headers: { 'Idempotent-Replayed': 'true' } } : fail(409, 'external_id_conflict', 'Ese número de pedido ya se usó para otra cosa.');
             const p = find(body, test);
             if (p.json) return p;
-            const from = earliest(p), items = [];
+            const items = [], late = [];
             for (const it of body.items) {
                 const o = api.offers.find((x) => x.offer_id === it.offer_id);
                 if (!o) return fail(409, 'item_not_in_shop', 'Ese objeto ya no está en la tienda.', { offer_id: it.offer_id });
                 const v = offer(o);
                 if (it.expected_price_vbucks != null && it.expected_price_vbucks !== o.price_vbucks) return fail(409, 'price_changed', `El precio de ${o.name} cambió: ahora cuesta ${o.price_vbucks} pavos.`, { offer_id: o.offer_id, price_vbucks: o.price_vbucks });
-                if (v.leaves_at && Date.parse(v.leaves_at) <= from) return fail(409, 'cannot_deliver_in_time', `${o.name} saldrá de la tienda antes de poder enviarlo.`, { offer_id: o.offer_id });
+                if (v.leaves_at && Date.parse(v.leaves_at) <= earliest(p, o.offer_id)) late.push(o.offer_id);
                 items.push({ id: crypto.randomUUID(), offer_id: o.offer_id, name: o.name, image: v.image, price_vbucks: o.price_vbucks, price_cents: it.paid_cents ?? null, status: 'queued', error: '', waiting_reason: '', sent_at: null, sent_from: '',
                     leaves_at: v.leaves_at, cancel_requested: false, needs_check: false, next_attempt_at: iso(api.now()), _at: api.now() + api.sendDelay, _fail: test && /falla/i.test(p.name) });
             }
+            if (late.length) return fail(409, 'cannot_deliver_in_time', 'El objeto sale de la tienda antes de que se pueda enviar (faltan las 48 horas de amistad).', { offer_ids: late, delivery: delivery(p) });
             const o = { id: crypto.randomUUID(), external_id: body.external_id, test, status: 'queued', player: { id: p.id, name: p.name, platform: p.platform }, items, created_at: iso(api.now()), _sig: sig, _p: () => { const q = player(body.player_name ?? p.name, p.platform, test); return q && q !== 'ambiguous' ? q : p; } };
             api.orders.push(o);
             return { status: 201, json: view(o) };
@@ -147,20 +158,30 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
             const list = api.orders.filter((o) => o.test === test && (!query.get('external_id') || o.external_id === query.get('external_id')));
             return { status: 200, json: { orders: [...list].reverse().map(view) } };
         }
+        if (method === 'GET' && path === '/receipt' && api.receipt) {
+            const list = (query.get('order_ids') || '').split(',').filter(Boolean).map((id) => api.orders.find((x) => x.id === id && x.test === test));
+            if (!list.length || list.some((o) => !o)) return fail(404, 'not_found', 'No existe.', { order_id: 'x' });
+            if (new Set(list.map((o) => o.player.id)).size > 1) return fail(409, 'different_players', 'Son de jugadores distintos.');
+            if (list.some((o) => !o.items.some((i) => i.status === 'sent'))) return fail(409, 'not_sent', 'Todavía no se envió nada.');
+            return { status: 200, bytes: api.receipt, headers: { 'Content-Type': 'image/jpeg' } };
+        }
         const m = /^\/orders\/([^/]+)(?:\/(cancel|retry))?$/.exec(path);
         const o = m && api.orders.find((x) => x.id === m[1] && x.test === test);
         if (!o) return fail(404, 'not_found', 'No existe.');
         if (method === 'GET' && !m[2]) return { status: 200, json: view(o) };
+        const named = (i) => !api.partial || !body.offer_ids || body.offer_ids.includes(i.offer_id);
         if (m[2] === 'cancel') {
-            const queued = o.items.filter((i) => i.status === 'queued'), sending = o.items.filter((i) => i.status === 'sending');
+            const queued = o.items.filter((i) => i.status === 'queued' && named(i)), sending = o.items.filter((i) => i.status === 'sending' && named(i));
+            if (api.partial && body.offer_ids && !queued.length && !sending.length && o.items.some((i) => ['failed', 'cancelled'].includes(i.status) && named(i))) { for (const i of o.items) if (i.status === 'failed' && named(i)) i.status = 'cancelled'; settle(o); return { status: 200, json: { ...view(o), cancelled: 0, in_progress: 0 } }; }
             if (!queued.length && !sending.length) return fail(409, 'nothing_to_cancel', 'No hay nada que cancelar.');
             for (const i of queued) i.status = 'cancelled';
+            for (const i of o.items) if (i.status === 'failed' && named(i)) i.status = 'cancelled'; // el panel cancela también los que ya fallaron
             for (const i of sending) i.cancel_requested = true;
             settle(o);
             for (const i of queued) void emit('order.item.cancelled', o, i);
             return { status: 200, json: { ...view(o), cancelled: queued.length, in_progress: sending.length } };
         }
-        const failed = o.items.filter((i) => i.status === 'failed');
+        const failed = o.items.filter((i) => i.status === 'failed' && named(i));
         if (!failed.length) return fail(409, 'nothing_to_retry', 'No hay nada que reintentar.');
         for (const i of failed) Object.assign(i, { status: 'queued', error: '' });
         settle(o);
@@ -174,9 +195,9 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         let body = {};
         try { body = raw ? JSON.parse(raw) : {}; } catch { /* abajo */ }
         const key = String(req.headers.authorization || '').replace(/^Bearer /, '');
-        const call = { method: req.method, path: url.pathname, body, key };
+        const call = { method: req.method, path: url.pathname, query: url.searchParams, body, key };
         api.calls.push(call);
-        const send = ({ status, json, headers = {} }) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers }); res.end(JSON.stringify(json)); };
+        const send = ({ status, json, bytes, headers = {} }) => { if (bytes) { res.writeHead(status, headers); return res.end(bytes); } res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers }); res.end(JSON.stringify(json)); };
         if (!/^ks_(test|live)_/.test(key)) return send(fail(401, 'unauthorized', 'Falta la clave o no es válida.'));
         const special = await api.on?.(call);
         if (special === 'cut') return req.socket.destroy();
@@ -188,7 +209,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
     api.url = `http://127.0.0.1:${server.address().port}`;
     api.fail = fail;
     api.close = () => new Promise((r) => { server.closeAllConnections(); server.close(r); });
-    api.reset = () => Object.assign(api, { skew: 0, calls: [], orders: [], events: [], players: {}, on: null, sendDelay: 0, me: null, offers: api.offers.map(({ leaves: _l, ...o }) => o) });
+    api.reset = () => Object.assign(api, { skew: 0, calls: [], orders: [], events: [], players: {}, on: null, sendDelay: 0, me: null, receipt: null, partial: true, code: null, offers: api.offers.map(({ leaves: _l, ...o }) => o) });
     return api;
 }
 

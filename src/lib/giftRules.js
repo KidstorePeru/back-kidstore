@@ -78,8 +78,10 @@ export async function giftsGoAlone(orderId, db = pool) {
 
 const FRIEND_MS = 48 * 3600_000;
 /** ¿El objeto sale de la tienda antes de poder enviárselo? Con la amistad hecha manda la fecha del panel; si todavía falta,
- *  las 48 horas contarían desde ahora. Sin las dos fechas no se sabe: false. Igual que front/src/lib/autoOrders.ts. */
-export function tooLate({ friend, readyAt, leaves } = {}, now = Date.now()) {
+ *  las 48 horas contarían desde ahora. Sin las dos fechas no se sabe: false. `goes`: el pedido lleva varios y este sale ya (la
+ *  amistad que falta es para otro). Igual que front/src/lib/autoOrders.ts. */
+export function tooLate({ friend, readyAt, leaves, goes } = {}, now = Date.now()) {
+    if (goes) return false;
     const from = friend === 'waiting_friendship' ? Date.parse(readyAt ?? '') : ['not_added', 'pending_acceptance'].includes(friend) ? now + FRIEND_MS : NaN;
     return from >= Date.parse(leaves ?? '');
 }

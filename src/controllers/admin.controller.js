@@ -14,6 +14,7 @@ import { changedSince, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus
 import { applyOrderStatus } from '../lib/orderStatus.js';
 import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, deliversAlone, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
 import { queueGifts, releaseGifts } from '../lib/gifts.js';
+import { giftReceipts } from '../lib/giftReceipt.js';
 import { giftReady } from '../lib/giftApi.js';
 import { isOpenNow } from '../lib/hours.js';
 import { supplierMode } from '../lib/eyad.js';
@@ -420,6 +421,8 @@ export const adminUpdateStatusController = async (req, res) => {
       if (auto === 'queued') return conflict('AUTO_QUEUED', 'Todavía falta comprar sola una recarga de este pedido. Si lo marcas Entregado ahora, esa recarga se anula y el cliente no la recibe.');
     }
 
+    // Entregado a mano sin adjuntar nada: si el pedido llevaba regalos que salieron solos, su foto va con el aviso.
+    if (status === 'delivered' && before.status !== 'delivered' && before.proof_key && !stored.length) stored = await giftReceipts(id);
     // Con la tienda cerrada los avisos dicen «apenas abramos», salvo que todo el pedido se entregue solo (a cualquier hora).
     const alone = status === 'processing' && !isOpenNow() && await deliversAlone(id).catch(() => false);
     // onlyFrom: si justo cambió (otro administrador o una entrega automática), no se pisa ni se avisa dos veces.
@@ -429,7 +432,7 @@ export const adminUpdateStatusController = async (req, res) => {
       quiet: status === 'cancelled' && req.body?.notify === false, alone,
       // Rechazado, mandó otra captura y tampoco vale: se rechaza otra vez en un solo paso.
       again: status === 'rejected' && before.status === 'rejected' && !!before.new_proof_at });
-    if (!applied) return await raced();
+    if (!applied) return await raced(); // las capturas guardadas se borran ahí
     const { order, changed, announce } = applied;
     announce();
     // Pago confirmado: lo que se entrega solo (por ID del jugador) se pide ahora. Aquí solo se anota (la compra va aparte):

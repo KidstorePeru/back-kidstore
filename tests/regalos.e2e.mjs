@@ -11,7 +11,8 @@ import { OFFERS, startGiftApi } from './regalosApi.mjs';
 import { signGift } from '../src/lib/giftHook.js';
 import { b64, jpg } from './imagen.mjs';
 
-const PORT = 5447, WEB = 3947, URL = `http://localhost:${WEB}`, SECRET = 'whsec_de_prueba_1', H = 3600_000;
+// KS_SLOT: para correr una parte de las pruebas a la vez que otra (--test-name-pattern) sin pisarse los puertos.
+const SLOT = Number(process.env.KS_SLOT) || 0, PORT = 5447 + SLOT, WEB = 3947 + SLOT, URL = `http://localhost:${WEB}`, SECRET = 'whsec_de_prueba_1', H = 3600_000;
 const dir = mkdtempSync(join(tmpdir(), 'ks-reg-pg-')), MAIL = mkdtempSync(join(tmpdir(), 'ks-reg-mail-'));
 for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD|KIDSTORE_)/.test(k)) delete process.env[k];
 const api = await startGiftApi({ secret: SECRET, hookUrl: `${URL}/webhooks/regalos` });
@@ -81,6 +82,9 @@ async function run(steps = 3) {
 }
 const last = async (id) => (await rows(id)).at(-1);
 const settled = (id, status) => until(async () => { const r = await last(id); return r?.status === status && r; });
+const again = (id, row, o = {}) => post(`/admin/auto/orders/${id}/retry`, { row: Number(row.id), ...o }, { admin: true });
+/** Confirma el pago y espera a que todos sus regalos estén en la cola del panel. */
+const both = async (id) => { await move(id, 'processing'); return until(async () => { const rs = await rows(id); return rs.length > 1 && rs.every((r) => r.status === 'processing') && rs; }); };
 const made = () => api.calls.filter((c) => c.method === 'POST' && c.path === '/orders');
 
 /* ── Antes de cobrar ── */
@@ -259,7 +263,7 @@ test('cada «no» de la API queda para el equipo con un motivo claro', async () 
             : path === '/customers/check' ? { status: 200, json: { status: 'not_added', items: [{ offer_id: OFFERS.pico, deliverable: false, reason: 'leaves_before_delivery' }] } } : undefined);
         const id = await order();
         await move(id, 'processing');
-        await until(async () => ['held'].includes((await last(id))?.status) || !(await run(1)));
+        await until(async () => ['held'].includes((await last(id))?.status) || (await run(1), false));
         assert.equal((await last(id)).status, 'held', code);
         assert.match((await last(id)).reason, reason, code);
         assert.equal(await state(id), 'processing');
@@ -304,22 +308,27 @@ test('lo confirmado después de que cambió la tienda no se pide', async () => {
     api.offers.push({ offer_id: OFFERS.pico, name: 'Pico de ejemplo', type: 'Pico', price_vbucks: 800, days: 3 });
 });
 
-test('dos objetos: cada uno con su número; el que falla no arrastra al otro', async () => {
+test('dos regalos del mismo pedido van en un solo pedido del panel; el que falla no arrastra al otro', async () => {
     const id = await order([gift('pico'), gift('gesto')]);
-    await move(id, 'processing');
-    await until(() => api.orders.length === 2);
-    await until(async () => (await rows(id)).every((r) => r.status === 'processing'));
-    await api.finish(api.orders.find((o) => o.items[0].offer_id === OFFERS.pico), null, 'sent');
-    await api.finish(api.orders.find((o) => o.items[0].offer_id === OFFERS.gesto), null, 'failed');
+    await both(id);
+    const [o] = api.orders, [a, b] = await rows(id);
+    assert.equal(api.orders.length, 1);
+    assert.deepEqual(o.items.map((i) => [i.offer_id, i.price_vbucks, i.price_cents]), [[OFFERS.pico, 800, 1040], [OFFERS.gesto, 500, 650]]);
+    assert.deepEqual([o.external_id, a.supplier_order_id, b.supplier_order_id], [a.reference, o.id, o.id]);
+    assert.notEqual(a.reference, b.reference);
+    // Quien mire cualquiera de los dos en el panel ve el número con que de verdad están allá.
+    const seen = (await call(`/admin/orders?ids=${id}`, { admin: true })).orders[0].auto;
+    assert.deepEqual(seen.map((r) => r.reference), [o.external_id, o.external_id]);
+    await api.finish(o, OFFERS.pico, 'sent');
+    await api.finish(o, OFFERS.gesto, 'failed');
     await until(async () => (await last(id)).status === 'failed');
     assert.deepEqual((await rows(id)).map((r) => r.status), ['completed', 'failed']);
     assert.equal(await state(id), 'processing');
-    await until(() => alerts().some((a) => /Un regalo no salió/.test(a)));
+    await until(() => alerts().some((x) => /Un regalo no salió/.test(x)));
     // Reintentar usa el MISMO pedido del panel (nunca dos vivos a la vez).
-    const r = await post(`/admin/auto/orders/${id}/retry`, { row: Number((await last(id)).id) }, { admin: true });
-    assert.equal(r.queued, 1);
+    assert.equal((await again(id, await last(id))).queued, 1);
     await settled(id, 'processing');
-    assert.equal(api.orders.length, 2);
+    assert.equal(api.orders.length, 1);
     assert.ok(api.calls.some((c) => c.path.endsWith('/retry')));
     await api.work();
     await until(async () => (await state(id)) === 'delivered');
@@ -400,7 +409,7 @@ test('dos objetos que salen en días distintos: el que ya no llega no esconde la
     const page = async () => (await call(`/orders/track/${token}/messages`)).gift[0];
     await move(id, 'processing');
     await until(async () => (await rows(id)).filter((r) => r.status === 'processing').length === 2);
-    const far = Date.now() + 5 * 24 * H, [one, two] = (await rows(id)).map((r) => api.orders.find((o) => o.external_id === r.reference).items[0]);
+    const far = Date.now() + 5 * 24 * H, [one, two] = api.orders[0].items;
     one.leaves_at = new Date(Date.now() + 47 * H).toISOString(); two.leaves_at = new Date(far).toISOString();
     await run(2);
     let g = await page();
@@ -612,12 +621,12 @@ test('la hoja de reembolso trae TODOS los avisos a la vez, antes de devolver el 
         const id = await order([gift('pico'), gift('gesto')]);
         await move(id, 'processing');
         await until(async () => (await rows(id)).filter((r) => r.status === 'processing').length === 2);
-        const [a, b] = api.orders.slice(i * 2);
-        await api.finish(a, null, 'sent');
+        const o = api.orders[i], b = o.items[1];
+        await api.finish(o, OFFERS.pico, 'sent');
         await until(async () => (await rows(id)).some((r) => r.status === 'completed'));
-        if (ask === 'gift_check') { b.items[0].needs_check = true; await api.finish(b, null, 'failed'); await until(async () => (await rows(id)).some((r) => r.status === 'held')); }
+        if (ask === 'gift_check') { b.needs_check = true; await api.finish(o, OFFERS.gesto, 'failed'); await until(async () => (await rows(id)).some((r) => r.status === 'held')); }
         if (ask === 'gift_unknown') api.on = () => 'cut';
-        if (ask === 'gift_sending') b.items[0].cancel_requested = true;
+        if (ask === 'gift_sending') b.cancel_requested = true;
         const r = await call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true });
         assert.deepEqual([r.ask, r.asks.map((x) => x.ask), r.waiting], ['gift_sent', ['gift_sent', ask], 0]);
         assert.ok(r.asks.every((x) => x.title && x.error && x.confirm));
@@ -627,10 +636,10 @@ test('la hoja de reembolso trae TODOS los avisos a la vez, antes de devolver el 
 });
 
 test('se cancela el pedido justo cuando el motor empieza a pedir el otro regalo: no queda ninguno suelto', async () => {
-    api.players = { Ana: { status: 'not_added' } };
+    api.players = { Ana: { status: 'not_added' }, Beto: { status: 'not_added' } };
     let full = true;
     api.on = ({ method, path, body }) => (full && method === 'POST' && path === '/orders' && body.items[0].offer_id === OFFERS.gesto ? { status: 409, json: { error: { code: 'shop_limit', message: 'Hay muchos en cola.' } } } : undefined);
-    const id = await order([gift('pico'), gift('gesto')]);
+    const id = await order([gift('pico'), gift('gesto', 'Beto')]);
     await move(id, 'processing');
     await until(async () => { const rs = await rows(id); return rs[0]?.status === 'processing' && rs[1]?.reason; });
     full = false;
@@ -714,6 +723,799 @@ test('usuario equivocado: se corrige antes de confirmar, tras el error y tambié
     assert.deepEqual(api.orders.map((o) => [o.player.name, o.status]), [['Bien', 'cancelled'], ['Otra', 'queued']]);
     const d = (await pool.query('SELECT details FROM order_items WHERE id = $1', [item[0]])).rows[0].details;
     assert.deepEqual([d.gameName, d.platform], ['Otra', 'Epic Games']);
+});
+
+/* ── Varios regalos en un mismo pedido del panel ── */
+const FULL = ['pico', 'gesto'];
+test('juntos por jugador: un pedido del panel para cada uno, y se entrega cuando llega todo', async () => {
+    const id = await order([gift('pico'), gift('traje', 'Beto'), gift('gesto', 'ana'), gift('hoy')]);
+    await both(id);
+    assert.deepEqual(api.orders.map((o) => [o.player.name, o.items.length]).sort(), [['Ana', 3], ['Beto', 1]]);
+    assert.equal(new Set((await rows(id)).map((r) => r.reference)).size, 4);
+    // Con avisos o sin ellos, los tres se preguntan de una sola vez.
+    api.calls.length = 0;
+    await run(1);
+    assert.equal(api.calls.filter((c) => c.method === 'GET' && c.path.startsWith('/orders/')).length, 2);
+    await api.work();
+    await until(async () => (await state(id)) === 'delivered');
+    assert.equal(made().length, 0, 'nada se volvió a pedir');
+    assert.equal((await rows(id)).filter((r) => r.status === 'completed').length, 4);
+});
+
+test('el panel rechaza un objeto: ese queda para el equipo y el otro sale igual', async () => {
+    const no = {
+        item_not_in_shop: [{ offer_id: OFFERS.pico }, /ya no está en la tienda/], price_changed: [{ offer_id: OFFERS.pico, price_vbucks: 900 }, /está cambiando/],
+        cannot_deliver_in_time: [{ offer_ids: [OFFERS.pico] }, /Sale de la tienda antes/], invalid_request: [{}, /no aceptó el regalo/],
+    };
+    for (const [code, [details, reason]] of Object.entries(no)) {
+        await pool.query('TRUNCATE orders, supplier_orders RESTART IDENTITY CASCADE');
+        G.clearGiftCache(); api.orders.length = 0;
+        api.on = ({ method, path, body }) => (method === 'POST' && path === '/orders' && body.items.some((i) => i.offer_id === OFFERS.pico) ? api.fail(code === 'invalid_request' ? 400 : 409, code, 'Texto de la API.', details)
+            : path === '/customers/check' ? { status: 200, json: { status: 'waiting_friendship', items: [{ offer_id: OFFERS.pico, deliverable: false, reason: 'leaves_before_delivery' }] } } : undefined);
+        const id = await order(FULL.map((k) => gift(k)));
+        await move(id, 'processing');
+        await until(async () => { const rs = await rows(id); return (rs[0]?.status === 'held' && rs[1].status === 'processing') || (await run(1), false); });
+        const [a, b] = await rows(id);
+        assert.deepEqual([code, a.status, b.status, api.orders.length, api.orders[0]?.items.map((i) => i.offer_id)], [code, 'held', 'processing', 1, [OFFERS.gesto]]);
+        assert.match(a.reason, reason, code);
+    }
+});
+
+test('detener uno de dos: el otro sigue, aunque el panel cancele el pedido completo', async () => {
+    for (const partial of [false, true]) {
+        api.players = { Ana: { status: 'not_added' } };
+        api.partial = partial; api.orders.length = 0;
+        const id = await order(FULL.map((k) => gift(k)));
+        const [a] = await both(id);
+        await pool.query("UPDATE supplier_orders SET created_at = NOW() - INTERVAL '40 hours' WHERE order_id = $1", [id]); // llevaba tiempo esperando
+        await pool.query("UPDATE supplier_config SET value = '{\"on\": false}' WHERE key = 'gifts'"); // y apagado: ya estaba pedido
+        const before = alerts().length;
+        const r = await post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true });
+        assert.deepEqual([r.http, r.stopped], [200, 1]);
+        await until(async () => (await rows(id))[1].status === 'processing' && (partial || api.orders.length === 2));
+        await run(2);
+        const [x, y] = await rows(id);
+        assert.deepEqual([x.status, x.reason, y.status], ['held', 'Lo detuviste: ya no saldrá solo.', 'processing']);
+        assert.deepEqual(api.orders.map((o) => o.items.map((i) => i.status)), partial ? [['cancelled', 'queued']] : [['cancelled', 'cancelled'], ['queued']]);
+        assert.equal(api.orders.at(-1).items.at(-1).offer_id, OFFERS.gesto);
+        assert.equal(new Set(api.orders.map((o) => o.external_id)).size, api.orders.length);
+        assert.equal(alerts().length, before, 'nadie recibe un aviso por eso');
+        // Y se le puede volver a enviar el que se detuvo.
+        assert.equal((await again(id, x)).queued, 1);
+        await until(async () => (await last(id)).status === 'processing');
+        await pool.query("UPDATE supplier_config SET value = '{\"on\": true}' WHERE key = 'gifts'");
+        api.players.Ana = { status: 'ready' };
+        await api.work();
+        await until(async () => (await state(id)) === 'delivered');
+    }
+});
+
+test('detenerlos todos, cancelar o reembolsar: ninguno se vuelve a pedir, ni con el motor en marcha', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const acts = {
+        stop: (id) => post(`/admin/gifts/orders/${id}/stop`, {}, { admin: true }), refunded: (id) => refund(id), cancelled: (id) => move(id, 'cancelled'),
+        delivered: (id) => move(id, 'delivered', { accept: ['gift_waiting'] }),
+    };
+    for (const [what, act] of Object.entries(acts)) {
+        const id = await order([...FULL, 'traje'].map((k) => gift(k))), num = n;
+        await both(id);
+        const made0 = made().length;
+        api.on = ({ path }) => (path.startsWith('/orders/') ? sleep(60) : undefined);
+        const spin = setInterval(() => { void pool.query('UPDATE supplier_orders SET wake_at = NOW() WHERE order_id = $1 AND wake_at IS NOT NULL', [id]).then(() => G.giftKick()); }, 150);
+        const r = await act(id);
+        clearInterval(spin); api.on = null;
+        assert.equal(r.http, 200, `${what}: ${JSON.stringify(r)}`);
+        await run(3);
+        assert.deepEqual([what, (await rows(id)).map((x) => x.status), made().length - made0], [what, Array(3).fill(what === 'stop' ? 'held' : 'cancelled'), 0]);
+        assert.ok(api.orders.at(-1).items.every((i) => i.status === 'cancelled'), what);
+        assert.ok(!alerts().some((a) => a.includes(`#${num} `)), `${what}: sin avisos`);
+    }
+});
+
+test('sin respuesta al pedir dos: la repetición es idéntica, y si uno se detiene ya no se repite con él', async () => {
+    let mode = 'cut';
+    api.on = ({ method, path }) => (method === 'POST' && path === '/orders' && mode ? mode : undefined);
+    const id = await order(FULL.map((k) => gift(k)));
+    await move(id, 'processing');
+    await until(async () => made().length === 1 && (await rows(id)).every((r) => r.info.unsure));
+    await run(1);
+    assert.equal(new Set(made().map((c) => JSON.stringify(c.body))).size, 1);
+    assert.equal(made().length, 2, 'una sola petición por vuelta para los dos');
+    const [a] = await rows(id), stop = () => post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true });
+    assert.equal((await stop()).http, 409, 'aún podría estar llegando');
+    mode = '';
+    await run(2);
+    assert.equal(made().length, 2, 'no se repite con el que se detuvo');
+    await pool.query(`UPDATE supplier_orders SET info = info || jsonb_build_object('posted', NOW() - INTERVAL '2 minutes') WHERE order_id = $1`, [id]);
+    await run(3);
+    const [x, y] = await rows(id);
+    assert.deepEqual([x.status, y.status, api.orders.map((o) => o.items.map((i) => i.offer_id))], ['held', 'processing', [[OFFERS.gesto]]]);
+    assert.equal(api.orders[0].external_id, made()[0].body.external_id, 'mismo número: el panel notaría la petición vieja');
+});
+
+test('el pedido de dos entró sin respuesta y uno se detuvo: se cancela allá y el otro se pide de nuevo', async () => {
+    let first = true;
+    api.partial = false; // un panel que cancela el pedido completo
+    api.players = { Ana: { status: 'not_added' } };
+    api.on = ({ method, path }) => { if (method === 'POST' && path === '/orders' && first) { first = false; return 'cut-after'; } };
+    const id = await order(FULL.map((k) => gift(k)));
+    await move(id, 'processing');
+    await until(async () => { const rs = await rows(id); return rs.length === 2 && rs.every((r) => r.info.unsure); });
+    const [a] = await rows(id);
+    assert.equal((await post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true })).http, 200);
+    await until(async () => api.orders.length === 2 && (await rows(id))[1].status === 'processing');
+    assert.deepEqual(api.orders.map((o) => o.items.map((i) => [i.offer_id, i.status])), [[[OFFERS.pico, 'cancelled'], [OFFERS.gesto, 'cancelled']], [[OFFERS.gesto, 'queued']]]);
+    assert.equal((await rows(id))[0].status, 'held');
+});
+
+test('fallaron los dos: reintentar uno no vuelve a enviar el otro', async () => {
+    const id = await order(FULL.map((k) => gift(k)));
+    await both(id);
+    for (const k of FULL) await api.finish(api.orders[0], OFFERS[k], 'failed', k === 'gesto' ? { needs_check: true } : {});
+    await until(async () => (await rows(id)).every((r) => ['failed', 'held'].includes(r.status)));
+    assert.equal((await again(id, (await rows(id))[0])).queued, 1);
+    await settled(id, 'processing');
+    assert.ok(!api.calls.some((c) => c.path.endsWith('/retry')));
+    assert.deepEqual(api.orders.map((o) => o.items.map((i) => [i.offer_id, i.status])), [[[OFFERS.pico, 'failed'], [OFFERS.gesto, 'failed']], [[OFFERS.pico, 'queued']]]);
+});
+
+test('usuario equivocado en los dos: con «también los demás» salen juntos; sin eso, solo el elegido', async () => {
+    api.players = { Mal: null, Bien: { status: 'not_added' }, Otra: { status: 'not_added' } };
+    const id = await order(FULL.map((k) => gift(k, 'Mal'))), num = n;
+    await move(id, 'processing');
+    await until(async () => (await rows(id)).filter((r) => r.status === 'held').length === 2);
+    await sleep(120);
+    assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 1, 'un solo aviso por lo mismo');
+    assert.equal((await again(id, (await rows(id))[0], { uid: 'Bien', server: 'epic', all: true })).queued, 2);
+    await until(async () => (await rows(id)).filter((r) => r.status === 'processing').length === 2);
+    assert.deepEqual(api.orders.map((o) => [o.player.name, o.items.length]), [['Bien', 2]]);
+    // Ya en la cola: se corrige solo uno, y el otro sigue con el usuario que tenía.
+    const live = async () => (await rows(id)).filter((r) => r.status === 'processing');
+    assert.equal((await again(id, (await live())[0], { uid: 'Otra', server: 'epic' })).queued, 1);
+    await until(async () => (await live()).length === 2 && api.orders.length === 3);
+    assert.deepEqual((await live()).map((r) => [r.product_id, r.user_id]).sort(), [[OFFERS.gesto, 'Bien'], [OFFERS.pico, 'Otra']].sort());
+    // Y ahora los dos, desde la cola: vuelven a quedar en un solo pedido.
+    api.players.Final = { status: 'not_added' };
+    const g = (await live()).find((r) => r.product_id === OFFERS.gesto);
+    assert.equal((await again(id, g, { uid: 'Otra', server: 'epic', all: true })).queued, 1);
+    await until(async () => (await live()).length === 2 && (await live()).every((r) => r.user_id === 'Otra'));
+    assert.equal((await again(id, (await live())[0], { uid: 'Final', server: 'epic', all: true })).queued, 2);
+    await until(async () => (await live()).length === 2 && api.orders.at(-1).player.name === 'Final');
+    assert.deepEqual(api.orders.at(-1).items.map((i) => i.offer_id).sort(), [OFFERS.pico, OFFERS.gesto].sort());
+    assert.ok(api.orders.slice(0, -1).every((o) => o.status === 'cancelled'));
+});
+
+test('ya es amigo, pero sin cupo hoy: no molesta al equipo, y al cliente se le dice si de verdad va a esperar', async () => {
+    api.players = { Ana: { status: 'unavailable' } };
+    const id = await order(FULL.map((k) => gift(k))), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `));
+    await both(id); await run(2);
+    assert.equal((await chat(id)).filter((m) => m.meta?.auto === 'gift_wait').length, 0);
+    await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '15 minutes'");
+    await run(3); await sleep(120);
+    assert.equal(mine().length, 0);
+    const said = (await chat(id)).filter((m) => m.meta?.auto === 'gift_wait');
+    assert.equal(said.length, 1); assert.match(said[0].body, /en este momento no podemos enviarte/);
+});
+
+/* ── Lo que el panel sabe hacer desde el 2026-12-25 ── */
+test('API nueva: le falta algo que solo hace el dueño: se entera ya y otra vez cuando toca enviarlo; el cliente, nunca', async () => {
+    const low = (friendship) => [{ name: 'Tienda0001', friendship, ready_at: null, problem: 'vbucks', missing_vbucks: 1500 }, { name: 'Tienda0002', friendship: 'pending', ready_at: null, problem: '', missing_vbucks: 0 }];
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: Date.now() + 30 * H, owner: low('waiting') } };
+    const id = await order(FULL.map((k) => gift(k))), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `));
+    await both(id); await until(() => mine().length); await run(3); await sleep(120);
+    assert.equal(mine().length, 1); assert.match(mine()[0], /Regalo por revisar.*Sale solo .*, pero antes te toca recargar 1,500 pavos en Tienda0001\./);
+    api.players = { Ana: { status: 'unavailable', owner: low('complete') } };
+    await run(3); await until(() => mine().length === 2); await run(2); await sleep(120);
+    assert.equal(mine().length, 2); assert.match(mine()[1], /Te toca recargar 1,500 pavos en Tienda0001\. Sigue en la cola y sale solo apenas lo hagas: no lo envíes a mano\./);
+    assert.equal((await last(id)).info.owner, 'recargar 1,500 pavos en Tienda0001');
+    const seen = JSON.stringify([await chat(id), await call(`/orders/track/token_de_prueba_${num}`), await call(`/orders/track/token_de_prueba_${num}/messages`), await post(`/orders/track/token_de_prueba_${num}/gift`, {})]);
+    assert.doesNotMatch(seen, /recargar|1,?500 pavos en|missing|owner/i);
+    // Se recargó: ya no hay nada pendiente.
+    api.players = { Ana: { status: 'ready' } };
+    await run(2);
+    assert.equal((await last(id)).info.owner, null); assert.equal(mine().length, 2);
+});
+
+test('API nueva: antes de cobrar se mira si ya lo tiene, si va en camino o si no acepta regalos; después de comprar, no', async () => {
+    api.players = { Ana: { status: 'ready', eligible: { [OFFERS.pico]: 'already_owned', [OFFERS.gesto]: 'not_checked' } }, Beto: { status: 'ready', eligible: { [OFFERS.pico]: 'gifts_disabled' } } };
+    const asked = () => api.calls.filter((c) => c.path === '/customers/check').map((c) => c.body.check_eligibility === true);
+    assert.deepEqual((await check('Ana', [OFFERS.pico, OFFERS.gesto, OFFERS.traje])).items.map((i) => [i.ok, i.reason]), [[false, 'owned'], [true, undefined], [true, undefined]]);
+    assert.deepEqual((await check('Beto')).items.map((i) => [i.ok, i.reason]), [[false, 'off']]);
+    assert.deepEqual(asked(), [true, true]);
+    api.players = { Carla: { status: 'waiting_friendship', readyAt: Date.now() + 9 * H } }; api.calls.length = 0;
+    const id = await order([gift('pico', 'Carla')]), num = n;
+    const page = await post(`/orders/track/token_de_prueba_${num}/gift`, {});
+    assert.equal(page.gift[0].status, 'waiting_friendship');
+    await move(id, 'processing'); await settled(id, 'processing');
+    await post(`/orders/track/token_de_prueba_${num}/gift`, { refresh: true });
+    assert.deepEqual(asked(), [false, false], 'su propio pedido no puede salir como «ya va en camino»');
+    assert.deepEqual((await check('Carla')).items.map((i) => [i.ok, i.reason]), [[false, 'coming']]);
+});
+
+test('API nueva: quedó en duda y el panel lo aclara sin avisar: no llegó, el equipo se entera y se reenvía sin preguntas', async () => {
+    const id = await order(), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `));
+    await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true });
+    const held = await settled(id, 'held');
+    assert.ok(held.info.check && held.wake_at > new Date(), 'se sigue mirando');
+    assert.equal((await again(id, held)).ask, 'gift_check');
+    await until(() => mine().length);
+    api.orders[0].items[0].needs_check = false; // sin webhook
+    await run(1); await until(() => mine().length === 2); await run(2); await sleep(80);
+    const now = await last(id);
+    assert.deepEqual([now.status, now.info.check, now.wake_at], ['held', false, null]); assert.match(now.reason, /^No le llegó: tu panel lo comprobó/);
+    assert.equal(mine().length, 2); assert.match(mine()[1], /No le llegó: tu panel lo comprobó.*Puedes enviarlo otra vez/);
+    assert.equal((await again(id, now)).queued, 1);
+});
+
+test('API nueva: en duda y al final sí llegó, o ya estaba Entregado y no llegó', async () => {
+    const a = await order(); await move(a, 'processing'); await settled(a, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true }); await settled(a, 'held');
+    await api.finish(api.orders[0], null, 'sent', { needs_check: false, quiet: true });
+    await run(1);
+    assert.equal(await until(async () => (await state(a)) === 'delivered'), true);
+    const b = await order([gift('traje', 'Beto')]), num = n; await move(b, 'processing'); await settled(b, 'processing');
+    await api.finish(api.orders[1], null, 'failed', { needs_check: true }); await settled(b, 'held');
+    assert.equal((await move(b, 'delivered')).http, 200);
+    api.orders[1].items[0].needs_check = false;
+    await run(1);
+    assert.match(await until(() => alerts().find((x) => x.includes(`#${num} `) && /comprobó que este regalo no le llegó/.test(x))), /Ya lo marcaste Entregado/);
+});
+
+test('API nueva: en la cola y en duda, devolver el dinero pregunta antes', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    api.orders[0].items[0].needs_check = true;
+    const r = await refund(id);
+    assert.deepEqual([r.http, r.ask], [409, 'gift_check']); assert.match(r.error, /Tu panel lo está comprobando/);
+    assert.equal(api.orders[0].items[0].status, 'queued', 'no se cancela sin aceptarlo');
+});
+
+test('API nueva: enviado a mano desde el panel: el pedido se entrega solo, y si aquí ya estaba marcado no hay aviso falso', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'sent', { sent_by_hand: true });
+    await until(async () => (await state(id)) === 'delivered');
+    assert.equal((await last(id)).info.byHand, true);
+    const two = await order(FULL.map((k) => gift(k))), num = n; await both(two);
+    await api.finish(api.orders[1], OFFERS.pico, 'failed'); const [bad] = await until(async () => { const rs = await rows(two); return rs[0].status === 'failed' && rs; });
+    assert.equal((await post(`/admin/auto/orders/${two}/manual`, { row: Number(bad.id) }, { admin: true })).http, 200);
+    const before = alerts().filter((x) => x.includes(`#${num} `)).length;
+    await api.finish(api.orders[1], OFFERS.pico, 'sent', { sent_by_hand: true }); await run(2); await sleep(120);
+    assert.equal(alerts().filter((x) => x.includes(`#${num} `)).length, before);
+    assert.equal((await rows(two))[0].status, 'manual');
+});
+
+test('API nueva: por qué falló se dice con lo que hay que hacer; si cambió el precio, se pide otra vez con el de hoy', async () => {
+    const id = await order([gift('pico', 'Ana', { price: 12 })]); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { error_code: 'already_owned' });
+    assert.match((await settled(id, 'failed')).reason, /ya tiene este objeto.*ofrécele otro/);
+    const other = await order([gift('pico', 'Beto', { price: 12 })]); await move(other, 'processing'); await settled(other, 'processing');
+    await api.finish(api.orders[1], null, 'failed', { error_code: 'price_changed' });
+    const row = await settled(other, 'failed'); assert.match(row.reason, /pulsa Reintentar/);
+    api.offers.find((o) => o.offer_id === OFFERS.pico).price_vbucks = 900; G.clearGiftCache();
+    try {
+        assert.equal((await again(other, row)).queued, 1);
+        await until(async () => api.orders.length === 3);
+        assert.deepEqual(made().at(-1).body.items.map((i) => i.expected_price_vbucks), [900]);
+    } finally { api.offers.find((o) => o.offer_id === OFFERS.pico).price_vbucks = 800; }
+});
+
+test('API nueva: «ya lo tiene» después de un envío en duda no manda a devolver el dinero, y el reembolso pregunta', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true, error_code: 'already_owned' });
+    const held = await settled(id, 'held');
+    assert.match(held.reason, /^Puede que SÍ haya llegado.*lo más probable es que sí le llegó\.$/); assert.doesNotMatch(held.reason, /devuélvele|ofrécele/);
+    // El cliente dice que no le llegó: se envía otra vez, y resulta que el primero sí había llegado.
+    assert.equal((await again(id, held, { accept: ['gift_check'] })).queued, 1); await settled(id, 'processing');
+    const dry = () => call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true });
+    await api.finish(api.orders[1], null, 'failed', { error_code: 'already_owned' });
+    const two = await settled(id, 'failed');
+    assert.match(two.reason, /seguramente le llegó con un intento anterior/); assert.doesNotMatch(two.reason, /devuélvele/);
+    assert.deepEqual((await dry()).asks.map((a) => a.ask), ['gift_check'], 'el primero sigue en duda');
+    await api.finish(api.orders[0], null, 'sent', { needs_check: false });
+    await until(async () => (await rows(id))[0].info.lateSent);
+    assert.deepEqual((await dry()).asks.map((a) => a.ask), ['gift_sent']);
+    assert.equal((await refund(id)).http, 409);
+});
+
+test('API nueva: se aclara la duda, pero el objeto ya salió de la tienda: no se le dice que lo envíe otra vez', async () => {
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true, error_code: 'item_not_in_shop' });
+    assert.match((await settled(id, 'held')).reason, /El objeto ya salió de la tienda\.$/);
+    api.orders[0].items[0].needs_check = false; await run(1);
+    const said = await until(() => alerts().find((x) => x.includes(`#${num} `) && /No le llegó/.test(x)));
+    assert.match(said, /ofrécele otro o devuélvele su dinero/); assert.doesNotMatch((await last(id)).reason, /enviarlo otra vez/);
+});
+
+test('API nueva: el aviso de lo que falta nombra al regalo que espera; si se arregla y vuelve a fallar, avisa otra vez', async () => {
+    const owner = (problem) => [{ name: 'Tienda0001', friendship: 'complete', ready_at: null, problem, missing_vbucks: problem === 'vbucks' ? 700 : 0 }];
+    api.players = { Ana: { status: 'unavailable', owner: owner('vbucks') } };
+    const id = await order([gift('traje'), gift('pico')]), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `));
+    api.code = (i) => (i.offer_id === OFFERS.traje ? '' : 'no_vbucks'); // para el traje sí alcanza: está por salir
+    await both(id); await run(2); await until(() => mine().length); await sleep(100);
+    assert.equal(mine().length, 1); assert.match(mine()[0], /Pico de ejemplo.*Te toca recargar 700 pavos/);
+    // Recargó; más tarde se desconecta la cuenta.
+    api.players = { Ana: { status: 'unavailable' } }; await run(2);
+    api.players = { Ana: { status: 'unavailable', owner: owner('disconnected') } }; await run(2); await sleep(80);
+    assert.equal(mine().length, 1, 'enseguida no insiste');
+    await pool.query("UPDATE supplier_orders SET info = jsonb_set(info, '{ownerAt}', to_jsonb(NOW() - INTERVAL '4 hours')) WHERE info->>'ownerTold' IS NOT NULL");
+    await run(3); await until(() => mine().length > 1); await run(2); await sleep(80);
+    assert.equal(mine().length, 2); assert.match(mine()[1], /Te toca volver a vincular Tienda0001/);
+});
+
+test('API nueva: mientras el panel mira si llegó, los pavos gastados no se piden otra vez', async () => {
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
+    api.players = { Ana: { status: 'unavailable', owner: [{ name: 'Tienda0001', friendship: 'complete', problem: 'vbucks', missing_vbucks: 600 }] } };
+    Object.assign(api.orders[0].items[0], { needs_check: true, waiting_code: 'epic_unavailable' });
+    await run(3); await sleep(80);
+    assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 0);
+});
+
+test('API nueva: cuenta desconectada con las 48 h corriendo: se dice cuándo sale de verdad, al equipo y al cliente', async () => {
+    const at = Date.now() + 38 * H;
+    api.players = { Ana: { status: 'unavailable', owner: [{ name: 'Tienda0001', friendship: 'waiting', ready_at: new Date(at).toISOString(), problem: 'disconnected', missing_vbucks: 0 }] } };
+    assert.equal((await check('Ana')).status, 'waiting_friendship');
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
+    const said = await until(() => alerts().find((a) => a.includes(`#${num} `)));
+    assert.match(said, /Sale solo .*, pero antes te toca volver a vincular Tienda0001\./);
+    const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0];
+    assert.deepEqual([g.status, Math.abs(Date.parse(g.readyAt) - at) < 2000], ['waiting_friendship', true]);
+});
+
+test('API nueva: la cuenta que agregó está llena: se le pide agregar otra, y antes de cuándo', async () => {
+    api.players = { Ana: { status: 'pending_acceptance' } };
+    const id = await order(), num = n, auto = async () => (await chat(id)).filter((m) => /^gift_/.test(m.meta?.auto ?? ''));
+    await move(id, 'processing'); await settled(id, 'processing'); await until(async () => (await auto()).length === 1);
+    api.players.Ana.full = true; await run(3);
+    const said = await auto();
+    assert.deepEqual(said.map((m) => m.meta.auto), ['gift_wait', 'gift_add']); assert.match(said[1].body, /ya no admite más amigos.*agrega también a \*Tienda0001\* o \*Tienda0002\*[\s\S]*Agrégala antes/);
+    const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0];
+    assert.deepEqual([g.status, g.accounts.length, !!g.addBefore], ['pending_acceptance', 2, true]);
+});
+
+test('API nueva: detener un regalo que se estaba reintentando: mirar el reembolso no lo vuelve a poner en la cola', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed'); const bad = await settled(id, 'failed');
+    api.on = ({ path }) => (path.endsWith('/retry') ? api.fail(429, 'rate_limited', 'Espera.', {}, { 'Retry-After': '30' }) : undefined);
+    await again(id, bad); await until(async () => api.calls.some((c) => c.path.endsWith('/retry')));
+    await until(async () => (await post(`/admin/gifts/orders/${id}/stop`, { row: Number(bad.id) }, { admin: true })).http === 200 || !['sending', 'processing'].includes((await last(id)).status));
+    api.on = null; api.calls.length = 0;
+    await call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true }); await run(2);
+    assert.deepEqual([api.calls.filter((c) => c.path.endsWith('/retry')).length, api.orders[0].items[0].status], [0, 'failed']);
+});
+
+test('API nueva: lo envió a mano después de marcarlo Entregado: no dice que lo recibió dos veces', async () => {
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed'); await settled(id, 'failed'); await until(() => alerts().some((a) => a.includes(`#${num} `)));
+    assert.equal((await move(id, 'delivered')).http, 200);
+    const before = alerts().length;
+    await api.finish(api.orders[0], null, 'sent', { sent_by_hand: true }); await settled(id, 'completed'); await run(1); await sleep(120);
+    assert.equal(alerts().length, before);
+});
+
+test('API nueva: dos regalos y el primero sale ya: no se le dice al equipo que no da tiempo', async () => {
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: Date.now() + 15 * H } };
+    const id = await order([gift('hoy'), gift('pico')]), num = n; let first = true;
+    // Se acepta con una cuenta que puede enviar uno ahora; el resto espera a otra cuenta.
+    api.on = ({ method, path }) => { if (method === 'POST' && path === '/orders' && first) { first = false; api.players.Ana = { status: 'ready' }; } else { api.players.Ana = { status: 'waiting_friendship', readyAt: Date.now() + 15 * H }; for (const i of api.orders[0]?.items ?? []) i.waiting_code = i.offer_id === OFFERS.hoy ? '' : 'waiting_friendship'; } };
+    await both(id); await run(3); await sleep(80);
+    assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 0);
+    // El cliente tampoco ve «ya no da tiempo», y el panel no lo pone en la lista del equipo.
+    const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0];
+    assert.deepEqual(g.items.map((i) => [i.state, !!i.late]), [['waiting', false], ['waiting', false]]);
+    assert.deepEqual((await rows(id)).map((r) => r.info.goes), [true, false]);
+    // Y el mensaje con la fecha de la espera es solo para el que espera.
+    const said = (await chat(id)).filter((m) => m.meta?.auto === 'gift_wait').map((m) => m.body);
+    assert.equal(said.length, 1); assert.match(said[0], /Pico de ejemplo/); assert.doesNotMatch(said[0], /Tus regalos|Sale hoy/);
+});
+
+test('API nueva: dos regalos, y el panel les pone a los dos la espera del más caro: el que sale por la otra cuenta no «ya no da tiempo»', async () => {
+    const at = Date.now() + 15 * H;
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: at, first: [OFFERS.hoy] } }; api.code = () => 'waiting_friendship';
+    api.players.Ana.friends = [{ name: 'Tienda0001', friendship: 'complete', ready_at: null, problem: '' }, { name: 'Tienda0002', friendship: 'waiting', ready_at: new Date(at).toISOString(), problem: '' }];
+    // Antes de confirmar el pago, «Mi pedido» tampoco lo dice: el panel contesta que ese le puede llegar.
+    const id = await order([gift('hoy'), gift('pico')]), num = n;
+    const mine = async () => (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0].items.map((i) => !!i.late);
+    assert.deepEqual(await mine(), [false, false]);
+    await both(id); await run(3); await sleep(80);
+    assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 0);
+    assert.deepEqual([(await rows(id)).map((r) => r.info.goes), await mine()], [[true, false], [false, false]]);
+});
+
+test('API nueva: a uno le faltan pavos y el otro sale ya: el aviso nombra siempre al que espera', async () => {
+    const owner = [{ name: 'Tienda0002', friendship: 'waiting', ready_at: new Date(Date.now() + 15 * H).toISOString(), problem: 'vbucks', missing_vbucks: 700 }];
+    for (let k = 0; k < 4; k++) {
+        api.players = { Ana: { status: 'waiting_friendship', readyAt: Date.now() + 15 * H, owner } }; api.code = (i) => (i.offer_id === OFFERS.traje ? '' : 'waiting_friendship');
+        const id = await order([gift('traje'), gift('pico')]), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `));
+        await both(id); await until(() => mine().length); await run(2); await sleep(50);
+        assert.equal(mine().length, 1); assert.match(mine()[0], /Pico de ejemplo.*pero antes te toca recargar 700 pavos/);
+    }
+});
+
+test('API nueva: en duda y el panel no contesta: devolver el dinero pregunta igual', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true }); await settled(id, 'held');
+    for (const bad of [() => api.fail(500, 'internal'), () => api.fail(429, 'rate_limited', 'Espera.', {}, { 'Retry-After': '1' }), () => api.fail(404, 'not_found')]) {
+        api.on = ({ method, path }) => (method === 'GET' && path.startsWith('/orders/') ? bad() : undefined);
+        assert.deepEqual((await call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true })).asks.map((a) => a.ask), ['gift_check']);
+        const no = await refund(id); assert.deepEqual([no.http, no.ask], [409, 'gift_check']);
+    }
+});
+
+test('API nueva: figura fallado, se envió desde el otro panel y no contesta: devolver el dinero pregunta', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed'); await settled(id, 'failed');
+    api.on = ({ method, path }) => (method === 'GET' && path.startsWith('/orders/') ? api.fail(500, 'internal') : undefined);
+    await api.finish(api.orders[0], null, 'sent', { sent_by_hand: true });
+    assert.deepEqual((await call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true })).asks.map((a) => a.ask), ['gift_unknown']);
+    assert.deepEqual([(await refund(id)).http, (await refund(id, { accept: ['gift_unknown'] })).http], [409, 200]);
+});
+
+test('API nueva: ya recargó y el envío quedó en duda: no se le sigue pidiendo recargar', async () => {
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: Date.now() + 9 * H, owner: [{ name: 'Tienda0001', friendship: 'waiting', ready_at: new Date(Date.now() + 9 * H).toISOString(), problem: 'vbucks', missing_vbucks: 700 }] } };
+    const id = await order(), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `));
+    await move(id, 'processing'); await settled(id, 'processing'); await until(() => mine().length === 1);
+    assert.match((await last(id)).info.owner, /recargar 700 pavos/);
+    api.players.Ana.status = 'unavailable'; api.players.Ana.owner[0].friendship = 'complete';
+    Object.assign(api.orders[0].items[0], { needs_check: true, waiting_code: 'epic_unavailable' });
+    await run(3); await sleep(80);
+    assert.deepEqual([(await last(id)).info.owner, mine().length], [null, 1]);
+});
+
+test('API nueva: lo envió a mano desde su panel y esa lectura se cortó: se vuelve a mirar y el pedido se entrega', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { error_code: 'already_owned' }); await settled(id, 'failed');
+    let cut = 1; api.on = ({ method, path }) => (method === 'GET' && path.startsWith('/orders/') && cut-- > 0 ? api.fail(429, 'rate_limited', 'Espera.', {}, { 'Retry-After': '1' }) : undefined);
+    await api.finish(api.orders[0], null, 'sent', { sent_by_hand: true }); await until(async () => (await last(id)).info.misses === 1);
+    assert.ok((await last(id)).wake_at, 'queda pendiente de mirar');
+    // Aunque antes se hubiera rendido tras un corte muy largo, la cuenta empieza de nuevo.
+    api.on = ({ method, path }) => (method === 'GET' && path.startsWith('/orders/') ? api.fail(500, 'internal') : undefined);
+    await pool.query("UPDATE supplier_orders SET wake_at = NOW(), info = info || '{\"misses\": 15}' WHERE order_id = $1", [id]); await run(1);
+    const gave = await last(id); assert.deepEqual([gave.wake_at, gave.info.misses], [null, 0]);
+    cut = 1; api.on = ({ method, path }) => (method === 'GET' && path.startsWith('/orders/') && cut-- > 0 ? api.fail(500, 'internal') : undefined);
+    await api.finish(api.orders[0], null, 'sent', { sent_by_hand: true }); await until(async () => (await last(id)).info.misses === 1);
+    await run(2); await settled(id, 'completed');
+    assert.equal(await until(async () => { const o = (await pool.query('SELECT status FROM orders WHERE id = $1', [id])).rows[0].status; return o === 'delivered' && o; }), 'delivered');
+});
+
+test('API nueva: dos intentos en duda; llegó el primero: no se manda a devolver el dinero', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true }); const held = await settled(id, 'held');
+    await again(id, held, { accept: ['gift_check'] }); await settled(id, 'processing');
+    await api.finish(api.orders[1], null, 'failed', { needs_check: true, error_code: 'already_owned' }); await settled(id, 'held');
+    await api.finish(api.orders[0], null, 'sent', { needs_check: false }); await until(async () => (await rows(id))[0].info.lateSent);
+    api.orders[1].items[0].needs_check = false; await run(2);
+    const r = await until(async () => { const x = await last(id); return !x.info.check && x; });
+    assert.match(r.reason, /seguramente le llegó con un intento anterior/); assert.doesNotMatch(r.reason, /No le llegó|devuélvele/);
+});
+
+test('API nueva: lo mismo con el pedido ya Entregado: no se avisa que el cliente no lo tiene', async () => {
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed', { needs_check: true }); const held = await settled(id, 'held');
+    await again(id, held, { accept: ['gift_check'] }); await settled(id, 'processing');
+    await api.finish(api.orders[1], null, 'failed', { needs_check: true, error_code: 'already_owned' }); await settled(id, 'held');
+    assert.equal((await move(id, 'delivered', { accept: ['gift_check', 'gift_unknown'] })).http, 200);
+    await api.finish(api.orders[0], null, 'sent', { needs_check: false }); await until(async () => (await rows(id))[0].info.lateSent);
+    api.orders[1].items[0].needs_check = false; await until(async () => !(await last(id)).info.check || (await pool.query('UPDATE supplier_orders SET wake_at = NOW() WHERE order_id = $1', [id]), await run(1), false)); await sleep(100);
+    assert.doesNotMatch(alerts().filter((a) => a.includes(`#${num} `)).join(' '), /el cliente no lo tiene/);
+});
+
+test('API nueva: el panel está dibujando otras fotos: se espera un poco y la foto va igual', async () => {
+    api.receipt = jpg({ seed: 9 }); let busy = 0;
+    api.on = ({ path }) => (path === '/receipt' && !busy++ ? api.fail(429, 'rate_limited', 'Ocupado.', {}, { 'Retry-After': '1' }) : undefined);
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'sent');
+    await until(async () => (await state(id)) === 'delivered');
+    assert.equal(busy, 2);
+    assert.equal(Number((await pool.query("SELECT COUNT(*) FROM order_messages WHERE order_id = $1 AND kind = 'image'", [id])).rows[0].count), 1);
+});
+
+test('por qué falló: se ve lo que dijo Epic, no la lista de causas posibles', () => {
+    const long = `Epic no permitió el regalo después de 3 intentos. Revisa la cuenta. Epic no permitió este regalo (purchase_not_allowed). Puede ser porque: ${'el jugador ya tiene el objeto, no acepta regalos o la cuenta llegó a su límite; '.repeat(3)}Detalle de Epic: The user already owns this item`;
+    const t = G.shortReason(long);
+    assert.ok(t.length <= 230, String(t.length));
+    assert.match(t, /^Epic no permitió el regalo después de 3 intentos\..*Detalle de Epic: The user already owns this item$/);
+    assert.equal(G.shortReason('Sin pavos.'), 'Sin pavos.');
+    assert.equal(G.shortReason('x'.repeat(500)).length, 230);
+    assert.equal(G.shortReason(null), '');
+});
+
+test('tres regalos con fechas distintas: el primer mensaje ya dice la fecha del que sale antes', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const soon = Date.now() + 70 * 3600_000, { limaWhen } = await import('../src/lib/giftRules.js');
+    api.offers.find((o) => o.offer_id === OFFERS.traje).leaves = soon;
+    const id = await order([gift('pico'), gift('gesto'), gift('traje')]);
+    await both(id);
+    const said = await until(async () => { const m = (await chat(id)).filter((x) => x.meta?.auto === 'gift_add'); return m.length && m; });
+    assert.equal(said.length, 1);
+    assert.ok(said[0].body.includes(limaWhen(soon - 48 * 3600_000).replace(/^el /, '')), said[0].body);
+});
+
+/* ── Lo que encontró la revisión: nada se pide dos veces ni se queda sin avisar ── */
+/** Llega tarde una petición que ya se daba por perdida. */
+const late = (c) => fetch(`${api.url}/orders`, { method: 'POST', headers: { Authorization: `Bearer ${c.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(c.body) }).then((r) => r.status);
+const alive = (key) => api.orders.flatMap((o) => o.items).filter((i) => i.offer_id === OFFERS[key] && ['queued', 'sending', 'sent'].includes(i.status)).length;
+const aged = (id, min) => pool.query(`UPDATE supplier_orders SET info = info || jsonb_build_object('posted', NOW() - make_interval(mins => $2)), sent_at = NOW() - make_interval(mins => $2) WHERE order_id = $1`, [id, min]);
+
+test('el panel rechaza uno y, mientras se decide qué hacer con él, se abre la hoja de reembolso: el otro no se pide dos veces', async () => {
+    let no = true;
+    api.players = { Ana: { status: 'not_added' } };
+    api.on = async ({ method, path, body }) => {
+        if (method === 'POST' && path === '/orders' && no && body.items.length > 1) return api.fail(409, 'cannot_deliver_in_time', 'No llega.', { offer_ids: [OFFERS.pico] });
+        if (path === '/customers/check') await sleep(500);
+    };
+    const id = await order(FULL.map((k) => gift(k)));
+    await move(id, 'processing');
+    await until(async () => (await rows(id))[1]?.supplier_order_id || api.calls.some((c) => c.path === '/customers/check' && c.body.refresh));
+    no = false; // desde aquí lo aceptaría
+    await call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true });
+    await sleep(700);
+    await run(3);
+    assert.equal(alive('gesto'), 1, JSON.stringify(made().map((c) => [c.body.external_id, c.body.items.length])));
+    assert.ok(alive('pico') <= 1);
+});
+
+test('un intento sin respuesta y luego un «no» para uno: si el primero llega tarde, el panel lo descarta', async () => {
+    let step = 'cut';
+    api.on = ({ method, path, body }) => (method === 'POST' && path === '/orders' ? (step === 'cut' ? 'cut' : body.items.some((i) => i.offer_id === OFFERS.pico) && api.fail(409, 'item_not_in_shop', 'Ya no está.', { offer_id: OFFERS.pico })) || undefined : undefined);
+    const id = await order(FULL.map((k) => gift(k)));
+    await move(id, 'processing');
+    await until(async () => made().length && (await rows(id)).every((r) => r.info.unsure));
+    const [first] = made();
+    step = 'no';
+    await run(3);
+    await until(async () => (await rows(id))[1].status === 'processing');
+    api.on = null;
+    assert.equal(await late(first), 409);
+    assert.deepEqual([alive('gesto'), alive('pico'), (await rows(id))[0].status], [1, 0, 'held']);
+});
+
+test('se detuvo uno sin saber si el pedido entró, y el otro tuvo que esperar su turno: conserva el número', async () => {
+    const answers = ['cut', { status: 429, json: { error: { code: 'rate_limited', message: 'Espera.' } }, headers: { 'Retry-After': '1' } }];
+    api.on = ({ method, path }) => (method === 'POST' && path === '/orders' ? answers.shift() : undefined);
+    const id = await order(FULL.map((k) => gift(k)));
+    await move(id, 'processing');
+    await until(async () => made().length && (await rows(id)).every((r) => r.info.unsure));
+    const [first] = made(), [a] = await rows(id);
+    await aged(id, 2);
+    assert.equal((await post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true })).http, 200);
+    await until(async () => (await rows(id))[1].status === 'processing' || (await run(1), false));
+    assert.deepEqual(made().map((c) => [c.body.external_id, c.body.items.length]), [[first.body.external_id, 2], [first.body.external_id, 1], [first.body.external_id, 1]]);
+    assert.equal(await late(first), 409);
+    assert.deepEqual([alive('pico'), alive('gesto')], [0, 1]);
+});
+
+test('el panel no contesta a los pedidos: abrir la hoja de reembolso no los repite una y otra vez', async () => {
+    api.on = ({ method, path }) => (method === 'POST' && path === '/orders' ? { status: 502, json: { error: { code: 'epic_unavailable', message: 'Sin respuesta.' } } } : undefined);
+    for (const keys of [['pico'], [...FULL, 'traje']]) {
+        const id = await order(keys.map((k) => gift(k)));
+        await move(id, 'processing');
+        await until(async () => { const rs = await rows(id); return rs.length === keys.length && rs.every((r) => r.info.unsure); });
+        api.calls.length = 0;
+        const r = await call(`/admin/gifts/orders/${id}?to=refunded`, { admin: true });
+        assert.equal(r.asks[0].ask, 'gift_unknown');
+        for (const k of keys) assert.ok(r.asks[0].error.includes(gift(k).name), r.asks[0].error);
+        assert.equal(made().length, 1);
+        assert.ok((await rows(id)).every((x) => x.info.misses <= 2));
+    }
+});
+
+test('falló uno y se detiene el otro: «Reintentar» lo pide de nuevo a la primera, sin avisos falsos', async () => {
+    const id = await order(FULL.map((k) => gift(k)));
+    await both(id);
+    await api.finish(api.orders[0], OFFERS.pico, 'failed');
+    await until(async () => (await rows(id))[0].status === 'failed');
+    assert.equal((await post(`/admin/gifts/orders/${id}/stop`, { row: Number((await rows(id))[1].id) }, { admin: true })).http, 200);
+    assert.deepEqual(api.orders[0].items.map((i) => i.status), ['failed', 'cancelled']);
+    const before = alerts().length;
+    assert.equal((await again(id, (await rows(id))[0])).queued, 1);
+    await until(async () => (await rows(id))[0].status === 'processing');
+    assert.deepEqual(api.orders.map((o) => o.items.map((i) => i.status)), [['queued', 'cancelled']], 'en el mismo pedido del panel');
+    assert.equal(alerts().length, before);
+});
+
+test('corregir los dos y el panel falla en uno: se dice cuál quedó, se avisa, y se puede corregir después', async () => {
+    api.players = { Mal: { status: 'not_added' }, Bien: { status: 'not_added' } };
+    // Uno ya está saliendo en el panel y aquí todavía no se sabe.
+    const id = await order(FULL.map((k) => gift(k, 'Mal'))), num = n;
+    const [a] = await both(id);
+    await api.finish(api.orders[0], OFFERS.gesto, 'sending', { quiet: true });
+    const r = await again(id, a, { uid: 'Bien', server: 'epic', all: true });
+    assert.deepEqual([r.http, r.queued], [200, 1]);
+    assert.match(r.note, /No se cambió el usuario de «Gesto de ejemplo»: mira cómo quedó/);
+    await until(() => alerts().some((x) => x.includes(`#${num} `) && /No se cambió el usuario/.test(x)));
+    await api.finish(api.orders[0], OFFERS.gesto, 'cancelled');
+    await until(async () => (await rows(id)).find((x) => x.product_id === OFFERS.gesto).status === 'held');
+    const g = (await rows(id)).find((x) => x.product_id === OFFERS.gesto);
+    assert.deepEqual([g.user_id, g.info.who], ['Mal', true], 'sigue contando como usuario por corregir');
+    // Y si la cancelación falla una vez, nada queda a medias sin decirlo; la segunda vez salen los dos juntos.
+    const other = await order(FULL.map((k) => gift(k, 'Mal')));
+    const [x] = await both(other);
+    let bad = 2;
+    api.on = ({ path }) => (path.endsWith('/cancel') && bad-- > 0 ? { status: 500, json: {} } : undefined);
+    const first = await again(other, x, { uid: 'Bien', server: 'epic', all: true });
+    assert.match(first.note ?? first.error ?? '', /No se cambió el usuario de/);
+    api.on = null;
+    await run(3);
+    const wrong = async () => { const all = await rows(other); return all.filter((r1) => r1.user_id === 'Mal' && !all.some((r2) => r2.item_id === r1.item_id && Number(r2.id) > Number(r1.id))); };
+    const w = await wrong();
+    if (w.length) assert.equal((await again(other, w[0], { uid: 'Bien', server: 'epic', all: true })).queued, w.length);
+    await until(async () => (await rows(other)).filter((r1) => r1.user_id === 'Bien' && r1.status === 'processing').length === 2);
+    assert.deepEqual(await wrong(), []);
+});
+
+test('corregir los dos, pero el elegido ya salió o no se puede: al otro no se le toca', async () => {
+    api.players = { Mal: { status: 'not_added' }, Bien: { status: 'not_added' }, Ana: { status: 'not_added' }, Beto: { status: 'not_added' } };
+    const id = await order(FULL.map((k) => gift(k, 'Mal')));
+    const [a] = await both(id);
+    await api.finish(api.orders[0], OFFERS.pico, 'sent', { quiet: true });
+    const r = await again(id, a, { uid: 'Bien', server: 'epic', all: true });
+    assert.equal(r.http, 409); assert.match(r.error, /ya se envió/); assert.doesNotMatch(r.error, /No se cambió/);
+    assert.deepEqual([(await rows(id))[1].status, api.orders[0].items[1].status], ['processing', 'queued']);
+    const id2 = await order([gift('pico', 'Ana'), gift('pico', 'Beto'), gift('gesto', 'Beto')]);
+    await both(id2);
+    const r2 = await again(id2, (await rows(id2))[1], { uid: 'Ana', server: 'epic', all: true });
+    assert.equal(r2.http, 409); assert.match(r2.error, /Ese mismo objeto ya va/);
+    assert.ok((await rows(id2)).every((x) => x.status === 'processing'));
+});
+
+test('el panel estuvo caído casi una hora y al volver rechaza uno: el otro sale igual', async () => {
+    for (const [code, details] of [['item_not_in_shop', { offer_id: OFFERS.pico }], ['invalid_request', {}], ['price_changed', { offer_id: OFFERS.pico }]]) {
+        api.orders.length = 0;
+        let down = true;
+        api.on = ({ method, path, body }) => (method !== 'POST' || path !== '/orders' ? undefined : down ? 'cut' : body.items.some((i) => i.offer_id === OFFERS.pico) ? api.fail(409, code, 'No.', details) : undefined);
+        const id = await order(FULL.map((k) => gift(k)));
+        await move(id, 'processing');
+        await until(async () => { const rs = await rows(id); return rs.length === 2 && rs.every((r) => r.info.unsure); });
+        await pool.query("UPDATE supplier_orders SET created_at = NOW() - INTERVAL '50 minutes' WHERE order_id = $1", [id]);
+        await aged(id, 50);
+        down = false;
+        await until(async () => (await rows(id)).map((r) => r.status).join() === 'held,processing' || (await run(1), false));
+        assert.deepEqual([code, (await rows(id)).map((r) => r.status), api.orders.length], [code, ['held', 'processing'], 1]);
+    }
+});
+
+test('el segundo falla más tarde por lo mismo: también se avisa', async () => {
+    const id = await order([...FULL, 'traje'].map((k) => gift(k))), num = n, mine = () => alerts().filter((x) => x.includes(`#${num} `));
+    await both(id);
+    await api.finish(api.orders[0], OFFERS.pico, 'failed');
+    await until(() => mine().length === 1);
+    // Resuelto a mano: ya no dice nada del que falla después, aunque sea enseguida.
+    assert.equal((await post(`/admin/auto/orders/${id}/manual`, { row: Number((await rows(id))[0].id) }, { admin: true })).http, 200);
+    await api.finish(api.orders[0], OFFERS.gesto, 'failed');
+    await until(() => mine().length === 2);
+    assert.equal(mine().length, 2);
+    await pool.query(`UPDATE supplier_orders SET info = jsonb_set(info, '{said,at}', to_jsonb(NOW() - INTERVAL '1 minute')) WHERE info ? 'said'`);
+    await api.finish(api.orders[0], OFFERS.traje, 'failed');
+    await until(() => mine().length === 3);
+    assert.equal(mine().length, 3);
+});
+
+test('el motor ya estaba leyendo al otro cuando se detuvo uno: igual se vuelve a pedir', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order(FULL.map((k) => gift(k)));
+    const [a] = await both(id), before = alerts().length;
+    api.hookUrl = ''; // el panel de verdad manda sus avisos cada 10 segundos: aquí taparían el cruce
+    await sleep(60);
+    // La lectura del motor sale antes de cancelar y se contesta después; la respuesta de la cancelación llega aún más tarde.
+    let cancelled; const done = new Promise((ok) => { cancelled = ok; });
+    const read = await fetch(`${api.url}/orders/${api.orders[0].id}`, { headers: { Authorization: 'Bearer ks_live_prueba_local' } }).then((r) => r.json());
+    let held = true;
+    api.on = async ({ method, path }) => {
+        if (method === 'GET' && path === `/orders/${api.orders[0].id}` && held) { held = false; await done; return { status: 200, json: { ...read, status: 'cancelled', items: read.items.map((i) => ({ ...i, status: 'cancelled' })) } }; }
+        if (path.endsWith('/cancel')) { for (const i of api.orders[0].items) i.status = 'cancelled'; api.orders[0].status = 'cancelled'; cancelled(); await sleep(150); return { status: 200, json: { ...read, status: 'cancelled', items: read.items.map((i) => ({ ...i, status: 'cancelled' })) } }; }
+    };
+    await pool.query("UPDATE supplier_orders SET wake_at = CASE WHEN product_id = $1 THEN NOW() ELSE NOW() + INTERVAL '1 hour' END", [OFFERS.gesto]);
+    const tick = G.giftTick();
+    await until(() => !held);
+    assert.equal((await post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true })).http, 200);
+    await tick; api.on = null;
+    await until(async () => api.orders.length === 2 && (await rows(id))[1].status === 'processing' || (await run(1), false));
+    assert.deepEqual([(await rows(id)).map((r) => r.status), api.orders.length, alerts().length], [['held', 'processing'], 2, before]);
+});
+
+test('se detuvo uno y el panel dejó de contestar un buen rato: al volver, el otro se pide igual', async () => {
+    api.players = { Ana: { status: 'not_added' } }; api.partial = false; // un panel que cancela el pedido completo
+    const id = await order(FULL.map((k) => gift(k)));
+    const [a] = await both(id), before = alerts().length;
+    let down = false;
+    api.on = ({ path }) => { if (path.endsWith('/cancel') && !down) { down = true; return 'cut-after'; } return down ? 'cut' : undefined; };
+    api.hookUrl = '';
+    assert.equal((await post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true })).http, 409);
+    await pool.query("UPDATE supplier_orders SET info = jsonb_set(info, '{regroup}', to_jsonb(NOW() - INTERVAL '40 minutes')) WHERE info->>'regroup' IS NOT NULL");
+    api.on = null;
+    await until(async () => (await rows(id)).map((r) => r.status).join() === 'held,processing' || (await run(1), false));
+    assert.deepEqual([(await rows(id)).map((r) => r.status), api.orders.length, alerts().length], [['held', 'processing'], 2, before]);
+});
+
+test('falló uno y se «corrige» con el mismo usuario, junto con el que esperaba: salen los dos', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order(FULL.map((k) => gift(k)));
+    await both(id);
+    await api.finish(api.orders[0], OFFERS.pico, 'failed');
+    await until(async () => (await rows(id))[0].status === 'failed');
+    const before = alerts().length, [a, b] = await rows(id);
+    const r = await again(id, a, { uid: 'ana', server: 'epic', all: [Number(b.id)] });
+    assert.deepEqual([r.http, r.queued, r.note], [200, 2, undefined]);
+    await until(async () => (await rows(id)).filter((x) => x.status === 'processing').length === 2);
+    assert.deepEqual(api.orders.map((o) => o.items.map((i) => i.status)), [['failed', 'cancelled'], ['queued', 'queued']]);
+    assert.equal(alerts().length, before);
+});
+
+test('se aceptó corregir los dos y, mientras se confirmaba, uno salió: se dice', async () => {
+    api.players = { Mal: { status: 'not_added' }, Bien: { status: 'not_added' } };
+    const id = await order(FULL.map((k) => gift(k, 'Mal')));
+    const [a, b] = await both(id);
+    await api.finish(api.orders[0], OFFERS.gesto, 'sent');
+    await until(async () => (await rows(id))[1].status === 'completed');
+    const r = await again(id, a, { uid: 'Bien', server: 'epic', all: [Number(b.id)] });
+    assert.deepEqual([r.http, r.queued], [200, 1]);
+    assert.match(r.note, /No se cambió el usuario de «Gesto de ejemplo»/);
+});
+
+test('el que se detuvo se vuelve a enviar con el número que se había guardado: el intento viejo no lo cancela', async () => {
+    for (const how of ['directo', 'sin respuesta']) {
+        const answers = ['cut', { status: 429, json: { error: { code: 'rate_limited', message: 'Espera.' } }, headers: { 'Retry-After': '1' } }];
+        api.players = { Ana: { status: 'not_added' } };
+        api.calls.length = 0; api.orders.length = 0;
+        api.on = ({ method, path }) => (method === 'POST' && path === '/orders' ? answers.shift() : undefined);
+        const id = await order(FULL.map((k) => gift(k)));
+        await move(id, 'processing');
+        await until(async () => made().length && (await rows(id)).every((r) => r.info.unsure));
+        const [a] = await rows(id);
+        await aged(id, 2);
+        await post(`/admin/gifts/orders/${id}/stop`, { row: Number(a.id) }, { admin: true });
+        await until(() => made().length === 2);
+        if (how === 'sin respuesta') answers.push('cut-after');
+        assert.equal((await again(id, (await rows(id))[0])).queued, 1);
+        const live = async () => (await rows(id)).filter((r) => r.status === 'processing').length === 2;
+        await until(async () => (await live()) || (await run(1), false));
+        await run(3);
+        assert.deepEqual([how, api.orders.length, api.orders[0].items.map((i) => i.status)], [how, 1, ['queued', 'queued']]);
+        assert.ok(!api.calls.some((c) => c.path.endsWith('/cancel')), how);
+    }
+});
+
+/* ── La foto del panel ── */
+const photos = async (id) => (await pool.query("SELECT meta FROM order_messages WHERE order_id = $1 AND kind = 'image' AND sender = 'admin' ORDER BY id", [id])).rows;
+const asked = () => api.calls.filter((c) => c.path === '/receipt');
+test('la foto del panel va con el aviso de entrega: una por jugador, con todos sus regalos', async () => {
+    api.receipt = jpg({ seed: 7 });
+    const id = await order([gift('pico'), gift('gesto'), gift('traje', 'Beto')], { currency: 'USD', total: 20 });
+    await both(id);
+    await api.work();
+    await until(async () => (await state(id)) === 'delivered');
+    assert.deepEqual((await photos(id)).map((m) => m.meta), [{ delivery: true }, { delivery: true }]);
+    assert.ok((await chat(id)).some((m) => /las capturas/.test(m.body)));
+    assert.deepEqual(asked().map((c) => [c.query.get('order_ids'), c.query.get('prices')]).sort(), api.orders.map((o) => [o.id, 'vbucks']).sort());
+    assert.match(asked()[0].query.get('reference'), /^#\d+$/);
+});
+
+test('entregado a mano: la foto también va, salvo que el equipo ya adjunte la suya', async () => {
+    for (const own of [false, true]) {
+        api.receipt = jpg({ seed: 8 }); api.calls.length = 0;
+        const id = await order([gift('pico'), BOOK]);
+        await move(id, 'processing'); await settled(id, 'processing');
+        await api.finish(api.orders.at(-1), null, 'sent');
+        await settled(id, 'completed');
+        assert.equal((await move(id, 'delivered', own ? { images: [{ data: b64(jpg({ seed: 9 })) }] } : {})).http, 200);
+        assert.deepEqual([(await photos(id)).length, asked().length], [1, own ? 0 : 1]);
+        assert.equal(asked()[0]?.query.get('prices') ?? null, null);
+    }
+});
+
+test('sin foto, con algo que no es una imagen o sin respuesta: el pedido se entrega igual', async () => {
+    for (const how of ['nada', 'rara', 'cut']) {
+        api.receipt = how === 'nada' ? null : Buffer.from('<html>no soy una foto</html>'.repeat(20));
+        api.on = ({ path }) => (path === '/receipt' && how === 'cut' ? 'cut' : undefined);
+        const id = await order([gift('pico', `Ana ${how}`)]);
+        await move(id, 'processing'); await settled(id, 'processing');
+        await api.work();
+        await until(async () => (await state(id)) === 'delivered');
+        assert.equal((await photos(id)).length, 0);
+        assert.ok(!(await chat(id)).some((m) => /captura/.test(m.body)), how);
+    }
 });
 
 /* ── Avisos firmados ── */

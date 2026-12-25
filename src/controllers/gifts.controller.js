@@ -10,7 +10,7 @@ import pool from '../db.js';
 import { badGiftKey, giftCall, giftMode, giftReady, onRailway } from '../lib/giftApi.js';
 import { checkGiftSignature, hookSecrets } from '../lib/giftHook.js';
 import { giftConfig } from '../lib/giftRules.js';
-import { checkGift, giftForCustomer, giftKick, releaseGifts, stopGift } from '../lib/gifts.js';
+import { checkGift, giftForCustomer, giftKick, releaseGifts, stopGifts } from '../lib/gifts.js';
 import { giftTestState, startGiftTest } from '../lib/giftTest.js';
 import { network } from '../lib/network.js';
 import { rowId } from '../lib/ids.js';
@@ -29,7 +29,7 @@ export const giftCheckController = async (req, res) => {
         return res.status(400).json({ success: false, error: 'Datos no válidos.' });
     }
     try {
-        res.json({ success: true, ...(await checkGift({ player, platform, offers, refresh: refresh === true, ip: network(req.ip) })) });
+        res.json({ success: true, ...(await checkGift({ player, platform, offers, refresh: refresh === true, ip: network(req.ip), buying: true })) });
     } catch (err) {
         // Nunca frena una compra: si no se puede comprobar, la tienda sigue como siempre.
         console.error('❌ Comprobación del regalo:', err.message);
@@ -66,13 +66,16 @@ export const giftHookController = async (req, res) => {
     if (!e || typeof e.id !== 'string' || !e.id || e.id.length > 80 || typeof e.type !== 'string') return res.status(400).json({ success: false });
     try {
         const ref = typeof e.data?.order?.external_id === 'string' ? e.data.order.external_id.slice(0, 120) : null, test = e.test === true;
+        // Con varios regalos en el mismo pedido, cada aviso despierta solo al suyo (y a todos, si no se reconoce cuál es).
+        const offer = typeof e.data?.item?.offer_id === 'string' ? e.data.item.offer_id.slice(0, 120) : null;
         // Lo que dice el aviso no se aplica: solo despierta al motor, que se lo pregunta al panel. Así da igual si llega
         // repetido, tarde o desordenado. Las dos cosas en una sola consulta: o quedan ambas o el panel lo vuelve a mandar.
         const r = await pool.query(
-            `WITH fresh AS (INSERT INTO gift_events (id, type, test, external_id) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING RETURNING id)
+            `WITH fresh AS (INSERT INTO gift_events (id, type, test, external_id) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING RETURNING id),
+                  mine AS (SELECT id, product_id FROM supplier_orders WHERE supplier = 'gift' AND (reference = $4 OR info->>'ref' = $4) AND simulated = $3 AND status NOT IN ('completed', 'queued'))
              UPDATE supplier_orders SET wake_at = NOW()
-              WHERE supplier = 'gift' AND reference = $4 AND simulated = $3 AND status NOT IN ('completed', 'queued') AND EXISTS (SELECT 1 FROM fresh) RETURNING id`,
-            [e.id, e.type.slice(0, 40), test, ref]);
+              WHERE id IN (SELECT id FROM mine WHERE product_id = $5 OR NOT EXISTS (SELECT 1 FROM mine WHERE product_id = $5)) AND EXISTS (SELECT 1 FROM fresh) RETURNING id`,
+            [e.id, e.type.slice(0, 40), test, ref, offer]);
         res.json({ success: true });
         if (r.rowCount && giftReady()) giftKick();
     } catch (err) {
@@ -165,7 +168,7 @@ export const stopGiftsController = async (req, res) => {
     if (!id || (row !== undefined && !Number.isSafeInteger(row))) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     try {
         const ids = row !== undefined ? [row] : (await pool.query("SELECT id FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' AND status IN ('queued', 'sending', 'processing') ORDER BY id", [id])).rows.map((r) => Number(r.id));
-        const out = await Promise.all(ids.map((r) => stopGift(id, r)));
+        const out = await stopGifts(id, ids);
         if (ids.length) audit('gifts.stop', { order: id, rows: ids, status: out.map((o) => o.status) });
         const error = out.find((o) => o.error)?.error;
         if (error) return res.status(409).json({ success: false, error });
