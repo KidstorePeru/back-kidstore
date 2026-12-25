@@ -284,7 +284,7 @@ export const getMyOrdersController = async (req, res) => {
                 -- Mensajes del equipo que aún no ha leído en el chat de ese pedido (los automáticos no cuentan).
                 (SELECT COUNT(*)::int FROM order_messages m
                   WHERE m.order_id = o.id AND m.sender = 'admin' AND m.kind IN ('text', 'image') AND m.id > o.customer_seen_msg
-                    AND COALESCE(m.meta->>'auto', 'via_account') = 'via_account') AS unread,
+                    AND COALESCE(m.meta->>'auto', 'via_account') IN ('via_account', 'gift_add')) AS unread,
                 COALESCE(
                     json_agg(
                         json_build_object(

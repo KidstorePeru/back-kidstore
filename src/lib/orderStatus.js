@@ -7,6 +7,7 @@ import { deleteObject } from './storage.js';
 import { askedKind, clubCodeOption, directModes } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
 import { offHoursInfo } from './hours.js';
+import { giftsGoAlone, isGift } from './giftRules.js';
 import { trackUrl } from '../controllers/orders.controller.js';
 import { addMessage, purgeAccess, FINAL_STATUSES } from './chat.js';
 import { activationLinkText } from './activationLink.js';
@@ -43,6 +44,7 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
     invite: extras.invite,
     clubCode: extras.clubCode,
     amount: order.refund_amount != null ? moneyText(order.refund_amount, order.currency) : '',
+    giftAuto: order.status === 'processing' && ids.some(isGift) && await giftsGoAlone(order.id).catch(() => false),
     off: order.status === 'processing' && !alone ? offHoursInfo(order.lang === 'EN' ? 'EN' : 'ES') : null,
   });
   if (!mail) return; // "pending": no se avisa

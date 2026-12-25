@@ -16,7 +16,7 @@ import { b64, jpg } from './imagen.mjs';
 const PORT = 5460, WEB = 3960, ROOT = resolve(import.meta.dirname, '..');
 const dir = mkdtempSync(join(tmpdir(), 'ks-resp-pg-')), MAIL = join(dir, 'correos'), UPLOADS = join(dir, 'uploads');
 // Vacías y no borradas: así tampoco las rellena un archivo de configuración de la carpeta.
-for (const k of ['RESEND_API_KEY', 'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'EYAD_STORE_KEY', 'BACKUP_KEY',
+for (const k of ['RESEND_API_KEY', 'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'EYAD_STORE_KEY', 'KIDSTORE_API_KEY', 'KIDSTORE_WEBHOOK_SECRET', 'BACKUP_KEY',
     'RAILWAY_PROJECT_ID', 'RAILWAY_ENVIRONMENT', 'RAILWAY_ENVIRONMENT_NAME', 'USER_SESSION_SECRET']) process.env[k] = '';
 const dbUrl = (name) => `postgresql://postgres:local@localhost:${PORT}/${name}`;
 Object.assign(process.env, {

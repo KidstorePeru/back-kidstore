@@ -20,6 +20,8 @@ import { moveToAccount } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
+import { giftForCustomer } from '../lib/gifts.js';
+import { giftsOn, isGift } from '../lib/giftRules.js';
 
 const WAIT_MS = 25_000;
 // El acceso a la cuenta solo se pide mientras el pedido está en curso.
@@ -77,6 +79,17 @@ async function deliveryState(order) {
         review: r ? { rating: r.rating, comment: r.comment || '', consent: r.consent, status: r.status, withImage: r.has_image } : null,
         deliveryShot: shot.rows[0] ? Number(shot.rows[0].id) : null,
     };
+}
+
+/** Regalos de la tienda que salen solos: `gift` = en qué va cada uno (lo último que dijo el panel, sin preguntarle otra vez);
+ *  `giftAsk` = el pago aún se verifica: la página pregunta por su cuenta si ya somos amigos. */
+async function giftState(order) {
+    try {
+        return order.status === 'processing' ? { gift: await giftForCustomer(order) } : { giftAsk: await giftsOn() };
+    } catch (err) {
+        console.error('❌ Regalo en la página del cliente:', err.message);
+        return {};
+    }
 }
 
 /** Cuánto hace que no se anota la visita del cliente para volver a escribirla (cada página abierta pregunta sin parar). */
@@ -170,6 +183,7 @@ async function readChat(req, res, load, viewer) {
             success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), modes: directModes(products), group: orderGroup(products),
             club: await clubState(order.id, products), // Club de Fortnite Global: código o su cuenta (null si no lo lleva)
             ...(await deliveryState(order)),
+            ...(viewer === 'customer' && ACCESS_STATUSES.includes(order.status) && products.some(isGift) ? await giftState(order) : {}),
             canReopen: canReopen(order), // dijo «ya lo recibí» y aún puede deshacerlo
             newProof: order.status === 'rejected' && !!order.new_proof_at, // tras el rechazo ya mandó otra captura
         };

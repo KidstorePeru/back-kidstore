@@ -13,6 +13,8 @@ import { alertAdmins } from './lib/adminAlert.js';
 import { closeConnections, closeGently, isClosing } from './lib/shutdown.js';
 import { mailsSettled } from './services/email.service.js';
 import { startAutoDelivery } from './lib/autoDelivery.js';
+import { startGifts } from './lib/gifts.js';
+import { giftHookController } from './controllers/gifts.controller.js';
 import { startBackups, stopBackups } from './lib/backup.js';
 import { startComplaintReminders } from './controllers/complaints.controller.js';
 
@@ -25,6 +27,7 @@ import seasonRoutes       from './routes/season.routes.js';
 import reviewsRoutes      from './routes/reviews.routes.js';
 import pushRoutes         from './routes/push.routes.js';
 import autoRoutes         from './routes/auto.routes.js';
+import giftsRoutes        from './routes/gifts.routes.js';
 import complaintsRoutes   from './routes/complaints.routes.js';
 import backupsRoutes      from './routes/backups.routes.js';
 import { requireAdmin }   from './middlewares/adminAuth.middleware.js';
@@ -57,6 +60,8 @@ const allowedOrigin = (origin) =>
     extraOrigins.includes(origin);
 // maxAge: el navegador recuerda el permiso (Chrome, 2 horas) y no pregunta antes de cada llamada.
 app.use(cors({ origin: (origin, cb) => cb(null, allowedOrigin(origin)), maxAge: 86_400 }));
+// Avisos del panel de regalos: la firma se comprueba sobre el cuerpo tal como llega, así que va antes de cualquier lectura.
+app.post('/webhooks/regalos', express.raw({ type: () => true, limit: '300kb' }), giftHookController);
 // /admin/*: la clave se comprueba ANTES de leer cuerpos grandes (nadie sin clave hace trabajar al servidor).
 app.use('/admin', requireAdmin);
 // Imágenes del chat y capturas de la entrega o del reembolso (hasta 6 a la vez) desde el panel.
@@ -90,6 +95,7 @@ app.use('/', seasonRoutes);
 app.use('/', reviewsRoutes);
 app.use('/', pushRoutes);
 app.use('/', autoRoutes);
+app.use('/', giftsRoutes);
 app.use('/', complaintsRoutes);
 app.use('/', backupsRoutes);
 
@@ -157,6 +163,8 @@ initDB()
         startOrderEvents(pool);
         // Recargas que se entregan solas (sin la clave del proveedor no hace nada).
         startAutoDelivery();
+        // Regalos de la tienda de Fortnite que salen solos (sin la clave del panel de regalos no hace nada).
+        startGifts();
         // Libro de Reclamaciones: recuerda las hojas que vencen pronto.
         startComplaintReminders();
         // Respaldo diario de la base de datos, desde las 4:00 a. m. de Lima.

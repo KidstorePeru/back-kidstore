@@ -11,7 +11,7 @@ import EmbeddedPostgres from 'embedded-postgres';
 const PORT = 5439;
 const dir = mkdtempSync(join(tmpdir(), 'ks-auto-pg-'));
 const MAIL = mkdtempSync(join(tmpdir(), 'ks-auto-mail-'));
-for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD)/.test(k)) delete process.env[k];
+for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD|KIDSTORE_)/.test(k)) delete process.env[k];
 Object.assign(process.env, {
     DATABASE_URL: `postgresql://postgres:local@localhost:${PORT}/auto`, PGSSLMODE: 'disable', EYAD_SIMULADO: '1',
     MAIL_PREVIEW_DIR: MAIL, ADMIN_EMAIL: 'equipo.prueba@example.com', STORAGE_DRIVER: 'local', INTERNAL_API_KEY: 'x', ADMIN_SESSION_TOKEN: 'x',

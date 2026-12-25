@@ -13,6 +13,8 @@ import { parseActivationLink, usesActivationLink } from '../lib/activationLink.j
 import { changedSince, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
 import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, deliversAlone, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
+import { queueGifts, releaseGifts } from '../lib/gifts.js';
+import { giftReady } from '../lib/giftApi.js';
 import { isOpenNow } from '../lib/hours.js';
 import { supplierMode } from '../lib/eyad.js';
 
@@ -194,6 +196,7 @@ export const getAllOrdersController = async (req, res) => {
       clubCodeSent:  row.club_code_sent,
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
       autoOff,                                  // sin clave: nadie consulta las recargas que quedaron en curso
+      giftOff: !giftReady(),                    // lo mismo, para los regalos de la tienda de Fortnite
       ...autoInfo(row),
       items:         row.items,
     }));
@@ -399,7 +402,17 @@ export const adminUpdateStatusController = async (req, res) => {
       return conflict(from ? 'STATE_CHANGED' : 'ORDER_CHANGED', CHANGED, { current: now?.rows[0]?.status });
     };
     if (before.status !== status) {
-      const auto = await releaseAutoDelivery(id, { accept: Array.isArray(req.body?.accept) ? req.body.accept : [], from: before.status, to: status });
+      const accept = Array.isArray(req.body?.accept) ? req.body.accept.filter((a) => typeof a === 'string') : [];
+      const release = (dry) => releaseAutoDelivery(id, { accept, from: before.status, to: status, dry });
+      // Primero solo se mira: si hay algo que avisar, no se cancela ningún regalo todavía.
+      let auto = await release(true);
+      if (auto === 'ok') {
+        // Los regalos de la tienda se vuelven a mirar en su panel, y los que aún no salen se cancelan allá.
+        const gifts = await releaseGifts(id, { accept, from: before.status, to: status });
+        if (gifts.changed) return await raced();
+        if (gifts.ask) return conflict('GIFT_ASK', gifts.error, { ask: gifts.ask, title: gifts.title, confirm: gifts.confirm });
+        auto = await release(false);
+      }
       if (auto === 'changed') return await raced();
       if (auto === 'running') return conflict('AUTO_IN_PROGRESS', supplierMode() === 'off'
         ? 'Una recarga de este pedido ya se había enviado a EyadStore y no se sabe si llegó. Revísalo ahí antes de seguir: el cliente podría recibirla igual.'
@@ -423,6 +436,7 @@ export const adminUpdateStatusController = async (req, res) => {
     // así, cuando el panel recarga, ya ve la recarga en camino.
     if (changed && status === 'processing') {
       await queueAutoDelivery(order.id).catch((err) => console.error(`❌ Entrega automática del pedido #${order.order_id}:`, err.message));
+      await queueGifts(order.id).catch((err) => console.error(`❌ Regalo automático del pedido #${order.order_id}:`, err.message));
     }
 
     res.status(200).json({

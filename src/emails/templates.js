@@ -176,9 +176,10 @@ const thumbUrl = (u) => {
 const DETAIL_LABELS = {
     uid: 'UID / ID', gameName: 'Usuario', server: 'Servidor', link: 'Enlace', platform: 'Inicia sesión con', user: 'Cuenta / enlace',
 };
+// Regalo de la tienda de Fortnite (v2:/…): «Epic Games» es lo normal; solo se dice si el usuario es de PlayStation o Xbox.
 export const itemDetailsLine = (details, id) => Object.entries(details || {})
-    .filter(([, v]) => typeof v === 'string' && v.trim())
-    .map(([k, v]) => `${k === 'server' && usesZone(id) ? 'Zone ID' : DETAIL_LABELS[k] || k}: ${v}`)
+    .filter(([k, v]) => typeof v === 'string' && v.trim() && !(k === 'platform' && v === 'Epic Games' && /^v2:\//.test(id)))
+    .map(([k, v]) => `${k === 'server' && usesZone(id) ? 'Zone ID' : k === 'platform' && /^v2:\//.test(id) ? 'Usuario de' : DETAIL_LABELS[k] || k}: ${v}`)
     .join(' · ');
 export const differentAccounts = (items = []) =>
     new Set(items.map((i) => JSON.stringify(i.details ?? {}))).size > 1
@@ -539,6 +540,14 @@ const STATUS_T = {
             h1: '¡Tu pago está confirmado!',
             lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. ${off ? `Ahora estamos fuera de horario: preparamos tu entrega ${off.when}, apenas abramos,` : 'Ya estamos preparando tu entrega'} con los datos que nos diste: no necesitamos tu contraseña ni ningún acceso. Te avisamos en el chat de tu pedido apenas esté lista.`,
         },
+        // Regalo de la tienda que sale solo (lib/gifts.js): qué cuenta agregar se lo dicen el chat y la página de su pedido.
+        processing_gift_auto: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id) => `Confirmamos tu pago del pedido #${id}. Tu regalo sale solo apenas Fortnite lo permita.`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pedido llega como regalo dentro de Fortnite y sale solo apenas Fortnite lo permita: exige 48 horas de amistad con nuestra cuenta. En la página de tu pedido ves si ya somos amigos, qué cuenta agregar y cuándo te llega.`,
+        },
         processing_gift: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
             pre: (id) => `Confirmamos tu pago del pedido #${id}. Si aún no lo hiciste, agrega a uno de nuestros bots en Fortnite.`,
@@ -634,6 +643,13 @@ const STATUS_T = {
             h1: 'Your payment is confirmed!',
             lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. ${off ? `We're closed right now: we'll prepare your delivery ${off.when}, as soon as we open,` : "We're preparing your delivery"} with the details you gave us: we don't need your password or any access. We'll let you know in your order chat as soon as it's ready.`,
         },
+        processing_gift_auto: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id) => `We confirmed your payment for order #${id}. Your gift goes out on its own as soon as Fortnite allows it.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your order arrives as an in-game gift in Fortnite and goes out on its own as soon as Fortnite allows it: it requires 48 hours of friendship with our account. Your order page shows whether we're already friends, which account to add and when it arrives.`,
+        },
         processing_gift: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
             pre: (id) => `We confirmed your payment for order #${id}. If you haven't yet, add one of our bots in Fortnite.`,
@@ -699,7 +715,7 @@ const netLink = (kind) => {
     return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, off = null }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, off = null, giftAuto = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
@@ -707,8 +723,9 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
     // 'pass': Robux comprando su Gamepass, que Roblox acredita unos 5 días después.
     // off: pago confirmado con la tienda cerrada (lib/hours.js → offHoursInfo): el correo dice cuándo lo atendemos.
     // invite: 'gift' | 'pavos' | 'packs' | 'club'; al entregar, abajo del todo se le invita a kidstoreperu.net.
+    // giftAuto: todos los regalos del pedido salen solos (lib/gifts.js).
     // clubCode: se entregó con un código del Club; al entregar se le recuerda canjearlo (lib/netInvite.js → deliveredExtras).
-    const S = (proof && status === 'processing' && (gift ? T.processing_gift : kind === 'uid' ? (modes.length === 1 && modes[0] === 'key' ? T.processing_key : T.processing_uid)
+    const S = (proof && status === 'processing' && (gift ? (giftAuto ? T.processing_gift_auto : T.processing_gift) : kind === 'uid' ? (modes.length === 1 && modes[0] === 'key' ? T.processing_key : T.processing_uid)
         : club ? T.processing_club : T.processing_proof)) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;

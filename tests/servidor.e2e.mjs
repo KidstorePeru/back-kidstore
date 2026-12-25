@@ -17,7 +17,7 @@ import { CLUB_CODE_PRODUCT as CLUB } from '../src/lib/paymentProof.js';
 const PORT = 5444, WEB = 3944, URL = `http://localhost:${WEB}`;
 const dir = mkdtempSync(join(tmpdir(), 'ks-srv-pg-'));
 const MAIL = mkdtempSync(join(tmpdir(), 'ks-srv-mail-'));
-for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD)/.test(k)) delete process.env[k];
+for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD|KIDSTORE_)/.test(k)) delete process.env[k];
 Object.assign(process.env, {
     DATABASE_URL: `postgresql://postgres:local@localhost:${PORT}/srv`, PGSSLMODE: 'disable', PORT: String(WEB), EYAD_SIMULADO: '1',
     MAIL_PREVIEW_DIR: MAIL, ADMIN_EMAIL: 'equipo.prueba@example.com', STORAGE_DRIVER: 'local', UPLOADS_DIR: join(dir, 'uploads'),

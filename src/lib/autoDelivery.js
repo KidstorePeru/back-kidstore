@@ -9,6 +9,9 @@
 //  · Precio máximo por compra según lo que pagó el cliente, y un límite de gasto por día.
 //  · Antes de enviar (o repetir) una compra se mira otra vez el pedido, la pausa, el precio y el límite.
 //  · Lo que no se puede comprar queda «held»: se avisa al equipo y se entrega a mano, como siempre.
+//
+// Los regalos de la tienda de Fortnite (supplier 'gift') están en la misma tabla, pero los lleva lib/gifts.js: aquí solo se
+// cuentan para saber cuándo está completo un pedido.
 import crypto from 'node:crypto';
 import pool from '../db.js';
 import { supplierCall, supplierMode } from './eyad.js';
@@ -23,6 +26,7 @@ import { offHoursInfo } from './hours.js';
 import { accessGames, clubCodeOption, nameWithRegion } from './paymentProof.js';
 import { notifyOrder } from './chatBus.js';
 import { alertAdmins } from './adminAlert.js';
+import { GIFT_GAME, giftProblem, giftTarget, giftsOn, isGift, wouldGift } from './giftRules.js';
 import { adminTexts } from './push.js';
 
 export const MAX_UNITS = 5;              // más unidades del mismo producto: las revisa el equipo
@@ -39,7 +43,7 @@ const OPEN = ['held', 'failed', 'cancelled']; // no se compró: se puede reinten
 const LOCK_SPEND = 7_202_612;            // candado del gasto diario (dos compras a la vez no se pasan del límite)
 
 const usd = (n) => `$${Number(n).toFixed(2)}`;
-const isGamepass = (game) => AUTO_GAMES[game].api === GAMEPASS_API; // se cotiza, se compra y se consulta aparte
+const isGamepass = (game) => AUTO_GAMES[game]?.api === GAMEPASS_API; // se cotiza, se compra y se consulta aparte
 
 /* ── Ajustes ───────────────────────────────────────────────────────────────── */
 
@@ -299,9 +303,18 @@ async function validatePlayer(product, userId, server, timeoutMs = 30_000) {
  *  uid null = lo que escribió el cliente (`raw`) no es válido: no se compraría · noServer = falta su servidor o Zone ID (o
  *  no vale): tampoco · many = demasiadas unidades: va a mano. */
 export async function autoTargetsFor() {
-    const cfg = supplierMode() === 'off' ? null : await loadConfig();
-    if (!cfg || cfg.paused) return () => [];
+    const cfg = supplierMode() === 'off' ? null : await loadConfig(), gifts = await giftsOn();
+    const giftOf = (it, items, rows, form) => {
+        if (!gifts || !wouldGift(rows.filter((r) => r.item === it.itemId))) return [];
+        const { player, platform, raw } = giftTarget(it.details, form);
+        const list = items.map((x) => ({ id: x.itemId, product_id: x.id, quantity: x.quantity, details: x.details }));
+        const many = !!player && !!giftProblem(list.find((x) => x.id === it.itemId), { form_data: form }, list);
+        return [{ item: it.itemId, game: GIFT_GAME, uid: player, server: platform, raw, ...(many ? { many } : {}) }];
+    };
+    if ((!cfg || cfg.paused) && !gifts) return () => [];
     return (items, rows, form) => items.flatMap((it) => {
+        if (isGift(it.id)) return giftOf(it, items, rows, form);
+        if (!cfg || cfg.paused) return [];
         const p = autoProduct(it.id);
         if (!p || !cfg.games[p.game].on || !cfg.games[p.game].packs[p.slug]) return [];
         if (!wouldBuy(rows.filter((r) => r.item === it.itemId), it.quantity)) return [];
@@ -344,7 +357,8 @@ async function tx(fn) {
 /** Última compra de cada unidad (los reintentos viejos no cuentan). */
 export const AUTO_SUMMARY_SQL = `(SELECT json_agg(json_build_object('id', a.id, 'product', a.product_id, 'unit', a.unit, 'status', a.status,
             'reason', a.reason, 'player', a.player_name, 'pack', a.package_name, 'charged', a.charged_usd, 'simulated', a.simulated,
-            'at', a.updated_at, 'since', a.created_at, 'item', a.item_id, 'game', a.game, 'uid', a.user_id, 'server', a.server) ORDER BY a.item_id, a.unit)
+            'at', a.updated_at, 'since', a.created_at, 'item', a.item_id, 'game', a.game, 'uid', a.user_id, 'server', a.server,
+            'supplier', a.supplier, 'reference', CASE WHEN a.supplier = 'gift' THEN a.reference END, 'gift', CASE WHEN a.supplier = 'gift' THEN a.info END) ORDER BY a.item_id, a.unit)
           FROM (SELECT DISTINCT ON (so.item_id, so.unit) so.* FROM supplier_orders so WHERE so.order_id = o.id ORDER BY so.item_id, so.unit, so.id DESC) a)`;
 
 const NOW = Symbol('NOW()'); // la hora de la base de datos (la misma con la que se guarda la entrega del pedido)
@@ -568,23 +582,25 @@ export async function correctTarget(orderId, itemId, fix) {
 
 /**
  * Antes de cambiar el estado de un pedido a mano: anula las compras que aún no salieron.
- * @param {{ accept?: ('running'|'queued')[], from?: string, to?: string }} o
+ * @param {{ accept?: ('running'|'queued')[], from?: string, to?: string, dry?: boolean }} o  dry: solo mira, no anula nada
  *   accept: avisos que quien lo cambia ya leyó y aceptó, uno por uno · from: estado que vio · to: el nuevo
  * @returns {Promise<'ok'|'running'|'queued'|'changed'>}
  *   running: hay una compra en curso (no se puede deshacer: si se acepta, puede llegar igual)
  *   queued:  se va a marcar Entregado y falta comprar algo (si se acepta, se anula y el cliente no la recibe)
  *   changed: el pedido ya no está en `from`: no se anuló nada
  */
-export async function releaseAutoDelivery(orderId, { accept = [], from, to } = {}) {
+export async function releaseAutoDelivery(orderId, { accept = [], from, to, dry = false } = {}) {
     return tx(async (c) => {
         const o = (await c.query('SELECT status FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
         if (from && o?.status !== from) return 'changed';
-        const live = (await c.query('SELECT status FROM supplier_orders WHERE order_id = $1 AND status = ANY($2)', [orderId, LIVE])).rows;
+        // Los regalos se cancelan en su panel (lib/gifts.js → releaseGifts), que se llama antes.
+        const live = (await c.query("SELECT status FROM supplier_orders WHERE order_id = $1 AND status = ANY($2) AND supplier <> 'gift'", [orderId, LIVE])).rows;
         if (!accept.includes('running') && live.some((r) => r.status !== 'queued')) return 'running';
         if (!accept.includes('queued') && to === 'delivered' && live.some((r) => r.status === 'queued')) return 'queued';
+        if (dry) return 'ok';
         await c.query(
             `UPDATE supplier_orders SET status = 'cancelled', reason = 'Se cambió el pedido a mano antes de comprar.', finished_at = NOW(), updated_at = NOW()
-              WHERE order_id = $1 AND status = 'queued'`, [orderId]);
+              WHERE order_id = $1 AND status = 'queued' AND supplier <> 'gift'`, [orderId]);
         return 'ok';
     });
 }
@@ -594,7 +610,7 @@ export async function releaseAutoDelivery(orderId, { accept = [], from, to } = {
 export async function markManual(orderId, rowId) {
     const r = await pool.query(
         `UPDATE supplier_orders s SET status = 'manual', reason = NULL, finished_at = NOW(), updated_at = NOW()
-          WHERE s.id = $1 AND s.order_id = $2 AND s.status = ANY($3) AND ${IS_LAST}`, [rowId, orderId, supplierMode() === 'off' ? [...OPEN, ...SENT] : OPEN]);
+          WHERE s.id = $1 AND s.order_id = $2 AND (s.status = ANY($3) OR (s.supplier <> 'gift' AND s.status = ANY($4))) AND ${IS_LAST}`, [rowId, orderId, OPEN, supplierMode() === 'off' ? SENT : []]);
     if (!r.rowCount) return false;
     notifyOrder(orderId);
     await finishOrder(orderId);
@@ -653,12 +669,12 @@ export async function moveToAccount(orderId) {
 
 /* ── Paso a paso de una compra ─────────────────────────────────────────────── */
 
-async function alertRow(row, kind, reason = row.reason) {
+export async function alertRow(row, kind, reason = row.reason) {
     const o = (await pool.query(
-        `SELECT o.id, o.order_id, o.form_data->>'name' AS name, i.name AS product
+        `SELECT o.id, o.order_id, o.form_data->>'name' AS name, i.name AS product, i.product_id
            FROM orders o JOIN order_items i ON i.id = $2 WHERE o.id = $1`, [row.order_id, row.item_id])).rows[0];
     // Sin esperar: si el correo se reintenta (hasta 35 s), las demás compras no se detienen. Nunca lanza error.
-    if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason: noRid(reason) }));
+    if (o) alertAdmins(adminTexts.auto({ dbId: o.id, orderId: o.order_id, name: o.name, product: o.product, kind, reason: noRid(reason), gift: isGift(o.product_id) }));
 }
 
 /** ¿Otra unidad pedida a la vez, de la misma línea, ya terminó por lo mismo? Basta un aviso (el pedido las muestra todas).
@@ -870,7 +886,8 @@ export async function finishOrder(orderId) {
     const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, delivered_at, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
     if (!o) return;
     const items = (await pool.query('SELECT id, product_id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
-    const rows = (await pool.query('SELECT id, item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const rows = (await pool.query('SELECT id, item_id, unit, status, supplier, created_at, info FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const giftItem = (id) => isGift(items.find((it) => it.id === id)?.product_id);
     const claim = async () => (await pool.query(
         "UPDATE supplier_orders SET announced_at = NOW() WHERE order_id = $1 AND status = 'completed' AND announced_at IS NULL RETURNING id, item_id, created_at, finished_at", [orderId])).rows;
     if (o.status !== 'processing') {
@@ -879,13 +896,18 @@ export async function finishOrder(orderId) {
         const byHand = o.status === 'delivered';
         const late = (await claim()).filter((r) => !byHand || r.finished_at > o.delivered_at);
         if (late.length) {
+            const gift = giftItem(late[0].item_id);
             await alertRow({ order_id: o.id, item_id: late[0].item_id }, 'late', byHand
-                ? 'Ya lo habías marcado Entregado. Si también la hiciste a mano, el cliente la recibió dos veces.'
-                : 'El pedido ya no estaba en «Pagado · por entregar», pero la recarga sí llegó a la cuenta del cliente.');
+                ? `Ya lo habías marcado Entregado. Si también ${gift ? 'lo enviaste' : 'la hiciste'} a mano, el cliente ${gift ? 'lo' : 'la'} recibió dos veces.`
+                : `El pedido ya no estaba en «Pagado · por entregar», pero ${gift ? 'el regalo sí le llegó al cliente' : 'la recarga sí llegó a la cuenta del cliente'}.`);
         }
         return;
     }
-    if (rows.some((r) => LIVE.includes(r.status))) return; // faltan compras en curso: se avisa todo junto
+    // Faltan compras en curso: se avisa todo junto. Un regalo que va a esperar (48 h de amistad, cupo de Fortnite) no
+    // retrasa el aviso de lo que ya llegó.
+    const waits = (r) => r.supplier === 'gift' && r.status === 'processing'
+        && (Date.now() - new Date(r.created_at).getTime() > 10 * 60_000 || Date.parse(r.info?.readyAt ?? '') > Date.now() + 10 * 60_000);
+    if (rows.some((r) => LIVE.includes(r.status) && !waits(r))) return;
     const done = (it) => {
         const rs = rows.filter((r) => r.item_id === it.id);
         return allByHand(rs) || new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit)).size >= it.quantity;
@@ -893,7 +915,8 @@ export async function finishOrder(orderId) {
     // Se había marcado Entregado con la compra en curso, se reabrió y la recarga llegó igual: pudo recibirla dos veces.
     const warnTwice = async (claimed) => {
         const r = claimed.find((x) => o.delivered_at && x.created_at < o.delivered_at && x.finished_at > o.delivered_at);
-        if (r) await alertRow({ order_id: o.id, item_id: r.item_id }, 'late', 'Ya lo habías marcado Entregado antes. Si también la hiciste a mano, el cliente la recibió dos veces.');
+        const gift = r && giftItem(r.item_id);
+        if (r) await alertRow({ order_id: o.id, item_id: r.item_id }, 'late', `Ya lo habías marcado Entregado antes. Si también ${gift ? 'lo enviaste' : 'la hiciste'} a mano, el cliente ${gift ? 'lo' : 'la'} recibió dos veces.`);
     };
     const missing = items.filter((it) => !done(it));
     if (!missing.length) {
@@ -909,13 +932,15 @@ export async function finishOrder(orderId) {
     if (came.length && o.proof_key) {
         // Los Robux de un Gamepass comprado todavía no están en su cuenta: Roblox los acredita unos 5 días después.
         const pass = came.filter((it) => isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');
-        const here = came.filter((it) => !isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');
-        const off = offHoursInfo(o.lang); // lo que falta lo hace una persona
+        const gifts = came.filter((it) => isGift(it.product_id)).map((it) => lit(it.name)).join(', ');
+        const here = came.filter((it) => !isGift(it.product_id) && !isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');
+        const alone = missing.every((it) => rows.some((r) => r.item_id === it.id && LIVE.includes(r.status))); // lo que falta son regalos en espera
+        const off = !alone && offHoursInfo(o.lang); // lo que falta lo hace una persona
         const body = o.lang === 'EN'
-            ? [here && `🎉 *Already in your account:* ${here}.`, pass && `🎟️ *We bought your Gamepass* (${pass}): Roblox credits those Robux in *about 5 days*.`,
-               off ? `We'll get back to the rest of your order ${bold(off.when)}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
-            : [here && `🎉 *Ya está en tu cuenta:* ${here}.`, pass && `🎟️ *Ya compramos tu Gamepass* (${pass}): Roblox te acredita esos Robux en *unos 5 días*.`,
-               off ? `Seguimos con el resto de tu pedido ${bold(off.when)}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
+            ? [gifts && `🎁 *Already sent as a gift:* ${gifts}. Accept it in Fortnite.`, here && `🎉 *Already in your account:* ${here}.`, pass && `🎟️ *We bought your Gamepass* (${pass}): Roblox credits those Robux in *about 5 days*.`,
+               alone ? 'What\'s left goes out on its own as soon as Fortnite allows it: we\'ll let you know here.' : off ? `We'll get back to the rest of your order ${bold(off.when)}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
+            : [gifts && `🎁 *Ya te enviamos como regalo:* ${gifts}. Acéptalo en Fortnite.`, here && `🎉 *Ya está en tu cuenta:* ${here}.`, pass && `🎟️ *Ya compramos tu Gamepass* (${pass}): Roblox te acredita esos Robux en *unos 5 días*.`,
+               alone ? 'Lo que falta sale solo apenas Fortnite lo permita: te avisamos aquí.' : off ? `Seguimos con el resto de tu pedido ${bold(off.when)}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
         await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: body.filter(Boolean).join('\n\n') });
     }
     notifyOrder(o.id);
@@ -937,7 +962,7 @@ export async function tick() {
     if (mode === 'off') return 0;
     const due = await pool.query(
         `UPDATE supplier_orders SET next_at = NOW() + INTERVAL '${LEASE_S} seconds', attempts = attempts + 1
-          WHERE id IN (SELECT id FROM supplier_orders WHERE status IN ('queued', 'sending', 'processing') AND simulated = $1 AND next_at <= NOW()
+          WHERE id IN (SELECT id FROM supplier_orders WHERE status IN ('queued', 'sending', 'processing') AND supplier <> 'gift' AND simulated = $1 AND next_at <= NOW()
                         ORDER BY next_at LIMIT 6 FOR UPDATE SKIP LOCKED)
       RETURNING *`, [mode === 'sim']);
     await Promise.all(due.rows.map(async (row) => {
@@ -949,7 +974,7 @@ export async function tick() {
         }
     }));
     // Recargas que llegaron pero cuyo aviso no salió (p. ej. el servidor se reinició en ese momento).
-    const left = await pool.query("SELECT DISTINCT order_id FROM supplier_orders WHERE status = 'completed' AND announced_at IS NULL AND simulated = $1 LIMIT 20", [mode === 'sim']);
+    const left = await pool.query("SELECT DISTINCT order_id FROM supplier_orders WHERE status = 'completed' AND supplier <> 'gift' AND announced_at IS NULL AND simulated = $1 LIMIT 20", [mode === 'sim']);
     for (const r of left.rows) await finishOrder(r.order_id).catch((err) => console.error('❌ Entrega automática (aviso):', err.message));
     return due.rows.length;
 }
@@ -969,10 +994,10 @@ const NO_KEY = 'Se quitó la clave con esta compra en curso: ya nadie la consult
 export async function closeOrphans() {
     const held = await pool.query(
         `UPDATE supplier_orders SET status = 'held', reason = 'Se quitó la clave de EyadStore antes de comprarla.', finished_at = NOW(), updated_at = NOW()
-          WHERE status = 'queued' AND NOT simulated RETURNING *`);
+          WHERE status = 'queued' AND supplier <> 'gift' AND NOT simulated RETURNING *`);
     const sent = await pool.query(
         `UPDATE supplier_orders SET alerted_at = NOW(), reason = $2
-          WHERE status = ANY($1) AND NOT simulated
+          WHERE status = ANY($1) AND supplier <> 'gift' AND NOT simulated
             AND (reason IS DISTINCT FROM $2 OR alerted_at IS NULL OR alerted_at < NOW() - INTERVAL '24 hours') RETURNING *`, [SENT, NO_KEY]);
     for (const row of [...held.rows, ...sent.rows]) {
         if (await orderState(row.order_id) !== 'processing') continue;

@@ -7,6 +7,8 @@
 // POST /admin/auto/orders/:id/retry  panel: volver a intentar lo que no se compró o falló. { row } = solo esa; { row, uid, server } = con el ID corregido
 // POST /admin/auto/orders/:id/target panel: { item, uid, server } = corregir el ID de un producto que aún no se compró (antes de confirmar el pago)
 // POST /admin/auto/orders/:id/manual panel: { row } = esa recarga ya la hizo el equipo a mano
+// Los tres botones de un pedido valen también para los regalos de la tienda de Fortnite (lib/gifts.js): ahí `uid` es el
+// usuario, `server` su plataforma, y al reintentar pueden venir `force` (enviarlo aunque el pago no cubra el precio) y `accept`.
 import pool from '../db.js';
 import { supplierMode } from '../lib/eyad.js';
 import { network } from '../lib/network.js';
@@ -15,6 +17,8 @@ import { AUTO_GAMES, suggestPackage, samePackage } from '../lib/autoProducts.js'
 import {
     DEFAULTS, loadConfig, saveConfig, getPacks, catalogState, getBalance, testBuying, spentToday, checkPlayer, queueAutoDelivery, correctTarget, markManual,
 } from '../lib/autoDelivery.js';
+import { correctGift, queueGifts, retryGift, stopGift } from '../lib/gifts.js';
+import { isGift } from '../lib/giftRules.js';
 
 const fail = (res, err, what) => {
     console.error(`❌ Entregas automáticas (${what}):`, err.message);
@@ -60,7 +64,7 @@ export const getAutoController = async (req, res) => {
             pool.query(
                 `SELECT s.id, s.order_id AS db_id, o.order_id, o.status AS order_status, o.form_data->>'name' AS customer, i.name AS product, s.product_id,
                         s.game, s.unit, i.quantity, s.user_id, s.server, s.player_name, s.package_name, s.status, s.reason, s.charged_usd, s.max_usd,
-                        s.reference, s.supplier_order_id, s.simulated, s.created_at, s.finished_at,
+                        s.reference, s.supplier_order_id, s.supplier, s.info, s.simulated, s.created_at, s.finished_at,
                         NOT EXISTS (SELECT 1 FROM supplier_orders n WHERE n.item_id = s.item_id AND n.unit = s.unit AND n.id > s.id) AS last,
                         COALESCE(GREATEST(o.delivered_at, o.refunded_at) > s.created_at, FALSE) AS closed
                    FROM supplier_orders s JOIN orders o ON o.id = s.order_id JOIN order_items i ON i.id = s.item_id
@@ -93,7 +97,7 @@ export const getAutoController = async (req, res) => {
                 productId: r.product_id, unit: r.unit, quantity: r.quantity, uid: r.user_id, server: r.server, player: r.player_name,
                 pack: r.package_name, status: r.status, reason: r.reason, charged: r.charged_usd == null ? null : Number(r.charged_usd),
                 max: Number(r.max_usd), reference: r.reference, supplierId: r.supplier_order_id, simulated: r.simulated,
-                createdAt: r.created_at, finishedAt: r.finished_at, last: r.last,
+                createdAt: r.created_at, finishedAt: r.finished_at, last: r.last, supplier: r.supplier, gift: r.supplier === 'gift' ? r.info : null,
                 closed: r.closed, // el pedido se entregó o se reembolsó después de pedirla (aunque luego se reabriera)
             })),
         });
@@ -188,6 +192,13 @@ const WHY = {
     fix: 'Ese dato no es válido. Revísalo e inténtalo otra vez.',
     nothing: 'No hay nada que volver a intentar: ese juego está apagado, o la recarga ya está en curso o completada.',
 };
+const GIFT_WHY = {
+    off: 'Los regalos automáticos están apagados: enciéndelos o envíalo a mano.', status: WHY.status, fix: 'Ese usuario no es válido: escríbelo tal como sale en Fortnite.',
+    row: 'Ese regalo ya cambió: mira cómo quedó.', nothing: 'No hay ningún regalo que enviar: ya salió, está en camino o quedó para ti.', delivered: WHY.status,
+};
+/** ¿Esa fila (o ese producto) es un regalo de la tienda de Fortnite? */
+const giftRow = async (id, row) => (await pool.query("SELECT 1 FROM supplier_orders WHERE id = $1 AND order_id = $2 AND supplier = 'gift'", [row, id])).rowCount > 0;
+const giftItem = async (id, item) => isGift((await pool.query('SELECT product_id FROM order_items WHERE id = $1 AND order_id = $2', [item, id])).rows[0]?.product_id);
 const oldNote = (n) => (n > 1
     ? `Ojo: ${n} unidades de este producto ya se habían enviado con el ID anterior. Esas no se pueden cambiar.`
     : 'Ojo: otra unidad de este producto ya se había enviado con el ID anterior. Esa no se puede cambiar.');
@@ -200,7 +211,9 @@ export const targetAutoController = async (req, res) => {
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(item)) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     if (!fix) return res.status(400).json({ success: false, error: WHY.fix });
     try {
-        const r = await correctTarget(id, item, fix);
+        const gift = await giftItem(id, item);
+        const r = gift ? await correctGift(id, item, fix) : await correctTarget(id, item, fix);
+        if (r.why && gift) return res.status(409).json({ success: false, error: r.reason || (r.why === 'status' ? 'Ese pedido ya se entregó o se reembolsó.' : GIFT_WHY[r.why]) });
         if (r.why) return res.status(409).json({ success: false, error: r.reason || (r.why === 'status' ? 'Ese pedido ya se entregó o se reembolsó.' : r.why === 'nothing' ? 'Ese producto no se entrega solo.' : WHY[r.why]) });
         audit('auto.target', { order: id, items: r.items, fix });
         res.json({ success: true, items: r.items, uid: r.uid, server: r.server, ...(r.oldId ? { note: oldNote(r.oldId) } : {}) });
@@ -212,7 +225,7 @@ export const targetAutoController = async (req, res) => {
 export const retryAutoController = async (req, res) => {
     const id = rowId(req.params.id);
     if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
-    const { row, uid, server } = req.body || {};
+    const { row, uid, server, force, accept, only } = req.body || {}; // only: 'gifts' | 'buys' (sin row) = solo los regalos o solo las recargas
     if (row !== undefined && !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: WHY.row });
     let fix = null;
     if (uid !== undefined) {
@@ -220,7 +233,20 @@ export const retryAutoController = async (req, res) => {
         if (row === undefined || !fix) return res.status(400).json({ success: false, error: WHY.fix });
     }
     try {
-        const r = await queueAutoDelivery(id, { retry: true, row: row ?? null, fix });
+        if (row !== undefined && await giftRow(id, row)) {
+            const r = await retryGift(id, row, { fix, force: force === true, accept: Array.isArray(accept) ? accept.filter((a) => typeof a === 'string') : [] });
+            if (r.ask) return res.status(409).json({ success: false, code: 'GIFT_ASK', ...r });
+            if (r.why || !r.queued) return res.status(409).json({ success: false, error: r.reason || GIFT_WHY[r.why] || GIFT_WHY.row });
+            audit('gifts.retry', { order: id, row, ...(fix ? { fix } : {}), ...(force === true ? { force } : {}) });
+            return res.json({ success: true, queued: 1, held: 0 });
+        }
+        let r = only === 'gifts' ? { why: 'nothing' } : await queueAutoDelivery(id, { retry: true, row: row ?? null, fix });
+        if (row === undefined && only !== 'buys') {
+            // Todo el pedido: también los regalos que aún no se pidieron (p. ej. se encendieron después de confirmar el pago).
+            const g = await queueGifts(id, { retry: true });
+            if (g.queued || g.held) r = { queued: g.queued + (r.queued || 0), held: g.held + (r.held || 0) };
+            else if (only === 'gifts') r = { why: g.why, reason: GIFT_WHY[g.why] };
+        }
         if (r.why) return res.status(409).json({ success: false, error: r.reason || WHY[r.why] || 'No se pudo reintentar.' });
         audit('auto.retry', { order: id, ...r, ...(row !== undefined ? { row } : {}), ...(fix ? { fix } : {}) });
         res.json({ success: true, queued: r.queued, held: r.held, ...(r.oldId ? { note: oldNote(r.oldId) } : {}) });
@@ -233,6 +259,11 @@ export const manualAutoController = async (req, res) => {
     const id = rowId(req.params.id), row = req.body?.row;
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(row)) return res.status(400).json({ success: false, error: 'Pedido no válido.' });
     try {
+        // Un regalo que todavía espera en la cola del panel: primero se detiene allá (si no, llegaría dos veces).
+        if (await giftRow(id, row)) {
+            const s = await stopGift(id, row);
+            if (s.error && s.status !== 'gone' && s.status !== 'held') return res.status(409).json({ success: false, error: s.error });
+        }
         if (!(await markManual(id, row))) return res.status(409).json({ success: false, error: WHY.row });
         audit('auto.manual', { order: id, row });
         res.json({ success: true });

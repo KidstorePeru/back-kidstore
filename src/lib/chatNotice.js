@@ -30,7 +30,7 @@ async function mailUnread(id) {
            FROM orders o JOIN LATERAL (
                 SELECT body, kind, meta->>'auto' AS auto, meta->>'fmt' AS fmt FROM order_messages
                  WHERE order_id = o.id AND sender = 'admin' AND kind IN ('text', 'image') AND id > o.customer_seen_msg
-                   AND COALESCE(meta->>'auto', 'via_account') = 'via_account'
+                   AND COALESCE(meta->>'auto', 'via_account') IN ('via_account', 'gift_add') -- los automáticos, no; salvo los que le piden hacer algo
                    AND created_at > GREATEST(COALESCE(o.chat_emailed_at, '-infinity'), NOW() - INTERVAL '24 hours')
                  ORDER BY id DESC LIMIT 1) m ON TRUE
           WHERE o.id = $1 AND o.access_token IS NOT NULL`, [id, GAP_MIN]);

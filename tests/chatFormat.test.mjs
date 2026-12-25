@@ -33,7 +33,7 @@ test('mensajes automáticos: ninguna marca queda a la vista y todos resaltan alg
     const mix = { kind: 'uid', mode: 'mixed', modes: ['uid', 'user', 'pass', 'group', 'key', 'server'], group: 'mixed' };
     const kinds = ['access', 'xbox', 'wildrift', 'pokemongo', 'genshin', 'hsr', 'zzz', 'wuwa', 'tft', 'lol', 'brawl', 'rocketleague', 'roblox', 'discord'].map((kind) => ({ kind, codeToo: true, lanLas: true }));
     const gift = { kind: 'gift', group: 'fntienda', items: ['Kim K festiva', 'Otro'], epicId: 'ana_1', rest: true };
-    const each = [...uid, mix, ...kinds, { kind: 'multi', games: ['Fortnite', 'Roblox'] }, gift, { club: true }, { clubCode: true }, ...['gift', 'pavos', 'packs', 'club', 'code'].map((invite) => ({ invite }))];
+    const each = [...uid, mix, ...kinds, { kind: 'multi', games: ['Fortnite', 'Roblox'] }, gift, { ...gift, giftAuto: true }, { ...gift, giftAuto: true, items: ['Kim K festiva'], rest: false }, { club: true }, { clubCode: true }, ...['gift', 'pavos', 'packs', 'club', 'code'].map((invite) => ({ invite }))];
     for (const key of ['received', 'confirmed', 'access', 'club_code', 'club_access', 'via_account', 'delivered', 'rejected', 'new_proof', 'refunded']) for (const o of each) for (const lang of ['ES', 'EN']) for (const x of [{}, { off }, { shot: 2, name: 'Ana', some: true, already: true, amount: 'S/ 5' }]) {
         const t = autoText(key, { ...o, ...x, lang });
         if (!t) continue;

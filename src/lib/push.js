@@ -232,8 +232,11 @@ export const adminTexts = {
         urgent: true, // siempre se muestra, aunque el panel esté a la vista; por correo, sin esperar 30 min y con reintentos
     }),
     /** Entregas automáticas (lib/autoDelivery.js). kind: 'held' | 'failed' | 'slow' | 'partial' | 'late'. */
-    auto: ({ dbId, orderId, name, kind, product, reason }) => ({
-        title: {
+    auto: ({ dbId, orderId, name, kind, product, reason, gift = false }) => ({
+        title: gift ? {
+            held: `🎁 Regalo por revisar · #${orderId}`, failed: `⚠️ Un regalo no salió · #${orderId}`, slow: `⏳ Regalo sin confirmar · #${orderId}`,
+            partial: `🧩 Falta una parte por entregar · #${orderId}`, late: `❗ Un regalo salió igual · #${orderId}`,
+        }[kind] : {
             held: `🖐️ Entrégalo a mano · #${orderId}`, failed: `⚠️ La recarga automática falló · #${orderId}`,
             slow: `⏳ La recarga está tardando · #${orderId}`, partial: `🧩 Falta una parte por entregar · #${orderId}`,
             late: `❗ La recarga llegó igual · #${orderId}`,

@@ -353,6 +353,22 @@ async function prepare() {
                 WHERE status IN ('queued', 'sending', 'processing', 'completed', 'manual');
             CREATE INDEX IF NOT EXISTS idx_supplier_orders_order ON supplier_orders(order_id, id);
             CREATE INDEX IF NOT EXISTS idx_supplier_orders_due ON supplier_orders(next_at) WHERE status IN ('queued', 'sending', 'processing');
+            -- Regalos de la tienda de Fortnite (dic 2026, ver lib/gifts.js): también son filas de supplier_orders, con
+            --   supplier = 'gift' · reference = el external_id de la API · supplier_order_id = el pedido en el panel de regalos
+            --   server = plataforma del nombre (epic, psn, xbl) · info = lo que dice el panel de ese regalo
+            --   wake_at = cuándo se vuelve a mirar (next_at queda en 'infinity': el motor de las recargas no las toca nunca).
+            ALTER TABLE supplier_orders ADD COLUMN IF NOT EXISTS supplier VARCHAR(8) NOT NULL DEFAULT 'eyad';
+            ALTER TABLE supplier_orders ADD COLUMN IF NOT EXISTS info     JSONB;
+            ALTER TABLE supplier_orders ADD COLUMN IF NOT EXISTS wake_at  TIMESTAMPTZ;
+            CREATE INDEX IF NOT EXISTS idx_supplier_orders_wake ON supplier_orders(wake_at) WHERE wake_at IS NOT NULL;
+            -- Avisos (webhooks) del panel de regalos que ya se atendieron: uno repetido se ignora.
+            CREATE TABLE IF NOT EXISTS gift_events (
+                id          VARCHAR(80)  PRIMARY KEY,
+                type        VARCHAR(40)  NOT NULL,
+                test        BOOLEAN      NOT NULL DEFAULT FALSE,
+                external_id VARCHAR(120),
+                received_at TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+            );
             -- Ajustes de las entregas automáticas (aparte de site_config, que es pública).
             CREATE TABLE IF NOT EXISTS supplier_config (
                 key        VARCHAR(40) PRIMARY KEY,
