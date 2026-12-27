@@ -116,7 +116,7 @@ test('mensaje de entrega: invita a la web automática con lo que toca, sin prome
     const code = autoText('delivered', { kind: 'access', group: 'club', clubCode: true, invite: 'club' });
     assert.doesNotMatch(code, /renuévalo/); // con código pendiente nunca se le invita a comprar otro
     const gift = autoText('confirmed', { kind: 'gift', group: 'fntienda', epicId: 'JugadorX', items: ['Kim K festiva'] });
-    for (const x of ['KIDSTORE0001 al KIDSTORE0020', '48 h', '«Recibir regalos»']) assert.ok(gift.includes(x), x);
+    for (const x of ['KIDSTORE0001 al KIDSTORE0030', '48 h', '«Recibir regalos»']) assert.ok(gift.includes(x), x);
     assert.ok(gift.split(/\s+/).length <= 52, `${gift.split(/\s+/).length} palabras`);
 });
 
