@@ -322,7 +322,7 @@ const GIFT_MEANWHILE = {
 // Los precios de pavos, paquetes y Club no son los de aquí: no decir que cuestan lo mismo ni menos.
 const NET_LINE = {
     ES: {
-        gift: '⚡ *¿Quieres otro regalo?* Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n_Si no borras al bot, no esperas las 48 h otra vez._',
+        gift: '⚡ *¿Quieres otro regalo?* Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n_Si ya eres amigo de uno de nuestros bots del 0001 al 0020, no esperas las 48 h otra vez._',
         pavos: '⚡ *¿Vas a querer más pavos?* Cómpralos tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/pavos',
         packs: '⚡ *¿Quieres otro paquete?* Cómpralo tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/packs',
         club: '⚡ *Cuando termine tu Club*, renuévalo tú mismo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/club\n⚠️ *No compres otro antes:* perderías el nuevo.',
@@ -330,7 +330,7 @@ const NET_LINE = {
         code: '🎟️ Tu código del Club está arriba en este chat. *Canjéalo aquí* 👇\nhttps://www.kidstoreperu.net/club',
     },
     EN: {
-        gift: "⚡ *Want another gift?* Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n_If you keep the bot as a friend, you won't wait the 48 h again._",
+        gift: "⚡ *Want another gift?* Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n_If you're already friends with one of our bots from 0001 to 0020, you won't wait the 48 h again._",
         pavos: '⚡ *Need more V-Bucks later?* Buy them yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/pavos',
         packs: '⚡ *Want another bundle?* Buy it yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/packs',
         club: "⚡ *When your Crew ends*, renew it yourself on our automatic website 👇\nhttps://www.kidstoreperu.net/club\n⚠️ *Don't buy another before that:* you'd lose it.",
