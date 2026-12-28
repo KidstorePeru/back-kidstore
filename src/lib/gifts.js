@@ -21,7 +21,7 @@ import {
     GIFT_GAME, PEN_PER_100, PLATFORMS, giftConfig, giftPlatform, giftPlayer, giftProblem, giftTarget, giftsOn, isGift, isPlayerId, limaWhen, paidEnough, sameGiftTarget, shopDay, tooLate, wouldGift,
 } from './giftRules.js';
 import { alertRow, finishOrder, loadConfig } from './autoDelivery.js';
-import { giftStepText } from './giftTexts.js';
+import { giftLeftText, giftStepText } from './giftTexts.js';
 import { addMessage } from './chat.js';
 import { notifyCustomer } from './chatNotice.js';
 import { notifyOrder } from './chatBus.js';
@@ -96,18 +96,34 @@ function takeCheck(ip, team) {
 
 /** Le toca agregar a otra cuenta: ninguna lo tiene, o la que agregó está llena y no lo va a aceptar. */
 const mustAdd = (status, accounts) => status === 'not_added' || (status === 'pending_acceptance' && accounts?.length > 0);
-/** La única cuenta que agregó está desconectada o en descanso, y además le faltan horas de amistad: el panel solo dice «ahora
- *  no se puede». Arreglar la cuenta no basta: lo que falta de verdad es esa espera. */
-function friendOf(d) {
-    const list = d?.status === 'unavailable' && d.needs_owner === true && Array.isArray(d.friend_accounts) ? d.friend_accounts.filter(Boolean) : [];
-    if (!list.length || list.some((a) => a.friendship === 'complete')) return d;
-    const at = list.filter((a) => a.friendship === 'waiting').map((a) => Date.parse(a.ready_at ?? '')).filter(Number.isFinite);
-    return at.length ? { ...d, message: '', status: 'waiting_friendship', ready_at: new Date(Math.min(...at)).toISOString() } : d;
+/** Varios regalos y alguno sale ya: la fecha del panel es la del último. Si no sale ninguno, es la del primero que se pueda. */
+const inPart = (d) => /una parte ahora/i.test(d?.message ?? '');
+/** Lo que espera ese regalo no se arregla solo (faltan pavos, hay que volver a vincular una cuenta), o no antes de que el objeto
+ *  salga de la tienda: así lo dice el panel, regalo por regalo. */
+const FIX = ['no_vbucks', 'account_unavailable'];
+/** «Ahora no se puede» (unavailable), pero lo que de verdad falta son las 48 h de otra cuenta que también agregó: el panel solo
+ *  mira las que ya las cumplieron (cuándo se les libera un envío), y lo envía desde la primera que pueda. Lo mismo si la única
+ *  que agregó está desconectada o en descanso: arreglarla no basta.
+ *  `item`: el regalo, si ya se pidió. Él dice qué espera (esa otra cuenta puede no tener pavos para este objeto) y cuándo se
+ *  intenta, que nunca es después. */
+function friendOf(d, item) {
+    if (d?.status !== 'unavailable' || !Array.isArray(d.friend_accounts) || inPart(d)) return d;
+    const list = d.friend_accounts.filter(Boolean), old = list.some((a) => a.friendship === 'complete'), code = item?.waiting_code, from = Date.parse(item?.next_attempt_at ?? '') - 60_000;
+    if (old ? ['no_slots', ...FIX].includes(code) : d.needs_owner !== true) return d;
+    const at = list.filter((a) => a.friendship === 'waiting' && (!old || !a.problem || (code && a.problem === 'vbucks'))).map((a) => Date.parse(a.ready_at ?? ''))
+        .filter((t) => Number.isFinite(t) && !(old && t < from)), first = Math.min(...at);
+    if (!at.length || (old && (first <= Date.now() || Date.parse(d.ready_at ?? '') <= first))) return d;
+    return { ...d, message: '', status: 'waiting_friendship', ready_at: new Date(first).toISOString() };
+}
+/** Cuántos de nuestros bots agregó, y cuántos ya cumplieron las 48 h. */
+function botsOf(d) {
+    const list = (Array.isArray(d.friend_accounts) ? d.friend_accounts : []).filter(Boolean);
+    return { bots: list.filter((a) => a.friendship === 'complete').length, added: list.length };
 }
 /** Ese jugador no lo puede recibir, llegue cuando llegue: ya lo tiene, ya va en camino o no acepta regalos. */
 const CANNOT = { already_sent: 'owned', already_owned: 'owned', already_queued: 'coming', gifts_disabled: 'off' };
 /** ¿Le puede llegar? true · false (con su motivo) · null = no se puede saber ahora (no frena la compra). */
-async function verdict(item, status) {
+async function verdict(item, status, bots) {
     const base = { id: item.offer_id, name: clip(item.name, 120), leavesAt: iso(item.leaves_at), from: iso(item.earliest_delivery_at) };
     if (item.deliverable === true) return { ...base, ok: true };
     if (CANNOT[item.reason]) return { ...base, ok: false, reason: CANNOT[item.reason] };
@@ -116,7 +132,8 @@ async function verdict(item, status) {
         const s = await getShop();
         return s?.fresh && !s.offers.has(item.offer_id) ? { ...base, ok: false, reason: 'gone' } : { ...base, ok: null };
     }
-    return item.deliverable === false && status !== 'unknown' ? { ...base, ok: false, reason: 'leaves' } : { ...base, ok: null };
+    // Ya es amigo de alguno hace 48 h: lo que no llega a tiempo es el próximo envío libre.
+    return item.deliverable === false && status !== 'unknown' ? { ...base, ok: false, reason: bots > 0 ? 'slots' : 'leaves' } : { ...base, ok: null };
 }
 
 /**
@@ -125,7 +142,7 @@ async function verdict(item, status) {
  *   paid: su regalo ya se pidió, y se sigue aunque se apague el interruptor
  *   buying: todavía no compra: se mira además si puede recibir cada objeto (con el pedido hecho, el panel diría «ya va en camino»)
  * @returns {Promise<{ enabled: false } | { enabled: true, status: string, message?: string, player?: string, platform?: string,
- *   readyAt?: string|null, accounts?: string[], wait?: number, items?: { id: string, name: string, ok: boolean|null, reason?: 'gone'|'leaves'|'soon'|'owned'|'coming'|'off', leavesAt: string|null, from: string|null }[] }>}
+ *   readyAt?: string|null, accounts?: string[], bots?: number, added?: number, wait?: number, items?: { id: string, name: string, ok: boolean|null, reason?: 'gone'|'leaves'|'soon'|'owned'|'coming'|'off', leavesAt: string|null, from: string|null }[] }>}
  *   status: los de la API, más 'not_found' | 'ambiguous' | 'format' (el dato no puede ser un nombre) | 'unavailable_api' (no se
  *   pudo preguntar: la compra sigue como siempre) · wait: segundos para poder preguntar otra vez a Fortnite
  *   enabled: false = los regalos van a mano, como siempre.
@@ -165,9 +182,9 @@ async function askCustomer({ name, plat, ids, refresh, key, buying }) {
         return show(res, ids);
     };
     if (r.http === 200 && STATUSES.includes(r.data.status)) {
-        const d = friendOf(r.data), items = await Promise.all((Array.isArray(d.items) ? d.items : []).filter((i) => i && typeof i.offer_id === 'string').map((i) => verdict(i, d.status)));
+        const d = friendOf(r.data), items = await Promise.all((Array.isArray(d.items) ? d.items : []).filter((i) => i && typeof i.offer_id === 'string').map((i) => verdict(i, d.status, botsOf(d).bots)));
         const firm = ['ready', 'waiting_friendship'].includes(d.status) && items.every((i) => i.ok || ['owned', 'coming'].includes(i.reason));
-        return keep({ status: d.status, message: clip(d.message, 400), player: clip(d.player?.name || name, 60), platform: PLATFORMS[d.player?.platform] ? d.player.platform : plat, readyAt: iso(d.ready_at),
+        return keep({ status: d.status, message: clip(d.message, 400), player: clip(d.player?.name || name, 60), platform: PLATFORMS[d.player?.platform] ? d.player.platform : plat, readyAt: iso(d.ready_at), ...botsOf(d),
             accounts: (Array.isArray(d.add_accounts) ? d.add_accounts : []).map((a) => clip(a?.name ?? a, 40)).filter(Boolean).slice(0, 6), items }, firm ? 120_000 : 20_000);
     }
     if (r.code === 'player_not_found' || r.code === 'player_ambiguous') return keep({ status: r.code === 'player_not_found' ? 'not_found' : 'ambiguous', message: r.message, player: name, platform: plat }, 60_000);
@@ -472,6 +489,8 @@ async function post(rows, first) {
     return refuse(rows, r, first);
 }
 
+/** Para el dueño: ya son amigos, pero ninguno de sus bots tiene un envío libre a tiempo. */
+const lateSlots = (readyAt, leaves) => `Sus bots no pueden enviarlo hasta ${limaWhen(readyAt)} y sale de la tienda ${leaves ? limaWhen(leaves) : 'antes'}: envíalo desde otra cuenta amiga, ofrécele otro o devuélvele su dinero.`;
 const NAMED = (row) => `«${row.user_id}»${row.server && row.server !== 'epic' ? ` en ${PLATFORMS[row.server]}` : ''}`;
 /** Lo que vale para todo el pedido. Con cualquier otro «no» se culpa solo al objeto que diga el panel. */
 const FOR_ALL = ['external_id_conflict', 'price_changed', 'player_not_found', 'player_ambiguous', 'no_accounts', 'shop_limit', 'test_limit'];
@@ -507,10 +526,16 @@ async function refuse(rows, r, first) {
         case 'cannot_deliver_in_time': {
             // Puede ser con lo que Fortnite dijo hace rato: antes de dar la venta por perdida se le pregunta otra vez.
             const c = bad.some((x) => !x.info?.rechecked) ? await checkGift({ player: row.user_id, platform: row.server, offers: bad.map((x) => x.product_id), refresh: true, team: true }) : {};
+            // ¿Y por qué no llega? Si ya es amigo de algún bot hace 48 h, es que no tiene envíos libres hasta después.
+            const del = r.details?.delivery && typeof r.details.delivery === 'object' ? friendOf(r.details.delivery) : null, cur = STATUSES.includes(c.status) && c.status !== 'unknown' ? c : { status: del?.status, readyAt: iso(del?.ready_at) };
+            const full = del && cur.readyAt && already({ friend: cur.status, bots: botsOf(del).bots });
             const blind = !!c.wait || c.status === 'unavailable_api', fine = (x) => c.items?.some((i) => i.id === x.product_id && i.ok !== false);
-            return Promise.all(bad.map((x) => (!x.info?.rechecked && (blind || fine(x))
+            const lost = bad.filter((x) => x.info?.rechecked || !(blind || fine(x)));
+            const out = await Promise.all(bad.map((x) => (!lost.includes(x)
                 ? later(x, 'Se vuelve a comprobar la amistad con el cliente.', c.wait ? c.wait + 1 : 10, { ...same(x), rechecked: !blind, ...(rest.length ? { apart: true } : {}) })
-                : close(x, 'held', 'Sale de la tienda antes de poder enviarlo (faltan las 48 horas de amistad): ofrécele otro objeto o devuélvele su dinero.'))));
+                : close(x, 'held', full ? lateSlots(cur.readyAt) : 'Sale de la tienda antes de poder enviarlo (faltan las 48 horas de amistad): ofrécele otro objeto o devuélvele su dinero.', full ? { slotLate: true, ...botsOf(del) } : {}))));
+            if (full && lost.length) await tellLate(lost, botsOf(del)).catch((err) => console.error('❌ Regalos (aviso al cliente):', err.message));
+            return out;
         }
         case 'item_not_in_shop': return hold('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.');
         case 'player_not_found': return hold(`Fortnite no encuentra a ${NAMED(row)}: pídele su usuario exacto por el chat y corrígelo.`, { who: true });
@@ -608,13 +633,15 @@ async function cancelThere(stale, opts) {
     return lost(row, g.http === 200 ? c : g);
 }
 
+const DO = { vbucks: (n, a) => `recargar ${a.missing_vbucks > 0 ? `${Number(a.missing_vbucks).toLocaleString('en-US')} ` : ''}pavos en ${n}`, disconnected: (n) => `volver a vincular ${n}`, paused: (n) => `quitarle el descanso a ${n}` };
 /** Lo que tiene que hacer el dueño para que ese regalo salga, según las cuentas que el cliente ya agregó (con arreglar una
- *  basta), o null si solo hay que esperar. */
-function ownerMust(d) {
-    if (d.needs_owner !== true) return null;
-    const DO = { vbucks: (n, a) => `recargar ${a.missing_vbucks > 0 ? `${Number(a.missing_vbucks).toLocaleString('en-US')} ` : ''}pavos en ${n}`, disconnected: (n) => `volver a vincular ${n}`, paused: (n) => `quitarle el descanso a ${n}` };
-    const list = (Array.isArray(d.friend_accounts) ? d.friend_accounts : []).filter((a) => a && Object.hasOwn(DO, a.problem)).slice(0, 2).map((a) => DO[a.problem](clip(a.name, 40), a));
-    return list.join(' o ') || 'revisar tus cuentas';
+ *  basta), o null si solo hay que esperar. `code`: qué espera el regalo. Entre todas sus cuentas pueden alcanzar los pavos y que
+ *  no los tenga la que sí puede enviarlo a tiempo: eso solo lo dice él. */
+function ownerMust(d, code) {
+    const friends = (Array.isArray(d.friend_accounts) ? d.friend_accounts : []).filter(Boolean), all = d.needs_owner === true;
+    if (!all && !(FIX.includes(code) && friends.some((a) => a.friendship === 'complete'))) return null;
+    const list = friends.filter((a) => Object.hasOwn(DO, a.problem) && (all || code === 'account_unavailable')).slice(0, 2).map((a) => DO[a.problem](clip(a.name, 40), a));
+    return list.join(' o ') || (all ? 'revisar tus cuentas' : code === 'no_vbucks' ? 'recargar pavos en uno de los bots que agregó' : null);
 }
 /** Por qué no salió, cuando el panel lo dice con un código que tiene una salida clara. Con los demás, su propio texto. */
 const FAILED = {
@@ -633,33 +660,60 @@ function nextLook(row, item, delivery) {
     if (item.status === 'sending' || item.cancel_requested) return inSeconds(8);
     const age = sentAge(row), s = age < 3 * 60_000 ? 10 : age < 20 * 60_000 ? 45 : 600;
     const due = [delivery?.ready_at, item.next_attempt_at].map((t) => (Date.parse(t ?? '') - Date.now()) / 1000 + 20).filter((x) => x > 20);
+    // Lo está intentando justo ahora (mira su cola cada 30 s): enseguida dirá otra cosa.
+    if (Math.abs(Date.parse(item.next_attempt_at ?? '') - Date.now() + 60_000) < 60_000) due.push(20);
     return inSeconds(Math.max(8, Math.min(s, ...due)));
+}
+
+/** Lo que dice el panel de ese regalo, como se guarda en `info`. */
+function readRow(data, row) {
+    const item = itemOf(data, row), raw = data.delivery && typeof data.delivery === 'object' ? data.delivery : null, d = friendOf(raw, item), part = inPart(raw), code = item.waiting_code ?? '?';
+    const queue = data.items.filter((i) => i?.status === 'queued'), now = Date.now(), leaves = Date.parse(item.leaves_at ?? ''), next = Date.parse(item.next_attempt_at ?? '');
+    // Un envío del pedido quedó en duda y el panel está leyendo el historial: si llegó, los pavos ya se gastaron. No «faltan».
+    const looking = queue.some((i) => i.needs_check === true && i.waiting_code === 'epic_unavailable');
+    // Está por intentarlo: lo que dice que espera es de la vez anterior, y en segundos dirá otra cosa. (Justo antes de que el
+    // objeto salga de la tienda lo intenta cada minuto: ahí ya no se espera nada.)
+    const soon = item.status === 'queued' && next > now - 120_000 && next < now + 90_000 && !(leaves < now + 10 * 60_000);
+    // Lo que el panel dice de la amistad es de todo el pedido: con varios, este puede ser justo el que sale ya.
+    const goesNow = queue.length > 1 && ['', 'epic_unavailable', 'retrying'].includes(code);
+    // Tampoco espera la amistad que falta si otra cuenta ya es su amiga: ese puede salir antes, aunque el panel ponga a todos la
+    // fecha del último. (Con un solo regalo, el panel ya no habla de amistad en ese caso.)
+    const able = (Array.isArray(d?.friend_accounts) ? d.friend_accounts : []).filter((a) => a?.friendship === 'complete' && !['disconnected', 'paused'].includes(a.problem)).length, ripe = queue.length > 1 && able > 0;
+    // Ahora no sale ninguno: esa fecha es la del más caro. Si este cuesta menos y todavía se va a intentar con tiempo, quizá salga
+    // antes desde otra cuenta; si no, lo que deja la tienda antes de esa fecha ya no llega.
+    const none = raw?.status === 'unavailable' && !part, cheap = able > 1 && queue.some((i) => i.price_vbucks > item.price_vbucks) && next < leaves - 5 * 60_000;
+    const must = goesNow || (looking && item.needs_check === true) ? null : looking || typeof d?.needs_owner !== 'boolean' ? undefined : ownerMust(d, code);
+    const info = {
+        check: item.needs_check === true, cancelling: item.cancel_requested === true, mates: item.status === 'cancelled' || matesFailed(data, row), wait: shortReason(item.waiting_reason, 200) || null, next: iso(item.next_attempt_at), leaves: iso(item.leaves_at),
+        from: clip(item.sent_from, 60) || null, sentAt: iso(item.sent_at), seen: new Date().toISOString(), lostAt: null, misses: 0,
+        code: clip(item.status === 'failed' ? item.error_code : item.waiting_code, 40) || null, byHand: item.sent_by_hand === true,
+        // (Al que sale ya, o al que está en duda porque ya se intentó enviar, no le falta nada. Recién recargada la cuenta, el
+        // regalo todavía dice que le faltan pavos hasta que se intenta.)
+        ...(must === undefined || (soon && must && d.needs_owner !== true) ? {} : { owner: must }),
+        ...(row.info?.again && item.status !== 'failed' ? { again: null } : {}), // el reintento ya entró
+        goes: goesNow || (soon && part) || (ripe && (!none || cheap) && leaves <= Date.parse(d.ready_at ?? '')), soon,
+        // «unknown» = Fortnite no contestó esta vez: no borra lo que ya se sabía (a qué cuentas agregar, cuándo sale).
+        ...(d && STATUSES.includes(d.status) && !(d.status === 'unknown' && row.info?.friend) ? { ...botsOf(d), friend: d.status, readyAt: iso(d.ready_at), message: clip(d.message, 400), accounts: (Array.isArray(d.add_accounts) ? d.add_accounts : []).map((a) => clip(a?.name ?? a, 40)).filter(Boolean).slice(0, 6) } : {}),
+    };
+    // Con la amistad que corre ya no llega, pero otra cuenta que también agregó llegaría si no estuviera desconectada o en descanso.
+    info.rescue = (info.friend === 'waiting_friendship' && tooLate(info) ? d.friend_accounts?.find((a) => ['disconnected', 'paused'].includes(a?.problem) && (a.friendship === 'complete' || Date.parse(a.ready_at ?? '') < leaves)) : null) ?? null;
+    if (info.rescue) info.rescue = DO[info.rescue.problem](clip(info.rescue.name, 40));
+    // (Ya salió de la tienda: queda lo último que se supo. El panel lo cierra en segundos.)
+    if (!info.friend || soon || leaves <= now) return { item, d, info };
+    // La hora de otra cuenta no le sirve: sale apenas se arregle.
+    if (already(info) && FIX.includes(code)) Object.assign(info, { friend: 'unavailable', readyAt: null });
+    // Ya son amigos y ninguno de sus bots puede enviarlo antes de que el objeto salga de la tienda. (Si quizá ya le llegó, no se
+    // dice nada: primero hay que saberlo.) Poner pavos tampoco lo salvaría.
+    info.slotLate = (none && already(info) && !info.goes && !info.check && leaves > now && Date.parse(info.readyAt ?? '') >= leaves) || null;
+    if (info.slotLate) info.owner = null;
+    return { item, d, info };
 }
 
 /** Aplica lo que dice el panel. @param {{ stop?: boolean, tried?: boolean }} opts stop: el equipo lo quiere parar · tried: ya
  *  se intentó cancelar */
 async function settle(row, data, opts = {}) {
-    const item = itemOf(data, row), d = data.delivery && typeof data.delivery === 'object' ? friendOf(data.delivery) : null;
-    const queue = data.items.filter((i) => i?.status === 'queued');
-    // Un envío del pedido quedó en duda y el panel está leyendo el historial: si llegó, los pavos ya se gastaron. No «faltan».
-    const looking = queue.some((i) => i.needs_check === true && i.waiting_code === 'epic_unavailable');
-    // Lo que el panel dice de la amistad es de todo el pedido: con varios, este puede ser justo el que sale ya.
-    const goesNow = queue.length > 1 && ['', 'epic_unavailable', 'retrying'].includes(item.waiting_code ?? '?');
-    // Tampoco espera la amistad que falta si otra cuenta ya es su amiga: ese puede salir antes, aunque el panel ponga a todos la
-    // fecha del último. (Con un solo regalo, el panel ya no habla de amistad en ese caso.)
-    const ripe = queue.length > 1 && Array.isArray(d?.friend_accounts) && d.friend_accounts.some((a) => a?.friendship === 'complete' && !['disconnected', 'paused'].includes(a.problem));
+    const { item, d, info } = readRow(data, row);
     const live = LIVE.includes(row.status), last = live || await isLast(row), mine = live || (last && row.status !== 'manual');
-    const info = {
-        check: item.needs_check === true, cancelling: item.cancel_requested === true, mates: item.status === 'cancelled' || matesFailed(data, row), wait: shortReason(item.waiting_reason, 200) || null, next: iso(item.next_attempt_at), leaves: iso(item.leaves_at),
-        from: clip(item.sent_from, 60) || null, sentAt: iso(item.sent_at), seen: new Date().toISOString(), lostAt: null, misses: 0,
-        code: clip(item.status === 'failed' ? item.error_code : item.waiting_code, 40) || null, byHand: item.sent_by_hand === true,
-        // (Al que sale ya, o al que está en duda porque ya se intentó enviar, no le falta nada.)
-        ...(goesNow || (looking && item.needs_check === true) ? { owner: null } : looking ? {} : d && typeof d.needs_owner === 'boolean' ? { owner: ownerMust(d) } : {}),
-        ...(row.info?.again && item.status !== 'failed' ? { again: null } : {}), // el reintento ya entró
-        goes: goesNow || (ripe && Date.parse(item.leaves_at ?? '') <= Date.parse(d.ready_at ?? '')),
-        // «unknown» = Fortnite no contestó esta vez: no borra lo que ya se sabía (a qué cuentas agregar, cuándo sale).
-        ...(d && STATUSES.includes(d.status) && !(d.status === 'unknown' && row.info?.friend) ? { friend: d.status, readyAt: iso(d.ready_at), message: clip(d.message, 400), accounts: (Array.isArray(d.add_accounts) ? d.add_accounts : []).map((a) => clip(a?.name ?? a, 40)).filter(Boolean).slice(0, 6) } : {}),
-    };
     const again = async (saved) => saved ?? load(row.id);
     if (row.status === 'completed') return again(await save(row, { wake_at: null }));
 
@@ -686,23 +740,29 @@ async function settle(row, data, opts = {}) {
             // Le falta algo que solo puede hacer el dueño (pavos, volver a vincular la cuenta): se avisa al saberlo, aunque
             // falten horas de amistad, y otra vez cuando ya tendría que salir. Sin motivo de espera, el panel está por enviarlo.
             const must = saved.info?.owner, early = ['waiting_friendship', 'pending_acceptance', 'not_added'].includes(saved.info?.friend), stage = !must ? 0 : early ? 1 : saved.info.code ? 2 : 0;
-            const back = saved.info?.ownerOk && Date.now() - Date.parse(saved.info.ownerAt) > SLOW_AGAIN_MS;
-            if (want && status === 'processing' && stage && (back || stage > (saved.info.ownerTold ?? 0)) && !tooLate(saved.info)) {
+            // (Si ya salió de la tienda, el panel lo cierra en segundos y de eso sí se avisa.)
+            const left = !(Date.parse(saved.info?.leaves ?? '') <= Date.now()), back = saved.info?.ownerOk && Date.now() - Date.parse(saved.info.ownerAt) > SLOW_AGAIN_MS;
+            if (want && left && status === 'processing' && stage && !saved.info.slotLate && (back || stage > (saved.info.ownerTold ?? 0)) && !tooLate(saved.info)) {
                 const told = await save(saved, {}, { ownerTold: stage, ownerAt: new Date().toISOString(), ownerOk: null });
-                if (told) await alertGift(told, 'held', early ? `Sale solo ${saved.info.readyAt ? limaWhen(saved.info.readyAt) : 'al cumplirse las 48 horas de amistad'}, pero antes te toca ${must}.` : `Te toca ${must}. Sigue en la cola y sale solo apenas lo hagas: no lo envíes a mano.`);
+                if (told) await alertGift(told, 'held', early || (Date.parse(saved.info.readyAt ?? '') > Date.now() && !FIX.includes(saved.info.code)) ? `Sale solo ${saved.info.readyAt ? limaWhen(saved.info.readyAt) : 'al cumplirse las 48 horas de amistad'}, pero antes te toca ${must}.` : `Te toca ${must}. Sigue en la cola y sale solo apenas lo hagas: no lo envíes a mano.`);
                 return stuck ? { ...(told ?? saved), unknown: true } : told ?? load(row.id);
             }
             // No nos agregó a tiempo: el equipo se entera ahora, no cuando el objeto salga de la tienda.
-            if (want && status === 'processing' && !saved.info?.noTime && tooLate(saved.info)) {
+            if (want && left && status === 'processing' && !saved.info?.noTime && !saved.info?.slotLate && !(saved.info?.soon && already(saved.info)) && tooLate(saved.info)) {
                 const told = await save(saved, {}, { noTime: true });
-                if (told) await alertGift(told, 'held', 'El objeto sale de la tienda antes de cumplir las 48 horas de amistad: ofrécele otro o devuélvele su dinero.');
+                if (told) await alertGift(told, 'held', told.info.rescue ? `Te toca ${told.info.rescue} antes de que el objeto salga de la tienda (${limaWhen(told.info.leaves)}): con la otra cuenta que agregó ya no llega.`
+                    : 'El objeto sale de la tienda antes de cumplir las 48 horas de amistad: ofrécele otro o devuélvele su dinero.');
+            }
+            if (want && left && status === 'processing' && saved.info?.slotLate && !saved.info.slotTold) {
+                const told = await save(saved, {}, { slotTold: new Date().toISOString() });
+                if (told) await alertGift(told, 'held', lateSlots(saved.info.readyAt, saved.info.leaves));
             }
             return stuck ? { ...saved, unknown: true } : saved;
         }
         case 'sent': {
             if (mine) {
                 const saved = await save(row, { status: 'completed', reason: null, finished_at: NOW, wake_at: null, player_name: clip(data.player?.name, 80) || row.player_name }, { ...info, check: false, cancelling: false });
-                if (saved) await finishOrder(row.order_id);
+                if (saved) await finishOrder(row.order_id, (o, missing) => whatIsLeft(o, missing, data));
                 return again(saved);
             }
             const saved = await save(row, { wake_at: null }, { ...info, lateTold: true });
@@ -747,37 +807,113 @@ async function settle(row, data, opts = {}) {
 
 /* ── Contarle al cliente en qué va ─────────────────────────────────────────── */
 const RANK = { not_added: 1, pending_acceptance: 2, full: 2.5, waiting_friendship: 3, unavailable: 4 };
-/** Un mensaje por paso y por jugador, y nunca hacia atrás: aunque Fortnite vaya y venga, no se le escribe dos veces lo mismo. */
-async function tell(row) {
-    const step = row.info?.friend === 'pending_acceptance' && mustAdd(row.info.friend, row.info.accounts) ? 'full' : row.info?.friend, rank = RANK[step];
-    // Sin cupo hoy: suele resolverse en minutos. Solo se le escribe si de verdad va a esperar.
-    if (!rank || rank <= (row.info.told ?? 0) || (row.info.friend === 'unavailable' && sentAge(row) < SLOW_MS)) return;
+/** Ya es amigo de alguno hace 48 h: si no sale, no es por falta de amistad. */
+const already = (i) => i?.friend === 'unavailable' || (i?.friend === 'waiting_friendship' && i.bots > 0);
+/** Por qué no sale (ver waitText en giftTexts.js). */
+const waitWhy = (i) => (i.slotLate ? 'late' : Date.parse(i.readyAt ?? '') > Date.now() && !(Date.parse(i.leaves ?? '') <= Date.parse(i.readyAt)) ? (i.friend === 'waiting_friendship' ? 'young' : 'slots') : i.owner ? 'owner' : 'other');
+const TIMED = ['slots', 'young'];
+/** Lo mismo de varios a la vez: se le da un solo motivo, y la primera hora. */
+function whyAll(list) {
+    const all = list.map((i) => ({ why: waitWhy(i), readyAt: i.readyAt })), timed = all.filter((x) => TIMED.includes(x.why)).sort((a, b) => Date.parse(a.readyAt) - Date.parse(b.readyAt));
+    const why = ['late', timed[0]?.why, 'owner', 'other'].find((w) => all.some((x) => x.why === w));
+    return { why, readyAt: TIMED.includes(why) ? timed[0].readyAt : null };
+}
+/** La hora que se le dio ya pasó (con un margen: el panel intenta enviarlo justo entonces). */
+const hourGone = (i) => !(Date.parse(i.toldAt ?? '') + 5 * 60_000 > Date.now());
+/** ¿Vale la pena explicárselo otra vez? Solo si lo que se le dijo ya no es cierto, y cuatro veces como mucho. */
+function retell(i, why) {
+    if (why === 'other' || (i.toldN ?? 1) >= 4) return false;
+    return TIMED.includes(i.toldWhy) ? why === 'late' || hourGone(i) : why !== i.toldWhy;
+}
+/** moved: acaba de recibir otro de sus regalos: la cuenta de explicaciones empieza de nuevo. */
+async function markTold(rows, rank, why, readyAt, c, moved = false) {
+    const n = moved ? 1 : 1 + Math.max(0, ...rows.filter((r) => r.info?.told === rank).map((r) => r.info.toldN ?? 1));
+    await c.query("UPDATE supplier_orders SET info = COALESCE(info, '{}'::jsonb) || $2::jsonb WHERE id = ANY($1)", [rows.map((r) => r.id),
+        JSON.stringify({ told: rank, toldOn: new Date().toISOString(), toldAt: rank >= RANK.waiting_friendship ? readyAt ?? null : null, ...(why ? { toldWhy: why, toldN: n } : {}) })]);
+}
+/** A esa hora ya no estará en la tienda: no se le nombra al darla. */
+const goneBy = (i, why, readyAt) => TIMED.includes(why) && Date.parse(i?.leaves ?? '') <= Date.parse(readyAt);
+const titles = (rows, o) => rows.map((r) => publicName({ id: r.product_id, name: r.name }, o.lang));
+/** Se envió una parte: por qué no salió lo que falta, para decirlo en ese mismo aviso (autoDelivery.js → finishNow).
+ *  null = no se sabe, o está por salir: ese aviso no lo explica. `data`: lo que acaba de contestar el panel; lo guardado de los
+ *  demás puede ser de antes de este envío. */
+async function whatIsLeft(o, missing, data) {
+    const rows = (await lastRows(o.id)).filter((r) => missing.includes(r.item_id));
+    if (rows.length !== missing.length || new Set(rows.map((r) => `${r.server}|${r.user_id?.toLowerCase()}`)).size !== 1) return null;
+    const now = rows.map((r) => (data?.id && r.supplier_order_id === clip(data.id, 80) && itemOf(data, r) ? readRow(data, r) : { item: {}, info: r.info ?? {}, old: true }));
+    if (rows.some((r, n) => r.status !== 'processing' || (now[n].item.status ?? 'queued') !== 'queued' || now[n].info.goes || now[n].info.soon || now[n].info.check || now[n].info.cancelling)) return null;
+    const list = now.map((x) => x.info), [i] = list, stuck = list.every(already);
+    if (stuck ? now.some((x) => x.old) : list.some((x) => x.friend !== 'waiting_friendship' || already(x) || x.readyAt !== i.readyAt || !(Date.parse(x.readyAt ?? '') > Date.now()) || tooLate(x))) return null;
+    const step = stuck ? 'unavailable' : 'waiting_friendship', { why, readyAt } = stuck ? whyAll(list) : { why: null, readyAt: i.readyAt };
+    if (list.some((x) => goneBy(x, why, readyAt))) return null;
+    return { text: giftLeftText(step, { lang: o.lang, items: titles(rows, o), readyAt, why, bots: i.bots, added: i.added }),
+        // Si tell() se lo acaba de explicar en otro mensaje, aquí no se repite (y al revés: después de esto, tell() ya no lo dice).
+        claim: () => tx(async (c) => {
+            await c.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [o.id]);
+            const last = (await c.query('SELECT id, info FROM supplier_orders WHERE id = ANY($1)', [rows.map((r) => r.id)])).rows;
+            if (last.some((r) => Date.now() - Date.parse(r.info?.toldOn ?? '') < 2 * 60_000)) return false;
+            await markTold(last, RANK[step], why, readyAt, c, true);
+            return true;
+        }) };
+}
+/** Escribe en el chat de ese jugador. `make` decide qué, con el pedido bloqueado: { text, auto } o null.
+ *  rows: todos los intentos de sus regalos en este pedido. */
+async function write(row, make) {
     const out = await tx(async (c) => {
         const o = (await c.query('SELECT id, order_id, status, lang, access_token, proof_key, customer_seen_at FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0];
         if (o?.status !== 'processing') return null;
         const rows = (await c.query(
-            `SELECT s.id, s.status, s.info, i.name, i.product_id, ${IS_LAST} AS last FROM supplier_orders s JOIN order_items i ON i.id = s.item_id
+            `SELECT s.id, s.item_id, s.status, s.info, i.name, i.product_id, ${IS_LAST} AS last FROM supplier_orders s JOIN order_items i ON i.id = s.item_id
               WHERE s.order_id = $1 AND s.supplier = 'gift' AND lower(s.user_id) = lower($2) AND s.server = $3 ORDER BY s.item_id`, [row.order_id, row.user_id, row.server])).rows;
-        if (rows.some((r) => (r.info?.told ?? 0) >= rank)) return null;
-        // El mensaje habla de esta espera. Lo que ya no le puede llegar no se le promete (de eso habla el equipo con él), y el que
-        // sale antes por otra cuenta tampoco va aquí.
-        const live = rows.filter((r) => r.last && LIVE.includes(r.status) && !r.info?.goes && !tooLate({ friend: row.info.friend, readyAt: row.info.readyAt, leaves: r.info?.leaves }));
-        if (!live.length) return null;
-        await c.query("UPDATE supplier_orders SET info = COALESCE(info, '{}'::jsonb) || $2::jsonb WHERE id = ANY($1)", [rows.map((r) => r.id), JSON.stringify({ told: rank })]);
-        if (!o.proof_key) return null; // sin chat
-        const leaves = live.map((r) => Date.parse(r.info?.leaves ?? '')).filter(Number.isFinite);
-        // El primer paso también va por correo, y el nombre lo manda el navegador: publicName no deja pasar enlaces ni textos raros.
-        const text = giftStepText(step, { lang: o.lang, items: live.map((r) => publicName({ id: r.product_id, name: r.name }, o.lang)), accounts: row.info.accounts ?? [], readyAt: row.info.readyAt, leavesAt: leaves.length ? Math.min(...leaves) : null });
-        await addMessage(o.id, { sender: 'admin', kind: 'text', body: text, meta: { auto: ['not_added', 'full'].includes(step) ? 'gift_add' : 'gift_wait' } }, c);
-        return { o, text };
+        const said = await make(rows, o, c);
+        if (!said || !o.proof_key) return null; // sin chat
+        await addMessage(o.id, { sender: 'admin', kind: 'text', body: said.text, meta: { auto: said.auto } }, c);
+        return { o, text: said.text };
     });
     if (!out) return;
     notifyOrder(row.order_id);
     notifyCustomer(out.o, { text: out.text, fmt: true, auto: true, image: false }).catch((err) => console.error('❌ Aviso de chat al cliente:', err?.message || err));
 }
+/** El panel no lo aceptó: no hay un envío libre antes de que salga de la tienda. El equipo ya lo sabe; aquí, el cliente. */
+const tellLate = (lost, { bots, added }) => write(lost[0], async (rows, o, c) => {
+    const mine = rows.filter((r) => lost.some((x) => x.id === r.id));
+    if (!mine.length || rows.some((r) => r.info?.toldWhy === 'late' && mine.some((x) => x.item_id === r.item_id))) return null;
+    await markTold(rows, RANK.unavailable, 'late', null, c);
+    return { auto: 'gift_wait', text: giftStepText('unavailable', { lang: o.lang, items: titles(mine, o), why: 'late', bots, added }) };
+});
+/** Un mensaje por paso y por jugador, y nunca hacia atrás: aunque Fortnite vaya y venga, no se le escribe dos veces lo mismo. */
+async function tell(row) {
+    const own = row.info ?? {}, stuck = already(own), step = stuck ? 'unavailable' : own.friend === 'pending_acceptance' && mustAdd(own.friend, own.accounts) ? 'full' : own.friend, rank = RANK[step];
+    // (Si le dijeron «sale a las 6:08, al cumplirse las 48 h» y sigue siendo así, ya lo sabe.)
+    const known = (i, why, at) => ((i?.told ?? 0) >= rank && !(stuck && i.told === rank && retell(i, why))) || (why === 'young' && i?.told === RANK.waiting_friendship && i.toldAt === at);
+    if (!rank || (stuck && (own.goes || own.soon)) || known(own, stuck ? waitWhy(own) : null, own.readyAt)) return;
+    await write(row, async (rows, o, c) => {
+        // El mensaje habla de esta espera. Lo que ya no le puede llegar no se le promete (de eso habla el equipo con él), el que sale
+        // antes por otra cuenta tampoco va aquí, y si quizá ya le llegó, primero hay que saberlo.
+        const live = rows.filter((r) => r.last && LIVE.includes(r.status) && !r.info?.goes && !(stuck && (r.info?.check || Date.parse(r.info?.leaves ?? '') <= Date.now()))
+            && (r.info?.slotLate || !tooLate({ friend: own.friend, readyAt: own.readyAt, leaves: r.info?.leaves })));
+        if (!live.length || (stuck && live.some((r) => r.info?.soon || (r.status === 'processing' && !r.info?.friend)))) return null;
+        // El motivo es el de todos esos, no solo el de este: si no, cada uno contaría el suyo.
+        const { why, readyAt } = stuck ? whyAll(live.map((r) => (already(r.info) ? r.info : own))) : { why: null, readyAt: own.readyAt };
+        const gone = new Set(rows.filter((r) => ['completed', 'manual'].includes(r.status)).map((r) => r.item_id));
+        if (rows.some((r) => !gone.has(r.item_id) && known(r.info, why, readyAt))) return null;
+        if (stuck) {
+            // Recién pedido y sin poder salir: suele resolverse en minutos. Solo se le escribe si de verdad va a esperar (o si ya se
+            // sabe que faltan horas: para qué hacerlo adivinar). Y si otro está por salir, su aviso dice también por qué falta este.
+            const fresh = sentAge(row) < SLOW_MS, left = TIMED.includes(why) ? Date.parse(readyAt) - Date.now() : null;
+            if ((fresh && (!(left > 30 * 60_000) || rows.some((r) => r.last && LIVE.includes(r.status) && r.info?.goes))) || (left !== null && left < 5 * 60_000)) return null;
+        }
+        const again = TIMED.includes(why) && rows.some((r) => !gone.has(r.item_id) && r.info?.told === rank && TIMED.includes(r.info.toldWhy));
+        await markTold(rows, rank, why, readyAt, c);
+        const leaves = live.map((r) => Date.parse(r.info?.leaves ?? '')).filter(Number.isFinite);
+        // El primer paso también va por correo, y el nombre lo manda el navegador: publicName no deja pasar enlaces ni textos raros.
+        return { auto: ['not_added', 'full'].includes(step) ? 'gift_add' : 'gift_wait',
+            text: giftStepText(step, { lang: o.lang, items: titles(live.filter((r) => !goneBy(r.info, why, readyAt)), o), accounts: own.accounts ?? [], readyAt, leavesAt: leaves.length ? Math.min(...leaves) : null, why, again, bots: own.bots, added: own.added }) };
+    });
+}
 
 /** Lo que ve el cliente en «Mi pedido»: por cada jugador, en qué va y qué le toca hacer.
- * @returns {Promise<null | { player: string, platform: string, status: string, message: string, readyAt: string|null, accounts: string[], addBefore: string|null, wait?: number, unsure?: true,
+ * @returns {Promise<null | { player: string, platform: string, status: string, message: string, readyAt: string|null, accounts: string[], bots?: number, added?: number, slotLate?: true, addBefore: string|null, wait?: number, unsure?: true,
  *    items: { name: string, state: 'sent'|'sending'|'waiting'|'team', late?: true }[] }[]>} null = ese pedido va a mano, como siempre ·
  *    unsure: pidió comprobar y no se pudo · late: sale de la tienda antes de poder enviárselo */
 export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) {
@@ -786,26 +922,36 @@ export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) 
     const items = (await pool.query('SELECT id, product_id, name, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [order.id])).rows.filter((i) => isGift(i.product_id));
     if (!items.length) return null;
     const rows = await lastRows(order.id), paid = order.status === 'processing';
-    if (paid ? !rows.some((r) => [...LIVE, 'completed'].includes(r.status)) : !(await giftsOn())) return null;
+    // No hubo un envío libre a tiempo (el panel no lo aceptó, o ya salió de la tienda): el equipo lo ve con él, como dijo el chat.
+    const refused = (r) => ['held', 'failed'].includes(r?.status) && r.info?.slotLate === true && !r.info.check;
+    if (paid ? !rows.some((r) => [...LIVE, 'completed'].includes(r.status) || refused(r)) : !(await giftsOn())) return null;
     const groups = new Map();
     for (const it of items) {
         const t = giftTarget(it.details, form), row = rows.find((r) => r.item_id === it.id);
         if (!t.player) return null;
         const key = `${t.platform}|${t.player.toLowerCase()}`, g = groups.get(key) ?? { ...t, rows: [], items: [], offers: [] };
-        const state = !paid ? 'waiting' : ['completed', 'manual'].includes(row?.status) ? 'sent' : row?.status === 'sending' && row.supplier_order_id ? 'sending' : LIVE.includes(row?.status) ? 'waiting' : 'team';
-        g.items.push({ name: it.name, state, offer: it.product_id, leaves: LIVE.includes(row?.status) ? row.info?.leaves : null, goes: LIVE.includes(row?.status) && row.info?.goes });
+        const state = !paid ? 'waiting' : ['completed', 'manual'].includes(row?.status) ? 'sent' : row?.status === 'sending' && row.supplier_order_id ? 'sending' : LIVE.includes(row?.status) || refused(row) ? 'waiting' : 'team';
+        g.items.push({ name: it.name, state, offer: it.product_id, leaves: LIVE.includes(row?.status) ? row.info?.leaves : null, goes: LIVE.includes(row?.status) && row.info?.goes, own: LIVE.includes(row?.status) && row.info?.friend ? row.info : null, refused: refused(row) });
         if (row) g.rows.push(row);
-        if (state === 'waiting') g.offers.push(it.product_id);
+        if (state === 'waiting' && !refused(row)) g.offers.push(it.product_id);
         groups.set(key, g);
     }
     return (await Promise.all([...groups.values()].map(async (g) => {
         const base = { player: g.player, platform: g.platform, items: [], status: 'checking', message: '', readyAt: null, accounts: [], addBefore: null };
-        const live = g.rows.find((r) => r.info?.friend && r.status === 'processing');
-        let out = live ? { ...base, status: live.info.friend, message: live.info.message ?? '', readyAt: live.info.readyAt ?? null, accounts: live.info.accounts ?? [] } : base;
+        const mine = g.rows.filter((r) => r.info?.friend && r.status === 'processing'), left = mine.filter((r) => !r.info.goes), live = left[0] ?? mine[0], no = !live && g.rows.find(refused);
+        let out = live ? { ...base, status: live.info.friend, message: live.info.message ?? '', readyAt: live.info.readyAt ?? null, accounts: live.info.accounts ?? [], bots: live.info.bots, added: live.info.added }
+            : no ? { ...base, status: 'unavailable', bots: no.info.bots, added: no.info.added, slotLate: true } : base;
+        // Ya son amigos y no sale: el mismo motivo y la misma hora que en el chat.
+        const stuck = left.length > 0 && left.every((r) => already(r.info));
+        if (stuck) {
+            const { why, readyAt } = whyAll(left.map((r) => r.info));
+            out = { ...out, status: why === 'young' ? 'waiting_friendship' : 'unavailable', readyAt, ...(why === 'late' ? { message: '', slotLate: true } : why === 'young' && !/una parte/i.test(out.message) ? { message: '' } : {}) };
+        }
+        let news = false;
         if (g.offers.length && (refresh || (!paid && !live))) {
             const c = await checkGift({ player: g.player, platform: g.platform, offers: g.offers, refresh, ip, paid });
             const clear = STATUSES.includes(c.status);
-            if (clear && !(live && c.status === 'unknown')) out = { ...base, status: c.status, message: c.message, readyAt: c.readyAt, accounts: c.accounts };
+            if (clear && !(live && c.status === 'unknown') && !(stuck && already({ friend: c.status, bots: c.bots }))) { news = true; out = { ...base, status: c.status, message: c.message, readyAt: c.readyAt, accounts: c.accounts, bots: c.bots, added: c.added }; }
             else if (!paid && !live) return null; // sin respuesta clara: la página se queda como siempre
             if (c.wait) out.wait = c.wait;
             else if (refresh && (!clear || c.status === 'unknown')) out.unsure = true;
@@ -818,10 +964,12 @@ export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) 
             if (refresh && paid && clear && !c.wait) { await pool.query("UPDATE supplier_orders SET wake_at = LEAST(wake_at, NOW()) WHERE id = ANY($1) AND status = 'processing'", [g.rows.map((r) => r.id)]); giftKick(); }
         }
         // Cada objeto tiene su fecha: que uno ya no llegue no quita que los demás sí.
-        const late = (i) => i.state === 'waiting' && tooLate({ friend: out.status, readyAt: out.readyAt, leaves: i.leaves, goes: i.goes });
+        const late = (i) => { const own = !news && i.own; return i.state === 'waiting' && !own?.slotLate && tooLate({ friend: own ? own.friend : out.status, readyAt: own ? own.readyAt : out.readyAt, leaves: i.leaves, goes: i.goes }); };
+        // Se libera un envío cuando ya no estará en la tienda: esa hora no se le promete (el equipo ya lo sabe).
+        if (!stuck && already({ friend: out.status, bots: out.bots }) && g.items.some((i) => i.state === 'waiting' && !i.goes && Date.parse(out.readyAt ?? '') >= Date.parse(i.leaves ?? ''))) out = { ...out, status: 'unavailable', message: '', readyAt: null, slotLate: true };
         const leaves = g.items.filter((i) => i.state === 'waiting' && !late(i)).map((i) => Date.parse(i.leaves ?? '')).filter(Number.isFinite);
         if (mustAdd(out.status, out.accounts) && leaves.length) out.addBefore = new Date(Math.min(...leaves) - 48 * 3600_000).toISOString();
-        return { ...out, items: g.items.map((i) => ({ name: i.name, state: i.state, ...(late(i) ? { late: true } : {}) })) };
+        return { ...out, items: g.items.map((i) => ({ name: i.name, state: i.refused && live ? 'team' : i.state, ...(late(i) ? { late: true } : {}) })) };
     }))).filter(Boolean);
 }
 
@@ -1094,7 +1242,7 @@ export async function giftTick() {
     }));
     // Llegó, pero el aviso no salió (p. ej. el servidor se reinició en ese momento).
     const left = await pool.query("SELECT DISTINCT order_id FROM supplier_orders WHERE supplier = 'gift' AND status = 'completed' AND announced_at IS NULL AND simulated = $1 LIMIT 20", [test]);
-    for (const r of left.rows) await finishOrder(r.order_id).catch((err) => console.error('❌ Regalos (aviso):', err.message));
+    for (const r of left.rows) await finishOrder(r.order_id, (o, missing) => whatIsLeft(o, missing)).catch((err) => console.error('❌ Regalos (aviso):', err.message));
     return due.rows.length;
 }
 

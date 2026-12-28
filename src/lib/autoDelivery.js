@@ -884,15 +884,16 @@ export async function spentToday(db = pool, { reserve = true } = {}) {
 
 const finishing = new Map();
 /** Todo el pedido listo → «Entregado». Una parte → aviso en el chat y el equipo termina el resto.
+ *  `whyLeft`: por qué no salió todavía lo que falta (gifts.js → whatIsLeft).
  *  De uno en uno por pedido: si dos entregas llegan a la vez, la segunda espera y mira cómo quedó. */
-export function finishOrder(orderId) {
-    const turn = (finishing.get(orderId) ?? Promise.resolve()).catch(() => {}).then(() => finishNow(orderId));
+export function finishOrder(orderId, whyLeft) {
+    const turn = (finishing.get(orderId) ?? Promise.resolve()).catch(() => {}).then(() => finishNow(orderId, whyLeft));
     finishing.set(orderId, turn);
     const done = () => { if (finishing.get(orderId) === turn) finishing.delete(orderId); };
     turn.then(done, done);
     return turn;
 }
-async function finishNow(orderId) {
+async function finishNow(orderId, whyLeft) {
     const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, delivered_at, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
     if (!o) return;
     const items = (await pool.query('SELECT id, product_id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
@@ -949,12 +950,14 @@ async function finishNow(orderId) {
         const gifts = came.filter((it) => isGift(it.product_id)).map((it) => lit(it.name)).join(', ');
         const here = came.filter((it) => !isGift(it.product_id) && !isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');
         const alone = missing.every((it) => rows.some((r) => r.item_id === it.id && LIVE.includes(r.status))); // lo que falta son regalos en espera
+        const left = alone && whyLeft ? await whyLeft(o, missing.map((it) => it.id)).then(async (w) => (w && await w.claim() ? w.text : null))
+            .catch((err) => { console.error('❌ Regalos (qué falta):', err.message); return null; }) : null;
         const off = !alone && offHoursInfo(o.lang); // lo que falta lo hace una persona
         const body = o.lang === 'EN'
             ? [gifts && `🎁 *Already sent as a gift:* ${gifts}. Accept it in Fortnite.`, here && `🎉 *Already in your account:* ${here}.`, pass && `🎟️ *We bought your Gamepass* (${pass}): Roblox credits those Robux in *about 5 days*.`,
-               alone ? 'What\'s left goes out on its own as soon as Fortnite allows it: we\'ll let you know here.' : off ? `We'll get back to the rest of your order ${bold(off.when)}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
+               left ? left : alone ? 'What\'s left goes out on its own as soon as Fortnite allows it: we\'ll let you know here.' : off ? `We'll get back to the rest of your order ${bold(off.when)}, as soon as we open, and let you know here.` : "We're working on the rest of your order and will let you know here."]
             : [gifts && `🎁 *Ya te enviamos como regalo:* ${gifts}. Acéptalo en Fortnite.`, here && `🎉 *Ya está en tu cuenta:* ${here}.`, pass && `🎟️ *Ya compramos tu Gamepass* (${pass}): Roblox te acredita esos Robux en *unos 5 días*.`,
-               alone ? 'Lo que falta sale solo apenas Fortnite lo permita: te avisamos aquí.' : off ? `Seguimos con el resto de tu pedido ${bold(off.when)}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
+               left ? left : alone ? 'Lo que falta sale solo apenas Fortnite lo permita: te avisamos aquí.' : off ? `Seguimos con el resto de tu pedido ${bold(off.when)}, apenas abramos, y te avisamos aquí.` : 'Seguimos con el resto de tu pedido y te avisamos aquí.'];
         await addMessage(o.id, { sender: 'admin', kind: 'text', meta: { auto: 'partial' }, body: body.filter(Boolean).join('\n\n') });
     }
     notifyOrder(o.id);

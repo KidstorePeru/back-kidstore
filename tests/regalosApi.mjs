@@ -48,7 +48,9 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         const left = p.readyAt ? Math.max(0, p.readyAt - api.now()) : 0;
         const status = p.status === 'waiting_friendship' && !left ? 'ready' : p.status;
         // `owner`: las cuentas que agregó, con su problema (faltan pavos, hay que volver a vincularla…)
-        return { status, needs_owner: !!p.owner, friend_accounts: p.owner ?? p.friends ?? [], ready_at: status === 'waiting_friendship' ? iso(p.readyAt) : null, add_accounts: status === 'not_added' || p.full ? ['Tienda0001', 'Tienda0002'] : [], message: {
+        // `part`: algo sale ya y el resto espera (la fecha es la del último).
+        const say = p.part ? `Podemos enviarte una parte ahora y el resto en ${Math.floor(left / H)} h.` : null;
+        return { status, needs_owner: !!p.owner, friend_accounts: p.owner ?? p.friends ?? [], ready_at: status === 'waiting_friendship' || (status === 'unavailable' && left) ? iso(p.readyAt) : null, add_accounts: status === 'not_added' || p.full ? ['Tienda0001', 'Tienda0002'] : [], message: say ?? {
             ready: '¡Todo listo! Ya podemos enviarte tu regalo.',
             waiting_friendship: `Ya casi: Fortnite exige 48 horas de amistad antes de regalar. Podremos enviarlo en ${Math.floor(left / H)} h ${Math.floor((left % H) / 60_000)} min.`,
             pending_acceptance: 'Recibimos tu solicitud de amistad: la aceptamos en unos minutos y desde ahí cuentan 48 horas.',
@@ -70,11 +72,21 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
 
     /** Por qué espera un objeto, si no lo dicen ya la prueba (`api.code`) o el propio objeto. */
     const waitCode = (p) => (p.owner ? (p.owner.some((a) => a.problem === 'vbucks') ? 'no_vbucks' : 'account_unavailable')
-        : { not_added: 'not_added', pending_acceptance: 'pending_acceptance', waiting_friendship: 'waiting_friendship', unavailable: 'no_slots' }[delivery(p).status] ?? '');
+        : { not_added: 'not_added', pending_acceptance: 'pending_acceptance', waiting_friendship: 'waiting_friendship', unavailable: young(p) ? 'waiting_friendship' : 'no_slots' }[delivery(p).status] ?? '');
+    /** Otra cuenta que agregó cumple sus 48 h antes de que se libere un envío: el panel espera a esa. */
+    const young = (p) => { const at = Math.min(...(p.friends ?? []).filter((a) => a.friendship === 'waiting' && !a.problem).map((a) => Date.parse(a.ready_at))); return at < (p.readyAt ?? Infinity) ? at : null; };
+    /** Cuándo lo intenta de nuevo, como el panel de verdad: 30 s después de esa hora, como mucho en 6 h y 3 min antes de que salga de la tienda. */
+    const nextTry = (p, code, leaves) => {
+        const now = api.now(), at = code === 'no_slots' ? p.readyAt : code === 'waiting_friendship' ? (p.status === 'unavailable' ? young(p) : p.readyAt) : null, last = Date.parse(leaves ?? '') - 3 * 60_000;
+        if (!code) return now;
+        const next = Math.max(now + 60_000, Math.min(now + 6 * H, at ? at + 30_000 : now + 15 * 60_000));
+        return next > last ? (last > now ? last : now + 60_000) : next;
+    };
+    const codeOf = (i, p) => i.waiting_code ?? api.code?.(i) ?? waitCode(p);
     const view = (o) => {
         const { _p, _sig, ...rest } = o;
         const live = o.items.some((i) => ['queued', 'sending'].includes(i.status));
-        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, ...i }) => ({ ...i, waiting_code: i.status === 'queued' ? i.waiting_code ?? api.code?.(i) ?? waitCode(_p()) : '', error_code: i.error_code ?? '', sent_by_hand: !!i.sent_by_hand })), ...(live ? { delivery: delivery(_p()) } : {}) }));
+        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, ...i }) => ({ ...i, ...(i.status === 'queued' ? { next_attempt_at: i.next_attempt_at ?? iso(nextTry(_p(), codeOf(i, _p()), i.leaves_at)) } : {}), waiting_code: i.status === 'queued' ? codeOf(i, _p()) : '', error_code: i.error_code ?? '', sent_by_hand: !!i.sent_by_hand })), ...(live ? { delivery: delivery(_p()) } : {}) }));
     };
     const settle = (o) => {
         const s = o.items.map((i) => i.status), all = (x) => s.every((v) => v === x);
@@ -147,7 +159,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
                 if (it.expected_price_vbucks != null && it.expected_price_vbucks !== o.price_vbucks) return fail(409, 'price_changed', `El precio de ${o.name} cambió: ahora cuesta ${o.price_vbucks} pavos.`, { offer_id: o.offer_id, price_vbucks: o.price_vbucks });
                 if (v.leaves_at && Date.parse(v.leaves_at) <= earliest(p, o.offer_id)) late.push(o.offer_id);
                 items.push({ id: crypto.randomUUID(), offer_id: o.offer_id, name: o.name, image: v.image, price_vbucks: o.price_vbucks, price_cents: it.paid_cents ?? null, status: 'queued', error: '', waiting_reason: '', sent_at: null, sent_from: '',
-                    leaves_at: v.leaves_at, cancel_requested: false, needs_check: false, next_attempt_at: iso(api.now()), _at: api.now() + api.sendDelay, _fail: test && /falla/i.test(p.name) });
+                    leaves_at: v.leaves_at, cancel_requested: false, needs_check: false, _at: api.now() + api.sendDelay, _fail: test && /falla/i.test(p.name) });
             }
             if (late.length) return fail(409, 'cannot_deliver_in_time', 'El objeto sale de la tienda antes de que se pueda enviar (faltan las 48 horas de amistad).', { offer_ids: late, delivery: delivery(p) });
             const o = { id: crypto.randomUUID(), external_id: body.external_id, test, status: 'queued', player: { id: p.id, name: p.name, platform: p.platform }, items, created_at: iso(api.now()), _sig: sig, _p: () => { const q = player(body.player_name ?? p.name, p.platform, test); return q && q !== 'ambiguous' ? q : p; } };

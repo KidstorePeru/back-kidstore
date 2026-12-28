@@ -303,8 +303,8 @@ function accountNames(accounts, lang) {
 
 // Un regalo de Fortnite junto a productos de otro juego: a ese no se le pide la cuenta de Fortnite.
 const GIFT_ASIDE = {
-    ES: `🎁 *Tu regalo de Fortnite va aparte y sin contraseña:* si aún no nos tienes de amigo, agrega a uno de nuestros bots (*${FIRST_BOT} al ${LAST_BOT}*). Epic pide *48 h de amistad*.`,
-    EN: `🎁 *Your Fortnite gift goes separately, no password needed:* if you're not friends with us yet, add one of our bots (*${FIRST_BOT} to ${LAST_BOT}*). Epic requires *48 h of friendship*.`,
+    ES: `🎁 *Tu regalo de Fortnite va aparte y sin contraseña:* si aún no nos tienes de amigo, agrega a varios de nuestros bots (*${FIRST_BOT} al ${LAST_BOT}*). Epic pide *48 h de amistad*.`,
+    EN: `🎁 *Your Fortnite gift goes separately, no password needed:* if you're not friends with us yet, add several of our bots (*${FIRST_BOT} to ${LAST_BOT}*). Epic requires *48 h of friendship*.`,
 };
 
 // Lo mismo cuando el regalo sale solo (lib/gifts.js): qué cuenta agregar se lo dice su propio mensaje.
@@ -396,7 +396,7 @@ const T = {
               (rest ? '\n\n_Lo demás de tu pedido va aparte._' : '')
             : kind === 'gift'
             ? `🎁 Te enviaremos ${GIFT.ES.will(items, group)} como regalo ${epicId ? `a tu Epic ID ${bold(`«${epicId}»`)}` : 'dentro de Fortnite'}.\n\n` +
-              `👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: *${FIRST_BOT} al ${LAST_BOT}*.\n\n` +
+              `👉 ¿Aún no nos tienes de amigo? Agrega a varios de nuestros bots: *${FIRST_BOT} al ${LAST_BOT}*.\n\n` +
               `Epic pide *48 h de amistad*. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${bold(off.when)}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\n_Lo demás de tu pedido va aparte: te avisamos aquí._' : '')
             : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${codeLogin(kind) ? SAFE_CODE.ES : SAFE.ES}`,
@@ -485,7 +485,7 @@ const T = {
               (rest ? '\n\n_The rest of your order goes separately._' : '')
             : kind === 'gift'
             ? `🎁 We'll send ${GIFT.EN.will(items, group)} as a gift ${epicId ? `to your Epic ID ${bold(`"${epicId}"`)}` : 'in Fortnite'}.\n\n` +
-              `👉 Not friends with us yet? Add one of our bots: *${FIRST_BOT} to ${LAST_BOT}*.\n\n` +
+              `👉 Not friends with us yet? Add several of our bots: *${FIRST_BOT} to ${LAST_BOT}*.\n\n` +
               `Epic requires *48 h of friendship*. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${bold(off.when)}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
               (rest ? "\n\n_The rest of your order goes separately: we'll let you know here._" : '')
             : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${codeLogin(kind) ? SAFE_CODE.EN : SAFE.EN}`,

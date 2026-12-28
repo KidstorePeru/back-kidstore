@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { badGiftKey, giftMode, giftReady, keyMark } from '../src/lib/giftApi.js';
 import { checkGiftSignature, hookSecrets, signGift } from '../src/lib/giftHook.js';
 import { giftPlatform, giftPlayer, giftTarget, isGift, limaWhen, paidEnough, shopDay, wouldGift } from '../src/lib/giftRules.js';
-import { giftStepText } from '../src/lib/giftTexts.js';
+import { botsTip, giftLeftText, giftStepText } from '../src/lib/giftTexts.js';
+import { BOTS, ENOUGH_BOTS } from '../src/lib/bots.js';
 import { autoText } from '../src/lib/chatAuto.js';
 import { plainChat } from '../src/lib/chatFormat.js';
 
@@ -73,9 +74,21 @@ test('textos: cortos, con el dato justo y sin nada roto', () => {
             assert.doesNotMatch(plainChat(t, true), /undefined|null|NaN|\\|\*48| {2}/, t);
             if (items.length === 1) assert.ok(plainChat(t, true).includes('Pico_de *oro*'));
         }
+        for (const why of ['slots', 'late', 'owner', 'other']) for (const [bots, added] of [[0, 0], [1, 1], [1, 3], [3, 4], [6, 9]]) for (const kind of ['', 'again', 'left']) {
+            const o = { lang, items, why, bots, added, ...x, ...(x.readyAt ? { readyAt: new Date(Date.now() + 20 * 3600_000).toISOString() } : {}) }, t = kind === 'left' ? giftLeftText('unavailable', o) : giftStepText('unavailable', { ...o, again: !!kind }), text = plainChat(t, true);
+            assert.ok(words(t) <= 75, `${why} ${lang}: ${words(t)} ${t}`); // con el consejo y su enlace
+            assert.doesNotMatch(text, /undefined|null|NaN|\\| {2}|pavos|V-Bucks/i, t);
+            if (items.length === 1) assert.ok(text.includes('Pico_de *oro*'), t);
+            assert.equal(/se libera otro|another one frees up (today|tomorrow|on)/i.test(text), why === 'slots' && !!x.readyAt, t);
+            // El consejo de agregar más: solo a quien tiene pocos, y no al repetir ni cuando ya lo ve el equipo.
+            assert.equal(text.includes('?tab=bots'), added > 0 && added < ENOUGH_BOTS && kind !== 'again' && why !== 'late', t);
+            assert.equal(/Falta|Still to go/.test(text), kind === 'left', t);
+        }
     }
-    assert.match(plainChat(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1', 'KS2'], leavesAt: far }), true), /agrega como amigo en Fortnite a KS1 o KS2[\s\S]*Agrégala antes del /);
-    assert.doesNotMatch(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1'], leavesAt: Date.now() + 3600_000 }), /Agrégala/);
+    assert.match(plainChat(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1', 'KS2'], leavesAt: far }), true), /agrega como amigos en Fortnite a KS1 y KS2\. Mejor si agregas todas[\s\S]*Hazlo antes del /);
+    assert.doesNotMatch(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1'], leavesAt: Date.now() + 3600_000 }), /Hazlo|Mejor/);
+    assert.match(botsTip(1), new RegExp(`Solo tienes \\*1 de nuestros ${BOTS} bots\\*`)); assert.match(botsTip(3), /^💡 Tienes \*3 de/); assert.deepEqual([botsTip(0), botsTip(undefined), botsTip(ENOUGH_BOTS)], ['', '', '']);
+    assert.match(plainChat(giftLeftText('waiting_friendship', { items: ['Pico'], readyAt: new Date(far).toISOString(), added: 7 }), true), /^⏳ Falta Pico\. Sale solo .*\(hora de Perú\), al cumplirse las 48 horas de amistad que exige Fortnite\.$/);
     const off = { when: 'mañana a las 9:00 a. m.', joke: 'Broma', hours: '' };
     for (const lang of ['ES', 'EN']) for (const o of [{}, { off }]) for (const key of ['received', 'confirmed']) {
         const t = autoText(key, { kind: 'gift', group: 'fntienda', giftAuto: true, items: ['Kim K festiva'], name: 'Ana', orderId: '123456789', epicId: 'Ana', lang, ...o });
