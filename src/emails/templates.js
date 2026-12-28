@@ -2,6 +2,7 @@
 // Cada función devuelve { subject, html }.
 
 import { renderEmail, esc, currencySymbol, BRAND } from './shell.js';
+import { FIRST_BOT, LAST_BOT } from '../lib/bots.js';
 import { codeLogin, nameWithRegion, usesZone } from '../lib/paymentProof.js';
 import { chatHtml } from '../lib/chatFormat.js';
 import { breakLinks, teamText } from '../lib/links.js';
@@ -553,7 +554,7 @@ const STATUS_T = {
             pre: (id) => `Confirmamos tu pago del pedido #${id}. Si aún no lo hiciste, agrega a uno de nuestros bots en Fortnite.`,
             eyebrow: 'Pago confirmado',
             h1: '¡Tu pago está confirmado!',
-            lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pedido se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del KIDSTORE0001 al KIDSTORE0030). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, ${off ? `te lo enviamos ${off.when}, apenas abramos` : 'te llega hoy'}). Todo te lo contamos en el chat de tu pedido.`,
+            lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Tu pedido se entrega como regalo dentro de Fortnite: si aún no lo hiciste, agrega como amigo a uno de nuestros bots (del ${FIRST_BOT} al ${LAST_BOT}). Epic Games exige 48 h de amistad antes de poder enviar regalos (si nos agregaste hace más de 48 h, ${off ? `te lo enviamos ${off.when}, apenas abramos` : 'te llega hoy'}). Todo te lo contamos en el chat de tu pedido.`,
         },
         delivered: {
             subject: (id) => `Pedido #${id} entregado — KidStore`,
@@ -592,7 +593,7 @@ const STATUS_T = {
         reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
         netInvite: {
-            gift: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a pedir otro regalo?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins y, con el saldo cargado, un bot te envía el regalo a cualquier hora. Pagando con Yape, Plin o banco peruano cuesta lo mismo que aquí. Si sigues siendo amigo de uno de nuestros bots del 0001 al 0020, no esperas las 48 h otra vez.`,
+            gift: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a pedir otro regalo?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins y, con el saldo cargado, un bot te envía el regalo a cualquier hora. Pagando con Yape, Plin o banco peruano cuesta lo mismo que aquí. Si sigues siendo amigo de uno de nuestros bots, no esperas las 48 h otra vez.`,
             pavos: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a necesitar más pavos?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, los compras a cualquier hora y llegan directo a tu cuenta de Epic. La conectas con un código, sin darnos tu contraseña. Las cantidades y los precios pueden ser distintos a los de aquí.`,
             packs: (link) => `<strong style="color:#171b2a;">⚡ ¿Quieres otro paquete?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, lo compras a cualquier hora y llega directo a tu cuenta de Epic. La conectas con un código, sin darnos tu contraseña. Cada paquete se puede tener una sola vez por cuenta, y los precios pueden ser distintos a los de aquí.`,
             club: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a renovar tu Club?</strong> Cuando termine, en ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, lo activas tú mismo a cualquier hora. Conectas tu Epic con un código, sin darnos tu contraseña. <strong style="color:#171b2a;">Espera a que termine el que tienes ahora:</strong> si compras otro antes, pierdes el nuevo y no hay reembolso.`,
@@ -655,7 +656,7 @@ const STATUS_T = {
             pre: (id) => `We confirmed your payment for order #${id}. If you haven't yet, add one of our bots in Fortnite.`,
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
-            lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your order is delivered as an in-game gift in Fortnite: if you haven't yet, add one of our bots as a friend (KIDSTORE0001 to KIDSTORE0030). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, ${off ? `we'll send it ${off.when}, as soon as we open` : "you'll get it today"}). We'll keep you posted in your order chat.`,
+            lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. Your order is delivered as an in-game gift in Fortnite: if you haven't yet, add one of our bots as a friend (${FIRST_BOT} to ${LAST_BOT}). Epic Games requires 48 h of friendship before gifts can be sent (if you added us more than 48 h ago, ${off ? `we'll send it ${off.when}, as soon as we open` : "you'll get it today"}). We'll keep you posted in your order chat.`,
         },
         delivered: {
             subject: (id) => `Order #${id} delivered — KidStore`,
@@ -694,7 +695,7 @@ const STATUS_T = {
         reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
         netInvite: {
-            gift: (link) => `<strong style="color:#171b2a;">⚡ Getting another gift?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins; once your balance is loaded, a bot sends the gift at any hour. Paying with Yape, Plin or a Peruvian bank, it costs the same as here. If you're still friends with one of our bots from 0001 to 0020, you won't have to wait 48 h again.`,
+            gift: (link) => `<strong style="color:#171b2a;">⚡ Getting another gift?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins; once your balance is loaded, a bot sends the gift at any hour. Paying with Yape, Plin or a Peruvian bank, it costs the same as here. If you're still friends with one of our bots, you won't have to wait 48 h again.`,
             pavos: (link) => `<strong style="color:#171b2a;">⚡ Need more V-Bucks?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you can buy them at any hour and they go straight to your Epic account. You connect it with a code, without giving us your password. Amounts and prices may differ from the ones here.`,
             packs: (link) => `<strong style="color:#171b2a;">⚡ Want another bundle?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you can buy it at any hour and it goes straight to your Epic account. You connect it with a code, without giving us your password. Each bundle can only be owned once per account, and prices may differ from the ones here.`,
             club: (link) => `<strong style="color:#171b2a;">⚡ Renewing your Crew?</strong> When it ends, on ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you activate it yourself at any hour. You connect your Epic with a code, without giving us your password. <strong style="color:#171b2a;">Wait until your current one ends:</strong> if you buy another before that, you lose the new one and there's no refund.`,

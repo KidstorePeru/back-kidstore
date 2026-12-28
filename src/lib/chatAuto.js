@@ -14,6 +14,7 @@
 // Cortos: casi todos los leen en el celular, y la tarjeta de su pedido ya explica qué toca hacer. Una línea en blanco separa
 // las ideas (en el chat es un espacio pequeño); *negrita* y _cursiva_, como en WhatsApp (lib/chatFormat.js).
 import pool from '../db.js';
+import { FIRST_BOT, LAST_BOT } from './bots.js';
 import { accountsOf, addMessage } from './chat.js';
 import { bold, lit } from './chatFormat.js';
 import { CLUB_CODE_PRODUCT, GAMES, accessGames, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
@@ -302,8 +303,8 @@ function accountNames(accounts, lang) {
 
 // Un regalo de Fortnite junto a productos de otro juego: a ese no se le pide la cuenta de Fortnite.
 const GIFT_ASIDE = {
-    ES: '🎁 *Tu regalo de Fortnite va aparte y sin contraseña:* si aún no nos tienes de amigo, agrega a uno de nuestros bots (*KIDSTORE0001 al KIDSTORE0030*). Epic pide *48 h de amistad*.',
-    EN: "🎁 *Your Fortnite gift goes separately, no password needed:* if you're not friends with us yet, add one of our bots (*KIDSTORE0001 to KIDSTORE0030*). Epic requires *48 h of friendship*.",
+    ES: `🎁 *Tu regalo de Fortnite va aparte y sin contraseña:* si aún no nos tienes de amigo, agrega a uno de nuestros bots (*${FIRST_BOT} al ${LAST_BOT}*). Epic pide *48 h de amistad*.`,
+    EN: `🎁 *Your Fortnite gift goes separately, no password needed:* if you're not friends with us yet, add one of our bots (*${FIRST_BOT} to ${LAST_BOT}*). Epic requires *48 h of friendship*.`,
 };
 
 // Lo mismo cuando el regalo sale solo (lib/gifts.js): qué cuenta agregar se lo dice su propio mensaje.
@@ -322,7 +323,7 @@ const GIFT_MEANWHILE = {
 // Los precios de pavos, paquetes y Club no son los de aquí: no decir que cuestan lo mismo ni menos.
 const NET_LINE = {
     ES: {
-        gift: '⚡ *¿Quieres otro regalo?* Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n_Si ya eres amigo de uno de nuestros bots del 0001 al 0020, no esperas las 48 h otra vez._',
+        gift: '⚡ *¿Quieres otro regalo?* Pídelo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/store\n_Si ya eres amigo de uno de nuestros bots, no esperas las 48 h otra vez._',
         pavos: '⚡ *¿Vas a querer más pavos?* Cómpralos tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/pavos',
         packs: '⚡ *¿Quieres otro paquete?* Cómpralo tú mismo en nuestra web automática, sin darnos tu contraseña 👇\nhttps://www.kidstoreperu.net/packs',
         club: '⚡ *Cuando termine tu Club*, renuévalo tú mismo en nuestra web automática 👇\nhttps://www.kidstoreperu.net/club\n⚠️ *No compres otro antes:* perderías el nuevo.',
@@ -330,7 +331,7 @@ const NET_LINE = {
         code: '🎟️ Tu código del Club está arriba en este chat. *Canjéalo aquí* 👇\nhttps://www.kidstoreperu.net/club',
     },
     EN: {
-        gift: "⚡ *Want another gift?* Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n_If you're already friends with one of our bots from 0001 to 0020, you won't wait the 48 h again._",
+        gift: "⚡ *Want another gift?* Order it on our automatic website 👇\nhttps://www.kidstoreperu.net/store\n_If you're already friends with one of our bots, you won't wait the 48 h again._",
         pavos: '⚡ *Need more V-Bucks later?* Buy them yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/pavos',
         packs: '⚡ *Want another bundle?* Buy it yourself on our automatic website, without giving us your password 👇\nhttps://www.kidstoreperu.net/packs',
         club: "⚡ *When your Crew ends*, renew it yourself on our automatic website 👇\nhttps://www.kidstoreperu.net/club\n⚠️ *Don't buy another before that:* you'd lose it.",
@@ -395,7 +396,7 @@ const T = {
               (rest ? '\n\n_Lo demás de tu pedido va aparte._' : '')
             : kind === 'gift'
             ? `🎁 Te enviaremos ${GIFT.ES.will(items, group)} como regalo ${epicId ? `a tu Epic ID ${bold(`«${epicId}»`)}` : 'dentro de Fortnite'}.\n\n` +
-              '👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: *KIDSTORE0001 al KIDSTORE0030*.\n\n' +
+              `👉 ¿Aún no nos tienes de amigo? Agrega a uno de nuestros bots: *${FIRST_BOT} al ${LAST_BOT}*.\n\n` +
               `Epic pide *48 h de amistad*. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${bold(off.when)}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\n_Lo demás de tu pedido va aparte: te avisamos aquí._' : '')
             : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${codeLogin(kind) ? SAFE_CODE.ES : SAFE.ES}`,
@@ -484,7 +485,7 @@ const T = {
               (rest ? '\n\n_The rest of your order goes separately._' : '')
             : kind === 'gift'
             ? `🎁 We'll send ${GIFT.EN.will(items, group)} as a gift ${epicId ? `to your Epic ID ${bold(`"${epicId}"`)}` : 'in Fortnite'}.\n\n` +
-              '👉 Not friends with us yet? Add one of our bots: *KIDSTORE0001 to KIDSTORE0030*.\n\n' +
+              `👉 Not friends with us yet? Add one of our bots: *${FIRST_BOT} to ${LAST_BOT}*.\n\n` +
               `Epic requires *48 h of friendship*. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${bold(off.when)}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
               (rest ? "\n\n_The rest of your order goes separately: we'll let you know here._" : '')
             : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${codeLogin(kind) ? SAFE_CODE.EN : SAFE.EN}`,
