@@ -400,10 +400,11 @@ const T = {
               `Epic pide *48 h de amistad*. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${bold(off.when)}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\n_Lo demás de tu pedido va aparte: te avisamos aquí._' : '')
             : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${codeLogin(kind) ? SAFE_CODE.ES : SAFE.ES}`,
+        // Todavía no hay código: ni parece que ya esté aquí ni se da el enlace para canjearlo (llega con él, en su botón).
         club_code: ({ off }) =>
-            '🎟️ *¡Perfecto!* Te dejamos aquí mismo tu código para activar el Club de Fortnite' +
-            (off ? `.\n\n🌙 Ahora estamos fuera de horario: te lo enviamos ${bold(off.when)}, apenas abramos.` : ': te llega en unos minutos.') +
-            '\n\nCuando lo tengas, lo canjeas aquí 👇\nhttps://www.kidstoreperu.net/club\n\n_Si cambias de opinión, puedes elegir la otra opción en esta página._',
+            '🎟️ *¡Perfecto!* Estamos preparando tu código del Club de Fortnite.\n\n' +
+            (off ? `🌙 Ahora estamos fuera de horario: te lo enviamos ${bold(off.when)}, apenas abramos. Te llegará *por este chat*`
+                : 'Te llegará *por este chat* en unos minutos') + ', con un botón para canjearlo. También te avisaremos por correo.\n\n_Si cambias de opinión, puedes elegir la otra opción en esta página._',
         club_access: () =>
             `🔐 *¡Perfecto!* Para activar tu Club de Fortnite necesitamos entrar a ${account(ACCOUNT.ES.access)}.\n\n${SAFE.ES}`,
         via_account: ({ some, already }) =>
@@ -425,7 +426,11 @@ const T = {
                 `📩 Si ${pick(CODE_FROM.ES, kind)} te envía *un código de verificación* a tu correo o celular, escríbelo aquí.\n\n` +
                 `⚠️ Mientras tanto, *no inicies sesión* en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`;
         },
-        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite, linkAbove }) => clubCode
+        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, codeNow, invite, linkAbove }) => clubCode && codeNow
+            // El código acaba de salir: está justo encima, con su botón.
+            ? `🎉 ${HEY.ES(name)} Toca *«Canjear mi código»* aquí arriba y sigue los pasos.\n\n` +
+              '_¿Tienes un Club activo? Espera a que termine antes de canjearlo: tu código vale hasta que lo actives._' + THANKS.ES
+            : clubCode
             ? `🎉 ${HEY.ES(name)} Tu código del Club de Fortnite está arriba en este chat${shot ? `, y también ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.'}\n\n` +
               '🎟️ *Canjéalo aquí* 👇\nhttps://www.kidstoreperu.net/club\n_Vale hasta que se active; no lo compartas._' + THANKS.ES
             : kind === 'uid' && mode === 'key'
@@ -490,9 +495,9 @@ const T = {
               (rest ? "\n\n_The rest of your order goes separately: we'll let you know here._" : '')
             : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${codeLogin(kind) ? SAFE_CODE.EN : SAFE.EN}`,
         club_code: ({ off }) =>
-            "🎟️ *Great!* We'll leave your code to activate the Fortnite Crew right here" +
-            (off ? `.\n\n🌙 We're closed right now: we'll send it ${bold(off.when)}, as soon as we open.` : ': it arrives in a few minutes.') +
-            '\n\nOnce you have it, redeem it here 👇\nhttps://www.kidstoreperu.net/club\n\n_If you change your mind, you can pick the other option on this page._',
+            "🎟️ *Great!* We're getting your Fortnite Crew code ready.\n\n" +
+            (off ? `🌙 We're closed right now: we'll send it ${bold(off.when)}, as soon as we open. It will arrive *in this chat*`
+                : 'It will arrive *in this chat* in a few minutes') + ", with a button to redeem it. We'll also let you know by email.\n\n_If you change your mind, you can pick the other option on this page._",
         club_access: () =>
             `🔐 *Great!* To activate your Fortnite Crew we need to log in to ${account(ACCOUNT.EN.access)}.\n\n${SAFE.EN}`,
         via_account: ({ some, already }) =>
@@ -513,7 +518,10 @@ const T = {
                 `📩 If ${pick(CODE_FROM.EN, kind)} sends *a verification code* to your email or phone, type it here.\n\n` +
                 `⚠️ Meanwhile, please *don't log in* to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`;
         },
-        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, invite, linkAbove }) => clubCode
+        delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, codeNow, invite, linkAbove }) => clubCode && codeNow
+            ? `🎉 ${HEY.EN(name)} Tap *“Redeem my code”* above and follow the steps.\n\n` +
+              "_Do you have an active Crew? Wait until it ends before redeeming: your code is valid until you activate it._" + THANKS.EN
+            : clubCode
             ? `🎉 ${HEY.EN(name)} Your Fortnite Crew code is above in this chat${shot ? `, along with the ${shot > 1 ? 'screenshots' : 'screenshot'} 📸` : '.'}\n\n` +
               "🎟️ *Redeem it here* 👇\nhttps://www.kidstoreperu.net/club\n_It's valid until it's activated; don't share it._" + THANKS.EN
             : kind === 'uid' && mode === 'key'
@@ -547,7 +555,7 @@ const T = {
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false, giftAuto = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false, giftAuto = false, codeNow = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -556,7 +564,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     const text = tpl({ name: lit(firstName(name)), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
         epicId: lit(String(epicId || '').trim().slice(0, 40)), uid: lit(String(uid || '').trim().slice(0, 40)),
-        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove, giftAuto });
+        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove, giftAuto, codeNow });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
     const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m === 'key' && linkAbove ? 'keyAbove' : m] ?? EXTRA[L][key]?.[m]).filter(Boolean);
     return extra.reduce((t, e) => withLine(t, e, L), text);
@@ -602,7 +610,7 @@ const BY_HAND = ['received', 'confirmed', 'access', 'club_code', 'new_proof'];
  * @param {{ shot?: boolean|number, amount?: number|null, currency?: string, alone?: boolean, access?: object | null }} [o]
  *   alone: todo el pedido se entrega solo (autoDelivery.js → deliversAlone), también de madrugada: no se habla del horario.
  */
-export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN', alone = false, access = null } = {}) {
+export async function addAutoMessage(orderId, key, db = pool, { shot = false, amount = null, currency = 'PEN', alone = false, access = null, codeNow = false } = {}) {
     const r = await db.query(
         `SELECT o.order_id, o.lang, o.form_data->>'name' AS name, COALESCE(o.form_data->>'gameName', o.form_data->>'epicUser') AS epic_id, o.form_data->>'uid' AS uid, o.form_data->>'link' AS link,
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
@@ -667,6 +675,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         invite: extras?.clubCode ? 'code' : extras?.invite ?? null,
         access,
         linkAbove,
+        codeNow,
     });
     if (!text) return null;
     // Un regalo junto a algo que pide su cuenta: el mensaje solo habla de la cuenta, así que el regalo se explica aparte.

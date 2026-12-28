@@ -1950,7 +1950,7 @@ test('la foto del panel va con el aviso de entrega: una por jugador, con todos s
     await api.work();
     await until(async () => (await state(id)) === 'delivered');
     assert.deepEqual((await photos(id)).map((m) => m.meta), [{ delivery: true }, { delivery: true }]);
-    assert.ok((await chat(id)).some((m) => /las capturas/.test(m.body)));
+    assert.ok(await until(async () => (await chat(id)).some((m) => /las capturas/.test(m.body)))); // el mensaje sale justo después del cambio de estado
     assert.deepEqual(asked().map((c) => [c.query.get('order_ids'), c.query.get('prices')]).sort(), api.orders.map((o) => [o.id, 'vbucks']).sort());
     assert.match(asked()[0].query.get('reference'), /^#\d+$/);
 });

@@ -22,6 +22,36 @@ export function parseClubCode(text) {
 
 export const clubRedeemUrl = (code) => `${CLUB_REDEEM_URL}#codigo=${encodeURIComponent(code)}`;
 
+/**
+ * Cuántos códigos faltan para que el pedido quede entregado (uno por cada Club que lleva), o null si lleva algo más: eso
+ * se entrega aparte y se marca Entregado a mano.
+ */
+export async function clubCodesLeft(orderId, db = pool) {
+    const r = await db.query(
+        `SELECT BOOL_AND(product_id = $2) AS only, SUM(quantity)::int AS units,
+                (SELECT COUNT(DISTINCT meta->>'clubCode')::int FROM order_messages WHERE order_id = $1 AND meta->>'clubCode' IS NOT NULL) AS sent
+           FROM order_items WHERE order_id = $1`, [orderId, CLUB_CODE_PRODUCT]);
+    const o = r.rows[0];
+    return o?.only ? Math.max(0, o.units - o.sent) : null;
+}
+
+/** Los últimos códigos que se le enviaron, uno por cada Club del pedido (si alguno se cambió por otro, solo el nuevo). */
+export async function lastClubCodes(orderId, db = pool) {
+    const r = await db.query(
+        `SELECT meta->>'clubCode' AS code FROM order_messages WHERE order_id = $1 AND meta->>'clubCode' IS NOT NULL
+          GROUP BY 1 ORDER BY MAX(id) DESC
+          LIMIT (SELECT COALESCE(SUM(quantity), 1) FROM order_items WHERE order_id = $1 AND product_id = $2)`, [orderId, CLUB_CODE_PRODUCT]);
+    return r.rows.map((x) => x.code).reverse();
+}
+
+/** Número del último pedido al que se le envió ese código (y si es este mismo), o null. */
+export async function clubCodeUsed(code, orderId, db = pool) {
+    const r = await db.query(
+        `SELECT o.order_id AS number, m.order_id = $2 AS same FROM order_messages m JOIN orders o ON o.id = m.order_id
+          WHERE m.meta->>'clubCode' = $1 ORDER BY same DESC, m.id DESC LIMIT 1`, [code, orderId]);
+    return r.rows[0] ?? null;
+}
+
 /** Mensaje que recibe el cliente con su código. */
 export function clubCodeText(code, lang = 'ES') {
     const url = clubRedeemUrl(code);

@@ -589,6 +589,75 @@ test('dos toques a la vez: la reseña y la elección del Club se avisan una sola
     assert.equal(await count(c.dbId, "body = 'club_access'"), 1);
 });
 
+test('código del Club: al enviarlo el pedido queda Entregado, con un solo aviso; con más cosas o más Clubs, cuando toca', async () => {
+    const ITEM = { id: CLUB, name: 'Club de Fortnite', price: 19.9, quantity: 1 }, C = (n) => `KS-${String(n).padStart(4, '0')}-AAAA-BBBB`;
+    const start = async (email, items) => { const o = await buy({ email, total: items.reduce((n, i) => n + i.price * i.quantity, 0), items }); await setStatus(o.dbId, 'processing'); return o; };
+    const send = (o, clubCode, more = {}) => post(`/admin/orders/${o.dbId}/messages`, { clubCode, ...more }, { admin: true });
+    const now = async (o) => (await one('SELECT status FROM orders WHERE id = $1', [o.dbId])).status;
+    const said = async (o) => (await pool.query(`SELECT COALESCE(meta->>'auto', CASE WHEN meta->>'clubCode' IS NOT NULL THEN 'codigo' END, body) AS k FROM order_messages WHERE order_id = $1 ORDER BY id`, [o.dbId])).rows.map((r) => r.k);
+
+    // Solo el Club: el código, «Entregado» y el mensaje automático, en ese orden; y un solo correo, con el código.
+    const solo = await start('club.solo@example.com', [ITEM]);
+    await post(`/orders/track/${solo.token}/club`, { choice: 'code' });
+    // Con un mensaje suyo de hace un momento, cuyo correo estaba por salir: ese ya no se manda aparte.
+    await pool.query(`UPDATE orders SET chat_notice_at = NOW() + INTERVAL '2 minutes' WHERE id = $1`, [solo.dbId]);
+    const before = mails('club.solo').length;
+    const r = await send(solo, `Tu código del Club de Fortnite: ${C(1)}\nCanjéalo aquí: https://www.kidstoreperu.net/club#codigo=${C(1)}\nVale hasta que se active. No lo compartas.`, { clientId: 'club-solo-0001' });
+    assert.deepEqual([r.status, r.code, r.delivered, r.left], [201, C(1), true, undefined]);
+    assert.equal(await now(solo), 'delivered');
+    assert.deepEqual((await said(solo)).slice(-3), ['codigo', 'delivered', 'delivered']);
+    await until(() => mails('club.solo').length > before);
+    await sleep(400);
+    const got = mails('club.solo').slice(before);
+    assert.equal(got.length, 1, got.map((m) => m.subject).join(' | '));
+    assert.match(got[0].subject, /^Tu código del Club de Fortnite está listo/);
+    assert.ok(got[0].html.includes(`https://www.kidstoreperu.net/club#codigo=${C(1)}`));
+    // Se perdió la respuesta y el panel lo repite: ni otro código ni otra entrega.
+    const n = (await said(solo)).length;
+    const again = await send(solo, C(1), { clientId: 'club-solo-0001' });
+    assert.deepEqual([again.duplicate, again.delivered], [true, true], 'y sabe que ya quedó Entregado');
+    assert.equal((await one('SELECT chat_notice_at FROM orders WHERE id = $1', [solo.dbId])).chat_notice_at, null);
+    assert.equal((await said(solo)).length, n);
+    // El cliente lo sigue viendo y puede confirmar o avisar.
+    const page = await call(`/orders/track/${solo.token}/messages`);
+    assert.deepEqual([page.club.byCode, page.received, page.canWrite], [true, false, true]);
+    // Ya entregado, otro código es solo un mensaje: no se vuelve a entregar.
+    const other = await send(solo, C(2));
+    assert.deepEqual([other.status, other.delivered, await now(solo)], [201, false, 'delivered']);
+    assert.equal((await said(solo)).filter((k) => k === 'delivered').length, 2);
+
+    // Un código que ya se envió (el del pedido anterior, pegado por error) se avisa y no sale.
+    const next = await start('club.otro@example.com', [ITEM]);
+    const dup = await send(next, C(1));
+    assert.deepEqual([dup.status, dup.code, dup.error, await now(next)], [409, 'CLUB_CODE_USED', `Ese código ya lo enviaste en el pedido #${solo.orderId}.`, 'processing']);
+    assert.ok(!(await said(next)).includes('codigo'));
+    assert.match((await send(solo, C(1))).error, /ya se lo enviaste en este pedido/);
+    assert.deepEqual([(await send(next, C(1), { reuse: true })).delivered, await now(next)], [true, 'delivered'], 'si insiste, sale');
+
+    // Dos Clubs: queda entregado con el segundo código, y el correo lleva los dos.
+    const two = await start('club.dos@example.com', [{ ...ITEM, quantity: 2 }]);
+    const a = await send(two, C(11), { clientId: 'club-dos-00001' });
+    assert.deepEqual([a.delivered, a.left, await now(two)], [false, 1, 'processing']);
+    const a2 = await send(two, C(11), { clientId: 'club-dos-00001' });
+    assert.deepEqual([a2.duplicate, a2.delivered, a2.left], [true, false, 1], 'repetido: sigue faltando uno');
+    const b = await send(two, C(12));
+    assert.deepEqual([b.delivered, b.left, await now(two)], [true, undefined, 'delivered']);
+    const last = await until(() => mails('club.dos').find((m) => /está listo/.test(m.subject)));
+    assert.ok(last.html.includes(C(11)) && last.html.includes(C(12)));
+
+    // Con otro producto: el código sale, pero lo demás se entrega aparte.
+    const mix = await start('club.mixto@example.com', [ITEM, { id: 'lattices-100', name: '100 Lattices', price: 5, quantity: 1, details: { uid: '123' } }]);
+    const m = await send(mix, C(21));
+    assert.deepEqual([m.delivered, m.left, await now(mix)], [false, undefined, 'processing']);
+    await setStatus(mix.dbId, 'delivered');
+    const both = await until(() => mails('club.mixto').find((x) => /entregado/.test(x.subject)));
+    assert.ok(both.html.includes(C(21)), 'al entregarlo a mano, el correo también lleva su código');
+
+    // Sin el pago confirmado, un código escrito en el chat no entrega nada.
+    const unpaid = await buy({ email: 'club.sinpagar@example.com', total: 19.9, items: [ITEM] });
+    assert.deepEqual([(await send(unpaid, C(31))).delivered, await now(unpaid)], [false, 'payment_review']);
+}, { timeout: 60_000 });
+
 test('acceso a la cuenta: en Brawl Stars basta el correo y una contraseña nunca se guarda; en los demás es obligatoria', async () => {
     const GEMAS = { id: 'brawl-30-gemas', name: '30 Gemas', price: 4.99, quantity: 1 }, RP = { id: 'lol-575-rp', name: '575 RP', price: 19.9, quantity: 1, details: { server: 'LAN', platform: 'Riot' } };
     const start = async (items) => { const o = await buy({ total: items.reduce((n, i) => n + i.price, 0), items }); await setStatus(o.dbId, 'processing'); return o; };

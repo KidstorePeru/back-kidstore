@@ -28,7 +28,7 @@ const MUTED = (html) =>
     `<p style="margin:0; font-size:13px; line-height:1.65; color:#666c80;">${html}</p>`;
 
 const button = (href, label, kind = 'primary') => {
-    const bg = kind === 'whatsapp' ? '#16a34a' : '#6846c5';
+    const bg = kind === 'whatsapp' ? '#16a34a' : kind === 'ok' ? '#047857' : '#6846c5';
     return `<table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin:0 auto;">
       <tr><td align="center" style="border-radius:10px; background-color:${bg}; mso-padding-alt:13px 30px;">
         <a href="${href}" style="display:inline-block; padding:13px 30px; border-radius:10px; font-size:15px; font-weight:700; color:#ffffff; text-decoration:none; letter-spacing:0.01em;">${label}</a>
@@ -563,6 +563,14 @@ const STATUS_T = {
             h1: '¡Tu pedido fue entregado!',
             lead: (id) => `Completamos la entrega de tu pedido <strong style="color:#171b2a;">#${id}</strong>. ¡Gracias por comprar en KidStore! Si algo no está como esperabas, escríbenos y lo revisamos.`,
         },
+        // Club de Fortnite Global con código: lo activa el cliente. El código no va en el asunto ni en la vista previa.
+        delivered_code: {
+            subject: (id) => `Tu código del Club de Fortnite está listo — pedido #${id} — KidStore`,
+            pre: (id) => `Ábrelo para canjear el código de tu pedido #${id}.`,
+            eyebrow: 'Tu código está listo',
+            h1: 'Canjea tu Club de Fortnite',
+            lead: (id) => `Este es el código de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Toca el botón y sigue los pasos en KidStorePeru.net: no tienes que darnos tu cuenta.`,
+        },
         cancelled: {
             subject: (id) => `Pedido #${id} cancelado — KidStore`,
             pre: (id) => `Tu pedido #${id} fue cancelado.`,
@@ -599,6 +607,9 @@ const STATUS_T = {
             club: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a renovar tu Club?</strong> Cuando termine, en ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins (el saldo de esa web) y, con el saldo cargado, lo activas tú mismo a cualquier hora. Conectas tu Epic con un código, sin darnos tu contraseña. <strong style="color:#171b2a;">Espera a que termine el que tienes ahora:</strong> si compras otro antes, pierdes el nuevo y no hay reembolso.`,
         },
         clubCode: '🎟️ Tu código del Club está en el chat de tu pedido. Si todavía no lo canjeaste, ábrelo y toca <strong style="color:#171b2a;">«Canjear mi código»</strong>: ya está pagado y vale hasta que se active. Si ahora tienes un Club activo, espera a que termine antes de canjearlo: solo puede haber uno a la vez por cuenta.',
+        codeTitle: 'Tu código del Club de Fortnite', codeCta: 'Canjear mi código',
+        codeNote: '🔒 Vale hasta que se active. No lo compartas. Si ahora tienes un Club activo, espera a que termine antes de canjearlo: solo puede haber uno a la vez por cuenta.',
+        codeReview: 'Cuando tu Club esté activo, entra a tu pedido y confírmanos que todo salió bien. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         passWait: 'Ya compramos tu Gamepass. <strong style="color:#171b2a;">Roblox deja los Robux como pendientes y te los acredita en unos 5 días.</strong>',
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
@@ -665,6 +676,13 @@ const STATUS_T = {
             h1: 'Your order has been delivered!',
             lead: (id) => `We've completed the delivery of your order <strong style="color:#171b2a;">#${id}</strong>. Thanks for shopping at KidStore! If anything isn't right, message us and we'll look into it.`,
         },
+        delivered_code: {
+            subject: (id) => `Your Fortnite Crew code is ready — order #${id} — KidStore`,
+            pre: (id) => `Open it to redeem the code of your order #${id}.`,
+            eyebrow: 'Your code is ready',
+            h1: 'Redeem your Fortnite Crew',
+            lead: (id) => `This is the code for your order <strong style="color:#171b2a;">#${id}</strong>. Tap the button and follow the steps on KidStorePeru.net: you don't have to give us your account.`,
+        },
         cancelled: {
             subject: (id) => `Order #${id} cancelled — KidStore`,
             pre: (id) => `Your order #${id} was cancelled.`,
@@ -701,6 +719,9 @@ const STATUS_T = {
             club: (link) => `<strong style="color:#171b2a;">⚡ Renewing your Crew?</strong> When it ends, on ${link}, our automatic store, you create a free account and top up KidCoins (that store's balance); once your balance is loaded, you activate it yourself at any hour. You connect your Epic with a code, without giving us your password. <strong style="color:#171b2a;">Wait until your current one ends:</strong> if you buy another before that, you lose the new one and there's no refund.`,
         },
         clubCode: '🎟️ Your Crew code is in your order chat. If you haven\'t redeemed it yet, open it and tap <strong style="color:#171b2a;">“Redeem my code”</strong>: it\'s already paid for and valid until it\'s activated. If you have an active Crew right now, wait until it ends before redeeming it: an account can only have one at a time.',
+        codeTitle: 'Your Fortnite Crew code', codeCta: 'Redeem my code',
+        codeNote: "🔒 It's valid until it's activated. Don't share it. If you have an active Crew right now, wait until it ends before redeeming it: an account can only have one at a time.",
+        codeReview: "When your Crew is active, open your order and let us know everything went well. If you like, leave us a review — it helps us a lot ⭐",
         passWait: 'We bought your Gamepass. <strong style="color:#171b2a;">Roblox holds the Robux as pending and credits them in about 5 days.</strong>',
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
@@ -716,7 +737,7 @@ const netLink = (kind) => {
     return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, off = null, giftAuto = false }) {
+export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, codes = [], onlyClub = false, off = null, giftAuto = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
@@ -726,8 +747,10 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
     // invite: 'gift' | 'pavos' | 'packs' | 'club'; al entregar, abajo del todo se le invita a kidstoreperu.net.
     // giftAuto: todos los regalos del pedido salen solos (lib/gifts.js).
     // clubCode: se entregó con un código del Club; al entregar se le recuerda canjearlo (lib/netInvite.js → deliveredExtras).
+    // codes: esos códigos ({ code, url }), para canjearlos desde el correo · onlyClub: el pedido no lleva nada más.
+    const code = status === 'delivered' && proof && clubCode && codes.length > 0;
     const S = (proof && status === 'processing' && (gift ? (giftAuto ? T.processing_gift_auto : T.processing_gift) : kind === 'uid' ? (modes.length === 1 && modes[0] === 'key' ? T.processing_key : T.processing_uid)
-        : club ? T.processing_club : T.processing_proof)) || T[status];
+        : club ? T.processing_club : T.processing_proof)) || (code && onlyClub && T.delivered_code) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
     const list = items
@@ -745,10 +768,25 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof && modes.includes('key') ? LEAD(T.keyLink) : ''}
         ${status === 'delivered' && modes.includes('pass') ? LEAD(T.passWait) : ''}
-        ${status === 'delivered' && proof && clubCode ? LEAD(T.clubCode) : ''}
-        ${status === 'delivered' && proof ? LEAD(T.reviewAsk) : ''}
+        ${status === 'delivered' && proof && clubCode && !code ? LEAD(T.clubCode) : ''}
+        ${status === 'delivered' && proof && !(code && onlyClub) ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${codeLogin(kind) ? T.safeCode : T.safeAccess}</strong>`) : ''}
       </td></tr>
+      ${code ? codes.map((c) => `
+      <tr><td style="padding:16px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f3f0fc; border:1px dashed #6846c5; border-radius:12px;">
+          <tr><td align="center" style="padding:18px 10px 20px;">
+            <p style="margin:0 0 8px; font-size:13px; font-weight:700; color:#5e6578;">${T.codeTitle}</p>
+            <p style="margin:0 0 16px; font-family:Consolas,Menlo,'Courier New',monospace; font-size:19px; font-weight:700; letter-spacing:0.04em; color:#171b2a;">${esc(c.code)}</p>
+            ${button(esc(c.url), T.codeCta, 'ok')}
+            <p style="margin:12px 0 0; font-size:13px;"><a href="${esc(c.url)}" style="color:#6846c5; font-weight:700; text-decoration:underline;">https://www.kidstoreperu.net/club</a></p>
+          </td></tr>
+        </table>
+      </td></tr>`).join('') + `
+      <tr><td style="padding:14px 36px 0;">
+        ${LEAD(T.codeNote)}
+        ${onlyClub ? LEAD(T.codeReview) : ''}
+      </td></tr>` : ''}
       ${(status === 'rejected' || status === 'cancelled' || status === 'refunded') && note ? `
       <tr><td style="padding:14px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fef2f2; border-left:3px solid #dc2626; border-radius:0 8px 8px 0;">

@@ -13,9 +13,10 @@ import {
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
 import { notifyCustomer } from '../lib/chatNotice.js';
 import { CLUB_CODE_PRODUCT, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, gameOf, needsAccess, orderGroup } from '../lib/paymentProof.js';
-import { CLUB_CHOICES, clubCodeText, clubState, parseClubCode } from '../lib/club.js';
+import { CLUB_CHOICES, clubCodesLeft, clubCodeText, clubCodeUsed, clubState, parseClubCode } from '../lib/club.js';
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
+import { applyOrderStatus } from '../lib/orderStatus.js';
 import { moveToAccount } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { adminTexts } from '../lib/push.js';
@@ -244,6 +245,12 @@ async function isFull(res, order, sender) {
     return true;
 }
 
+/** Cómo quedó el pedido tras un código que ya había entrado (se perdió la respuesta y el panel lo repite). */
+async function codeResult(order) {
+    const left = order.status === 'processing' ? await clubCodesLeft(order.id).catch(() => null) : null;
+    return { delivered: order.status === 'delivered', ...(left ? { left } : {}) };
+}
+
 /** El navegador repitió un envío que sí había llegado (se cortó la respuesta): se le devuelve el mismo mensaje. */
 const repeated = (res, id, extra = {}) => { res.status(200).json({ success: true, id, duplicate: true, ...extra }); return null; };
 
@@ -336,7 +343,7 @@ export const adminSendController = async (req, res) => {
         const order = await orderById(req.params.id);
         if (!order) return notFound(res);
         const done = await messageByClientId(order.id, cleanClientId(req.body?.clientId));
-        if (done) return repeated(res, done);
+        if (done) return repeated(res, done, req.body?.clubCode === undefined ? {} : await codeResult(order));
         const sent = req.body?.clubCode !== undefined
             ? await sendClubCode(req, res, order)
             : req.body?.activationLink !== undefined
@@ -353,6 +360,8 @@ export const adminSendController = async (req, res) => {
  * Club de Fortnite Global: el código para que lo active él mismo en kidstoreperu.net. El panel lo pega
  * (solo el código, el enlace o el mensaje completo) y aquí se arma el mensaje con el formato de siempre.
  * El aviso al celular no muestra el código (solo que ya está en el chat).
+ * Con el código ya no queda nada por entregar: el pedido pasa solo a Entregado (si lleva varios Clubs, con el último código;
+ * si lleva algo más, se marca a mano). Por eso un código que ya se envió antes se avisa: `reuse` = mandarlo igual.
  */
 async function sendClubCode(req, res, order) {
     const code = parseClubCode(typeof req.body.clubCode === 'string' ? req.body.clubCode : '');
@@ -365,13 +374,23 @@ async function sendClubCode(req, res, order) {
         return null;
     }
     if (await isFull(res, order, 'admin')) return null;
+    const used = req.body.reuse === true ? null : await clubCodeUsed(code, order.id);
+    if (used) {
+        res.status(409).json({ success: false, code: 'CLUB_CODE_USED', error: used.same ? 'Ese código ya se lo enviaste en este pedido.' : `Ese código ya lo enviaste en el pedido #${used.number}.` });
+        return null;
+    }
     const lang = order.lang === 'EN' ? 'EN' : 'ES';
     const text = clubCodeText(code, lang);
     const clientId = cleanClientId(req.body?.clientId);
     const id = await addMessage(order.id, { sender: 'admin', kind: 'text', body: text, meta: { clubCode: code }, clientId });
     if (id === null) return repeated(res, await messageByClientId(order.id, clientId), { code });
-    notifyOrder(order.id);
-    res.status(201).json({ success: true, id, code });
+    // El código ya está guardado: si esto fallara, el pedido sigue «por entregar» y se marca Entregado a mano.
+    const left = order.status === 'processing' ? await clubCodesLeft(order.id).catch(() => null) : null;
+    const done = left !== 0 ? null : await applyOrderStatus({ id: order.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', codeNow: true })
+        .catch((err) => { console.error(`❌ Club: el pedido #${order.order_id} no pasó a Entregado:`, err.message); return null; });
+    if (!done) notifyOrder(order.id);
+    res.status(201).json({ success: true, id, code, delivered: !!done, ...(left ? { left } : {}) });
+    if (done) { done.announce(); return null; } // un solo aviso: el correo y el push de la entrega ya hablan del código
     return { id, text, image: false, pushText: lang === 'EN' ? '🎟️ Your Fortnite Crew code is ready. Tap to see it.' : '🎟️ Tu código del Club de Fortnite está listo. Toca para verlo.' };
 }
 
