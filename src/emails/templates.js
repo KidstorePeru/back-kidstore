@@ -598,7 +598,6 @@ const STATUS_T = {
         trackCtaChat: 'Abrir mi pedido y chat',
         shot: '📸 En el chat de tu pedido te dejamos la captura de la entrega.',
         shots: '📸 En el chat de tu pedido te dejamos las capturas de la entrega.',
-        reviewAsk: 'Entra a tu pedido y confírmanos que ya lo recibiste. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
         giftAccept: '🎁 Te lo enviamos como regalo: acéptalo cuando te aparezca la notificación en Fortnite.',
         netInvite: {
             gift: (link) => `<strong style="color:#171b2a;">⚡ ¿Vas a pedir otro regalo?</strong> En ${link}, nuestra web automática, creas tu cuenta gratis, recargas KidCoins y, con el saldo cargado, un bot te envía el regalo a cualquier hora. Pagando con Yape, Plin o banco peruano cuesta lo mismo que aquí. Si sigues siendo amigo de uno de nuestros bots, no esperas las 48 h otra vez.`,
@@ -609,7 +608,7 @@ const STATUS_T = {
         clubCode: '🎟️ Tu código del Club está en el chat de tu pedido. Si todavía no lo canjeaste, ábrelo y toca <strong style="color:#171b2a;">«Canjear mi código»</strong>: ya está pagado y vale hasta que se active. Si ahora tienes un Club activo, espera a que termine antes de canjearlo: solo puede haber uno a la vez por cuenta.',
         codeTitle: 'Tu código del Club de Fortnite', codeCta: 'Canjear mi código',
         codeNote: '🔒 Vale hasta que se active. No lo compartas. Si ahora tienes un Club activo, espera a que termine antes de canjearlo: solo puede haber uno a la vez por cuenta.',
-        codeReview: 'Cuando tu Club esté activo, entra a tu pedido y confírmanos que todo salió bien. Si quieres, déjanos tu reseña: nos ayuda muchísimo ⭐',
+        confirm: '✅ Cuando lo revises, <strong style="color:#171b2a;">entra a tu pedido y confírmanos que ya lo recibiste.</strong>',
         passWait: 'Ya compramos tu Gamepass. <strong style="color:#171b2a;">Roblox deja los Robux como pendientes y te los acredita en unos 5 días.</strong>',
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
@@ -710,7 +709,6 @@ const STATUS_T = {
         trackCtaChat: 'Open my order and chat',
         shot: '📸 We left the delivery screenshot in your order chat.',
         shots: '📸 We left the delivery screenshots in your order chat.',
-        reviewAsk: "Open your order and let us know you got it. If you like, leave us a review — it helps us a lot ⭐",
         giftAccept: '🎁 We sent it as a gift: accept it when the notification shows up in Fortnite.',
         netInvite: {
             gift: (link) => `<strong style="color:#171b2a;">⚡ Getting another gift?</strong> On ${link}, our automatic store, you create a free account and top up KidCoins; once your balance is loaded, a bot sends the gift at any hour. Paying with Yape, Plin or a Peruvian bank, it costs the same as here. If you're still friends with one of our bots, you won't have to wait 48 h again.`,
@@ -721,7 +719,7 @@ const STATUS_T = {
         clubCode: '🎟️ Your Crew code is in your order chat. If you haven\'t redeemed it yet, open it and tap <strong style="color:#171b2a;">“Redeem my code”</strong>: it\'s already paid for and valid until it\'s activated. If you have an active Crew right now, wait until it ends before redeeming it: an account can only have one at a time.',
         codeTitle: 'Your Fortnite Crew code', codeCta: 'Redeem my code',
         codeNote: "🔒 It's valid until it's activated. Don't share it. If you have an active Crew right now, wait until it ends before redeeming it: an account can only have one at a time.",
-        codeReview: "When your Crew is active, open your order and let us know everything went well. If you like, leave us a review — it helps us a lot ⭐",
+        confirm: '✅ Once you\'ve checked it, <strong style="color:#171b2a;">open your order and confirm you got it.</strong>',
         passWait: 'We bought your Gamepass. <strong style="color:#171b2a;">Roblox holds the Robux as pending and credits them in about 5 days.</strong>',
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
@@ -737,9 +735,10 @@ const netLink = (kind) => {
     return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
 };
 
-export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, codes = [], onlyClub = false, off = null, giftAuto = false }) {
+export function orderStatusEmail({ reviewed = false, orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, codes = [], onlyClub = false, off = null, giftAuto = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
+    // reviewed: ya dejó su reseña (se le entregó otra vez): no se le vuelve a pedir, solo que confirme.
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
     // modes (directModes): entregas sin acceso del pedido. 'key': prueba de Discord Nitro, con un link de activación;
     // 'pass': Robux comprando su Gamepass, que Roblox acredita unos 5 días después.
@@ -769,7 +768,6 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         ${status === 'delivered' && proof && modes.includes('key') ? LEAD(T.keyLink) : ''}
         ${status === 'delivered' && modes.includes('pass') ? LEAD(T.passWait) : ''}
         ${status === 'delivered' && proof && clubCode && !code ? LEAD(T.clubCode) : ''}
-        ${status === 'delivered' && proof && !(code && onlyClub) ? LEAD(T.reviewAsk) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${codeLogin(kind) ? T.safeCode : T.safeAccess}</strong>`) : ''}
       </td></tr>
       ${code ? codes.map((c) => `
@@ -785,8 +783,10 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
       </td></tr>`).join('') + `
       <tr><td style="padding:14px 36px 0;">
         ${LEAD(T.codeNote)}
-        ${onlyClub ? LEAD(T.codeReview) : ''}
       </td></tr>` : ''}
+      ${status === 'delivered' && proof && trackUrl && reviewed ? `
+      <tr><td style="padding:14px 36px 0;">${LEAD(T.confirm)}</td></tr>` : ''}
+      ${status === 'delivered' && proof && trackUrl && !reviewed ? starsBox({ trackUrl, name, lang, say: clubCode || modes.includes('key') || modes.includes('pass') ? 'wait' : 'ask' }) : ''}
       ${(status === 'rejected' || status === 'cancelled' || status === 'refunded') && note ? `
       <tr><td style="padding:14px 36px 0;">
         <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fef2f2; border-left:3px solid #dc2626; border-radius:0 8px 8px 0;">
@@ -825,6 +825,106 @@ export function orderStatusEmail({ orderId, name, status, items = [], lang = 'ES
         subject: S.subject(orderId),
         html: renderEmail({ preheader: S.pre(orderId, off), content, lang }),
     };
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Reseña: las estrellas del correo de entrega y el recordatorio del día siguiente (lib/reviewAsk.js)
+   ───────────────────────────────────────────────────────────── */
+
+const STARS_T = {
+    ES: {
+        title: (n) => `¿Qué tal te fue${n ? `, ${esc(n)}` : ''}?`,
+        ask: 'Revisa tu cuenta y toca las estrellas para dejar tu reseña:',
+        wait: 'Cuando ya lo tengas en tu cuenta, toca las estrellas para dejar tu reseña:',
+        remind: 'Toca las estrellas para dejar tu reseña:',
+        note: 'Se abre tu pedido: ahí la confirmas.',
+        names: ['Mala', 'Regular', 'Buena', 'Muy buena', 'Excelente'],
+        label: (n, name) => `${n} de 5: ${name}`,
+    },
+    EN: {
+        title: (n) => `How did it go${n ? `, ${esc(n)}` : ''}?`,
+        ask: 'Check your account and tap the stars to leave your review:',
+        wait: 'Once you have it in your account, tap the stars to leave your review:',
+        remind: 'Tap the stars to leave your review:',
+        note: 'It opens your order, where you confirm it.',
+        names: ['Bad', 'Meh', 'Good', 'Very good', 'Excellent'],
+        label: (n, name) => `${n} of 5: ${name}`,
+    },
+};
+
+/** Cinco estrellas para tocar. Cada una abre su pedido con esa nota ya puesta; abrir el enlace no envía nada (hay
+ *  programas de correo que abren solos los enlaces). `say`: 'ask' (recién entregado), 'wait' (aún tiene que activarlo o que
+ *  se le acredite) o 'remind' (el recordatorio, que ya lleva su propio título). */
+function starsBox({ trackUrl, name = '', lang = 'ES', say = 'ask' }) {
+    const T = STARS_T[lang] || STARS_T.ES;
+    const star = (label, i) => `<td align="center" width="20%"><a href="${esc(`${trackUrl}&estrellas=${i + 1}`)}" title="${T.label(i + 1, label)}" aria-label="${T.label(i + 1, label)}" style="display:block; padding:6px 0 2px; font-size:36px; line-height:1; color:#d97706; text-decoration:none;">&#9733;</a></td>`;
+    return `
+      <tr><td style="padding:18px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#fffaf0; border:1px solid #f3dfb5; border-radius:12px;">
+          <tr><td align="center" style="padding:18px 14px 16px;">
+            ${say === 'remind' ? '' : `<p style="margin:0 0 4px; font-size:17px; font-weight:700; line-height:1.4; color:#171b2a;">${T.title(mailName(name))}</p>`}
+            <p style="margin:0 0 8px; font-size:14px; line-height:1.6; color:#5e6578;">${T[say]}</p>
+            <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%; max-width:280px; margin:0 auto;">
+              <tr>${T.names.map(star).join('')}</tr>
+              <tr><td colspan="2" align="left" style="padding-left:6px; font-size:12px; color:#666c80;">${T.names[0]}</td><td></td><td colspan="2" align="right" style="padding-right:2px; font-size:12px; color:#666c80;">${T.names[4]}</td></tr>
+            </table>
+            <p style="margin:10px 0 0; font-size:12px; line-height:1.5; color:#666c80;">${T.note}</p>
+          </td></tr>
+        </table>
+      </td></tr>`;
+}
+
+const ASK_T = {
+    ES: {
+        subject: (id) => `¿Qué tal te fue con tu pedido #${id}? — KidStore`,
+        pre: 'Deja tu reseña: toma solo unos segundos.',
+        eyebrow: 'Tu opinión',
+        h1: '¿Qué tal te fue con tu pedido?',
+        lead: (id) => `Ya te entregamos tu pedido <strong style="color:#171b2a;">#${id}</strong>. Cuéntanos cómo te fue: tu reseña ayuda a otros jugadores a comprar con confianza.`,
+        help: '¿Algo no salió bien? Escríbenos desde tu pedido y lo vemos.',
+        once: 'Es el único recordatorio que te enviamos por este pedido.',
+    },
+    EN: {
+        subject: (id) => `How did your order #${id} go? — KidStore`,
+        pre: 'Leave your review: it only takes a few seconds.',
+        eyebrow: 'Your opinion',
+        h1: 'How did your order go?',
+        lead: (id) => `We already delivered your order <strong style="color:#171b2a;">#${id}</strong>. Tell us how it went: your review helps other players buy with confidence.`,
+        help: "Something didn't go well? Message us from your order and we'll look into it.",
+        once: "This is the only reminder we'll send you about this order.",
+    },
+};
+
+export function reviewAskEmail({ orderId, name = '', items = [], lang = 'ES', trackUrl }) {
+    const L = ASK_T[lang] ? lang : 'ES', T = ASK_T[L], S = STATUS_T[L];
+    const list = items
+        .map((it) => `<li style="margin:0 0 4px;">${esc(publicName({ id: it.product_id ?? it.id, name: it.name }, L))}<span style="color:#666c80;">&nbsp;·&nbsp;×${Number(it.quantity) || 1}</span></li>`)
+        .join('');
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(S.greeting(mailName(name)))}
+        ${LEAD(T.lead(orderId))}
+      </td></tr>
+      ${starsBox({ trackUrl, lang: L, say: 'remind' })}
+      ${list ? `
+      <tr><td style="padding:18px 36px 0;">
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="background-color:#f6f7fb; border:1px solid #e6e9f1; border-radius:12px;">
+          <tr><td style="padding:14px 20px;">
+            <p style="margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:0.1em; text-transform:uppercase; color:#666c80;">${S.itemsTitle}</p>
+            <ul style="margin:0; padding:0 0 0 18px; font-size:14px; line-height:1.5; color:#171b2a;">${list}</ul>
+          </td></tr>
+        </table>
+      </td></tr>` : ''}
+      <tr><td style="padding:22px 36px 0;">${LEAD(T.help)}</td></tr>
+      <tr><td style="padding:14px 36px 0;">
+        ${button(esc(trackUrl), S.trackCta)}
+      </td></tr>
+      <tr><td style="padding:18px 36px 40px; text-align:center;">${MUTED(T.once)}</td></tr>
+    </table>`;
+    return { subject: T.subject(orderId), html: renderEmail({ preheader: T.pre, content, lang: L }) };
 }
 
 /* ─────────────────────────────────────────────────────────────

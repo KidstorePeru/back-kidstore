@@ -16,6 +16,7 @@ import { notifyOrder } from './chatBus.js';
 import { addAutoMessage } from './chatAuto.js';
 import { pushToOrder, customerTexts } from './push.js';
 import { amountText } from './money.js';
+import { scheduleReviewAsk } from './reviewAsk.js';
 
 export const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
 
@@ -29,7 +30,10 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
   const extras = order.status === 'delivered'
     ? await deliveredExtras(order.id, ids).catch((err) => { console.error('❌ Correo de entrega sin invitación:', err.message); return {}; })
     : {};
+  // Entregado otra vez y ya dejó su reseña: el correo no se la vuelve a pedir, solo que confirme.
+  const reviewed = order.status === 'delivered' && (await pool.query('SELECT 1 FROM order_reviews WHERE order_id = $1', [order.id])).rowCount > 0;
   const mail = orderStatusEmail({
+    reviewed,
     orderId: order.order_id,
     name: order.form_data?.name || '',
     status: order.status,
@@ -92,6 +96,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
             refunded_at   = CASE WHEN $1::varchar = 'refunded' AND (status <> 'refunded' OR $4::numeric IS NOT NULL) THEN NOW() ELSE refunded_at END,
             refund_amount = CASE WHEN $1::varchar = 'refunded' THEN $4::numeric ELSE refund_amount END,
             chat_state    = CASE WHEN status <> $1::varchar THEN NULL ELSE chat_state END,
+            review_ask_at = CASE WHEN status <> $1::varchar THEN NULL ELSE review_ask_at END,
             new_proof_at  = ${again ? 'NULL' : 'CASE WHEN status <> $1::varchar THEN NULL ELSE new_proof_at END'}${quiet || codeNow ? `,
             chat_notice_at = NULL -- tampoco el correo de un mensaje anterior que estaba por salir (con código: el de la entrega ya lo lleva)` : ''}
       WHERE id = $2${guards.map((g) => ` AND ${g}`).join('')}
@@ -138,6 +143,10 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
     }
   } else if (shots) {
     stored.forEach((s) => deleteObject(s.key).catch(() => {})); // no se usaron
+  }
+  // Entregado: al día siguiente se le recuerda la reseña, si aún no la dejó (lib/reviewAsk.js).
+  if (status === 'delivered' && from !== status && !quiet) {
+    await scheduleReviewAsk(order.id).catch((err) => console.error('❌ Recordatorio de reseña no guardado:', err.message));
   }
   // Despierta al chat abierto (cliente y panel) y a los paneles abiertos para que vean el
   // cambio al instante, sin esperar a su siguiente consulta.

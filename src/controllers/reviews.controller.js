@@ -1,6 +1,7 @@
 // Recepción y reseñas (dic 2026).
-//  - El cliente confirma en "Mi pedido" que recibió su pedido entregado.
-//  - Luego deja una reseña (estrellas + comentario opcional) que puede llevar la captura de la
+//  - Al entregar, "Mi pedido" le pide las estrellas: enviarlas confirma que lo recibió (o confirma sin dejar reseña). Si no
+//    hace nada, al día siguiente le llega un recordatorio (lib/reviewAsk.js).
+//  - La reseña (estrellas + comentario opcional) puede llevar la captura de la
 //    entrega que le enviamos. Si el cliente acepta publicarla, sale sola en la web (buena o mala);
 //    solo se retiene para el panel si podría tener insultos o datos personales (lib/reviewCheck.js).
 import pool from '../db.js';
@@ -11,22 +12,16 @@ import { addMessage, reportProblem, setChatState } from '../lib/chat.js';
 import { notifyOrder } from '../lib/chatBus.js';
 import { orderByToken, orderById } from './chat.controller.js';
 import { orderGames, isReviewGame, REVIEW_GAMES } from '../lib/reviewGames.js';
-import { reviewHoldReason } from '../lib/reviewCheck.js';
+import { publicName, reviewHoldReason } from '../lib/reviewCheck.js';
+import { declineReview } from '../lib/reviewAsk.js';
 import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
-import { cleanBlock, cleanName, isBlank } from '../lib/cleanText.js';
+import { cleanBlock, isBlank } from '../lib/cleanText.js';
 import { publicName as productName } from '../lib/productNames.js';
 
+export { publicName };
 export const MAX_REVIEW_COMMENT = 500;
 const notFound = (res) => res.status(404).json({ success: false, error: 'Pedido no encontrado.' });
-
-/** "Diego Pérez" → "Diego P." (lo que se muestra en la web). */
-export function publicName(name) {
-    const parts = cleanName(String(name || '')).trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) return 'Cliente';
-    const first = parts[0].slice(0, 24);
-    return parts[1] ? `${first} ${parts[1][0].toUpperCase()}.` : first;
-}
 
 /* ── Cliente ─────────────────────────────────────────────────────────────── */
 
@@ -37,6 +32,7 @@ export const customerReceivedController = async (req, res) => {
         if (order.status !== 'delivered') {
             return res.status(409).json({ success: false, error: 'Tu pedido aún no figura como entregado.' });
         }
+        if (req.body?.noReview === true) await declineReview(order.id); // «Lo recibí, sin reseña»: tampoco se le recuerda
         // Confirmar la recepción cierra el chat (también si antes había avisado de un problema).
         const r = await pool.query(
             `UPDATE orders SET received_at = NOW(), chat_state = CASE WHEN chat_state = 'open' THEN NULL ELSE chat_state END
@@ -48,6 +44,20 @@ export const customerReceivedController = async (req, res) => {
         res.json({ success: true });
     } catch (err) {
         console.error('❌ Recepción no guardada:', err.message);
+        res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
+    }
+};
+
+/** «Ahora no»: no quiere dejar reseña de este pedido, así que no se le recuerda. */
+export const customerNoReviewController = async (req, res) => {
+    try {
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        await declineReview(order.id);
+        notifyOrder(order.id);
+        res.json({ success: true });
+    } catch (err) {
+        console.error('❌ «Ahora no» a la reseña no guardado:', err.message);
         res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
     }
 };
@@ -157,10 +167,13 @@ export const customerReviewController = async (req, res) => {
         // Dos toques a la vez: la otra ya entró y salió publicada (o privada).
         if (!saved.rowCount) return res.status(409).json({ success: false, error: 'Ya dejaste tu reseña. ¡Gracias!' });
         const { added } = saved.rows[0];
-        // Dejar la reseña también confirma la recepción.
+        // Dejar la reseña también confirma la recepción, menos con 1 o 2 estrellas: puede que no le haya llegado, así que el
+        // chat sigue abierto y aún puede avisar de un problema.
         await pool.query(
-            `UPDATE orders SET received_at = NOW(), chat_state = CASE WHEN chat_state = 'open' THEN NULL ELSE chat_state END
-              WHERE id = $1 AND received_at IS NULL`, [order.id]);
+            `UPDATE orders SET review_ask_at = NULL,
+                    received_at = CASE WHEN $2 THEN COALESCE(received_at, NOW()) ELSE received_at END,
+                    chat_state  = CASE WHEN $2 AND received_at IS NULL AND chat_state = 'open' THEN NULL ELSE chat_state END
+              WHERE id = $1`, [order.id, rating > 2]);
         if (added) await addMessage(order.id, { sender: 'customer', kind: 'status', body: 'reviewed', meta: { rating } });
         notifyOrder(order.id);
         res.status(added ? 201 : 200).json({ success: true, status });
@@ -177,9 +190,30 @@ export const customerReviewController = async (req, res) => {
 
 /* ── Panel ───────────────────────────────────────────────────────────────── */
 
+/** De los pedidos entregados (los que se siguen en la web), cuántos dejaron reseña. */
+async function reviewRate() {
+    const week = `o.delivered_at > NOW() - INTERVAL '7 days'`;
+    const before = `o.delivered_at <= NOW() - INTERVAL '7 days' AND o.delivered_at > NOW() - INTERVAL '14 days'`;
+    const r = await pool.query(
+        `SELECT COUNT(*)::int AS delivered, COUNT(rv.id)::int AS reviewed,
+                COUNT(*) FILTER (WHERE ${week})::int AS week, COUNT(rv.id) FILTER (WHERE ${week})::int AS week_reviewed,
+                COUNT(*) FILTER (WHERE ${before})::int AS before, COUNT(rv.id) FILTER (WHERE ${before})::int AS before_reviewed,
+                COUNT(o.review_asked_at)::int AS asked, COUNT(rv.id) FILTER (WHERE rv.created_at > o.review_asked_at)::int AS asked_reviewed
+           FROM orders o LEFT JOIN order_reviews rv ON rv.order_id = o.id
+          WHERE o.status = 'delivered' AND o.proof_key IS NOT NULL AND o.delivered_at > NOW() - INTERVAL '30 days'`);
+    const x = r.rows[0];
+    return {
+        days: 30, delivered: x.delivered, reviewed: x.reviewed,
+        week: { delivered: x.week, reviewed: x.week_reviewed }, before: { delivered: x.before, reviewed: x.before_reviewed },
+        asked: x.asked, askedReviewed: x.asked_reviewed,
+    };
+}
+
 /**
  * Reseñas para el panel: primero las retenidas y luego de la más nueva a la más antigua.
  *   ?limit=300 (máx. 500) · ?offset=0 · ?status=approved|pending|private|hidden
+ * asks: de los pedidos entregados en los últimos 30 días, cuántos dejaron reseña (y los de esta semana y la anterior), y
+ * cuántas llegaron después del recordatorio.
  * stats: de TODAS, no solo de las que van en la lista: total, cuántas hay en cada estado y, de las publicadas, promedio y
  * cuántas de cada nota.
  */
@@ -188,7 +222,7 @@ export const adminReviewsController = async (req, res) => {
     const offset = Math.min(Math.max(Math.floor(Number(req.query.offset)) || 0, 0), 100_000);
     const status = ['approved', 'pending', 'private', 'hidden'].includes(req.query.status) ? req.query.status : null;
     try {
-        const [r, counts] = await Promise.all([pool.query(
+        const [r, counts, asks] = await Promise.all([pool.query(
             `SELECT rv.id, rv.rating, rv.comment, rv.display_name, rv.product, rv.consent, rv.status, rv.games, rv.featured, rv.flag,
                     rv.created_at, rv.moderated_at, (rv.image_key IS NOT NULL) AS has_image,
                     o.id AS db_id, o.order_id, o.form_data->>'name' AS customer_name, o.user_email
@@ -196,7 +230,8 @@ export const adminReviewsController = async (req, res) => {
               WHERE $3::text IS NULL OR rv.status = $3
               ORDER BY (rv.status = 'pending') DESC, rv.created_at DESC, rv.id DESC
               LIMIT $1 OFFSET $2`, [limit + 1, offset, status]),
-        pool.query('SELECT status, rating, COUNT(*)::int AS n FROM order_reviews GROUP BY status, rating')]);
+        pool.query('SELECT status, rating, COUNT(*)::int AS n FROM order_reviews GROUP BY status, rating'),
+        reviewRate()]);
         const byStatus = { approved: 0, pending: 0, private: 0, hidden: 0 };
         const dist = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
         let stars = 0;
@@ -211,6 +246,7 @@ export const adminReviewsController = async (req, res) => {
                 total: counts.rows.reduce((a, c) => a + c.n, 0), byStatus, dist,
                 avg: byStatus.approved ? Math.round((stars / byStatus.approved) * 10) / 10 : 0,
             },
+            asks,
             hasMore: r.rows.length > limit,
             reviews: r.rows.slice(0, limit).map((x) => ({
                 id: x.id, rating: x.rating, comment: x.comment || '', displayName: x.display_name, product: x.product,

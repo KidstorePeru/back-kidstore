@@ -23,6 +23,7 @@ import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
 import { giftForCustomer } from '../lib/gifts.js';
 import { giftsOn, isGift } from '../lib/giftRules.js';
+import { publicName } from '../lib/reviewCheck.js';
 
 const WAIT_MS = 25_000;
 // El acceso a la cuenta solo se pide mientras el pedido está en curso.
@@ -32,7 +33,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ORDER_COLS = `id, order_id, status, status_note, proof_key, lang, user_email, access_token, updated_at,
                     form_data->>'name' AS name, admin_seen_msg, customer_seen_msg, customer_seen_at, chat_emailed_at,
-                    received_at, delivered_at, chat_state, refunded_at, refund_amount, currency, new_proof_at`;
+                    received_at, delivered_at, chat_state, refunded_at, refund_amount, currency, new_proof_at,
+                    review_ask_at, review_asked_at, review_declined_at`;
 
 export async function orderByToken(token) {
     if (!TOKEN_RE.test(String(token || ''))) return null;
@@ -79,6 +81,8 @@ async function deliveryState(order) {
         received: !!order.received_at,
         review: r ? { rating: r.rating, comment: r.comment || '', consent: r.consent, status: r.status, withImage: r.has_image } : null,
         deliveryShot: shot.rows[0] ? Number(shot.rows[0].id) : null,
+        reviewName: publicName(order.name), // con qué nombre saldría en la web
+        noReview: !!order.review_declined_at,
     };
 }
 
@@ -203,6 +207,7 @@ async function readChat(req, res, load, viewer) {
             orderId: order.order_id,
             seenByCustomer: Number(order.customer_seen_msg),
             customerOnline: !!online,
+            reviewAsk: { at: order.review_ask_at, sent: order.review_asked_at }, // recordatorio de la reseña (lib/reviewAsk.js)
         });
     } finally {
         sub?.cancel();

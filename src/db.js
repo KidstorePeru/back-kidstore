@@ -236,6 +236,11 @@ async function prepare() {
             ALTER TABLE orders ADD COLUMN IF NOT EXISTS chat_notice_at TIMESTAMPTZ;
             CREATE INDEX IF NOT EXISTS idx_orders_proof_hash  ON orders(proof_hash) WHERE proof_hash IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_orders_chat_notice ON orders(chat_notice_at) WHERE chat_notice_at IS NOT NULL;
+            -- Recordatorio de la reseña (lib/reviewAsk.js): cuándo toca, cuándo salió y si el cliente dijo que no quiere dejarla.
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS review_ask_at      TIMESTAMPTZ;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS review_asked_at    TIMESTAMPTZ;
+            ALTER TABLE orders ADD COLUMN IF NOT EXISTS review_declined_at TIMESTAMPTZ;
+            CREATE INDEX IF NOT EXISTS idx_orders_review_ask ON orders(review_ask_at) WHERE review_ask_at IS NOT NULL;
             -- Código que pone el navegador a cada mensaje: un reintento no lo guarda dos veces.
             ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS client_id  VARCHAR(64);
             ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS image_hash VARCHAR(64);

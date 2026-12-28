@@ -1309,6 +1309,8 @@ export async function giftTick() {
 }
 
 let running = false, more = false;
+/** Ninguna vuelta en segundo plano a medias (lo usan las pruebas para no adelantarse). */
+export const giftsIdle = () => !running;
 export function giftKick() {
     if (running) { more = true; return; }
     running = true;

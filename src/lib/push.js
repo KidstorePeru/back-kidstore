@@ -291,7 +291,7 @@ export const customerTexts = {
             processing: EN ? ['✅ Payment confirmed!', 'Tap to see the next step of your order.'] : ['✅ ¡Pago confirmado!', 'Toca para ver el siguiente paso de tu pedido.'],
             // El código no se muestra: el aviso se ve con el celular bloqueado.
             delivered: codeNow ? (EN ? ['🎟️ Your Fortnite Crew code is ready', 'Tap to see it and redeem it.'] : ['🎟️ Tu código del Club de Fortnite está listo', 'Toca para verlo y canjearlo.'])
-                : EN ? ['🎉 Order delivered!', 'Check your account and confirm you got it.'] : ['🎉 ¡Pedido entregado!', 'Revisa tu cuenta y confírmanos que lo recibiste.'],
+                : EN ? ['🎉 Order delivered!', 'Check your account and tell us how it went.'] : ['🎉 ¡Pedido entregado!', 'Revisa tu cuenta y cuéntanos qué tal te fue.'],
             rejected: EN ? ['⚠️ Please check your payment', note || 'There is a problem with your payment proof.'] : ['⚠️ Revisa tu pago', note || 'Hay un problema con tu comprobante.'],
             cancelled: EN ? ['Order cancelled', 'Tap to see the details.'] : ['Pedido cancelado', 'Toca para ver el detalle.'],
             refunded: EN ? ['💸 Refund sent', `We refunded you ${amount || 'your money'}. Tap to see the screenshot.`]
@@ -299,6 +299,16 @@ export const customerTexts = {
         }[status];
         if (!t) return null;
         return { title: `${t[0]} · #${orderId}`, body: clip(t[1], 160), url: trackPath(token), tag: `order-${orderId}` };
+    },
+    /** Recordatorio de la reseña, al día siguiente de la entrega (lib/reviewAsk.js). */
+    reviewAsk: ({ orderId, token, lang }) => {
+        const EN = lang === 'EN';
+        return {
+            title: EN ? `⭐ How did your order go? · #${orderId}` : `⭐ ¿Qué tal te fue con tu pedido? · #${orderId}`,
+            body: EN ? 'Tap to leave your review: it only takes a few seconds.' : 'Toca para dejar tu reseña: toma solo unos segundos.',
+            url: trackPath(token),
+            tag: `review-${orderId}`,
+        };
     },
     message: ({ orderId, token, text, image, lang }) => {
         const EN = lang === 'EN';

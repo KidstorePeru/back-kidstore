@@ -24,9 +24,10 @@ import { supplierMode } from '../lib/eyad.js';
 ══════════════════════════════════════════ */
 /** Mensajes del cliente sin leer. No lo son la captura con la que hizo el pedido (quien confirma el pago desde la lista, sin
  *  abrir el chat, lo dejaba «con un mensaje sin leer» para siempre) ni los avisos «ya lo recibí» y «dejó su reseña»: ahí no
- *  hay nada que responder. Un problema reportado, sí. */
+ *  hay nada que responder. Un problema reportado, sí; y 1 o 2 estrellas sin confirmar que lo recibió, también. */
 const UNREAD = `order_messages m WHERE m.order_id = o.id AND m.id > o.admin_seen_msg AND m.sender = 'customer' AND m.meta->>'proof' IS NULL
-                 AND NOT (m.kind = 'status' AND m.body IN ('received', 'reviewed'))`;
+                 AND NOT (m.kind = 'status' AND (m.body = 'received' OR (m.body = 'reviewed'
+                          AND (o.received_at IS NOT NULL OR COALESCE((m.meta->>'rating')::int, 5) > 2))))`;
 /** Pedidos que siguen pidiendo algo al equipo (en curso, otra captura, un problema, mensajes sin leer, una reseña por
  *  revisar): siempre se cargan, aunque sean viejos. */
 const ACTIVE = `o.status IN ('pending', 'payment_review', 'processing') OR o.new_proof_at IS NOT NULL

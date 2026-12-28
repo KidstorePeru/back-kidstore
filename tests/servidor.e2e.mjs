@@ -601,6 +601,7 @@ test('código del Club: al enviarlo el pedido queda Entregado, con un solo aviso
     await post(`/orders/track/${solo.token}/club`, { choice: 'code' });
     // Con un mensaje suyo de hace un momento, cuyo correo estaba por salir: ese ya no se manda aparte.
     await pool.query(`UPDATE orders SET chat_notice_at = NOW() + INTERVAL '2 minutes' WHERE id = $1`, [solo.dbId]);
+    await until(() => mails('club.solo').some((m) => /^Pago confirmado/.test(m.subject))); // el correo sale en segundo plano
     const before = mails('club.solo').length;
     const r = await send(solo, `Tu código del Club de Fortnite: ${C(1)}\nCanjéalo aquí: https://www.kidstoreperu.net/club#codigo=${C(1)}\nVale hasta que se active. No lo compartas.`, { clientId: 'club-solo-0001' });
     assert.deepEqual([r.status, r.code, r.delivered, r.left], [201, C(1), true, undefined]);
@@ -821,6 +822,103 @@ test('reseñas: el nombre del producto sale del catálogo y los totales cuentan 
     assert.deepEqual([list.reviews.length, list.hasMore, list.reviews[0].status], [1, true, 'pending']);
     assert.deepEqual([list.stats.total, list.stats.byStatus.approved, list.stats.byStatus.pending, list.stats.avg, list.stats.dist[5]], [2, 1, 1, 5, 1]);
     assert.equal((await call('/admin/reviews?status=approved', { admin: true })).reviews.length, 1);
+});
+
+test('reseña al entregar: las estrellas confirman la recepción; con 1 o 2 el chat sigue abierto', async () => {
+    const ready = async (email) => { const o = await buy({ email }); await setStatus(o.dbId, 'delivered'); return o; };
+    const page = async (o) => { const c = await call(`/orders/track/${o.token}/messages`); return [c.received, c.canWrite, c.noReview, c.review?.rating ?? null]; };
+    const cita = async (o) => (await one('SELECT review_ask_at FROM orders WHERE id = $1', [o.dbId])).review_ask_at;
+    const good = await ready('estrellas5@example.com');
+    assert.ok(await cita(good) > new Date());
+    assert.equal((await call(`/orders/track/${good.token}/messages`)).reviewName, 'Diego P.');
+    assert.equal((await post(`/orders/track/${good.token}/review`, { rating: 5, comment: 'Rápido y confiable.', consent: true })).status, 201);
+    assert.deepEqual([await page(good), await cita(good)], [[true, false, false, 5], null]);
+    // No le llegó y lo cuenta con una estrella: puede seguir escribiendo y avisar del problema.
+    const bad = await ready('estrellas1@example.com');
+    assert.equal((await post(`/orders/track/${bad.token}/review`, { rating: 1, comment: 'No me llegó', consent: true })).state, 'approved');
+    assert.deepEqual([await page(bad), await cita(bad)], [[false, true, false, 1], null]);
+    const unread = async (o) => (await listed(o.dbId)).chatUnread;
+    assert.deepEqual([await unread(bad), await unread(good)], [1, 0], 'la mala nota sin confirmar queda pendiente en el panel; la buena no');
+    // Se lo entregan otra vez: el correo ya no pide la reseña, solo que confirme.
+    await setStatus(bad.dbId, 'processing'); await setStatus(bad.dbId, 'delivered');
+    const again = () => mails('estrellas1').find((m) => /confírmanos que ya lo recibiste/.test(m.html));
+    assert.ok(await until(again));
+    assert.doesNotMatch(again().html, /estrellas=/);
+    assert.equal((await post(`/orders/track/${bad.token}/problem`, {})).status, 200);
+    // «Lo recibí, sin reseña» y «Ahora no».
+    const quiet = await ready('sinresena@example.com');
+    assert.equal((await post(`/orders/track/${quiet.token}/received`, { noReview: true })).status, 200);
+    assert.deepEqual([await page(quiet), await cita(quiet)], [[true, false, true, null], null]);
+    const later = await ready('ahorano@example.com');
+    assert.equal((await post(`/orders/track/${later.token}/no-review`, {})).status, 200);
+    assert.deepEqual([await page(later), await cita(later)], [[false, true, true, null], null]);
+    assert.equal((await post(`/orders/track/${later.token}/review`, { rating: 4, consent: false })).state, 'private', 'puede cambiar de idea');
+    assert.equal((await post('/orders/track/no_existe_este_pedido/no-review', {})).status, 404);
+    await pool.query('DELETE FROM order_reviews WHERE order_id = ANY($1)', [[good, bad, later].map((o) => o.dbId)]);
+});
+
+test('recordatorio de la reseña: uno solo, al que falta, y nunca con un problema abierto', async () => {
+    const { sweepReviewAsks } = await import('../src/lib/reviewAsk.js');
+    const NOON = Date.parse('2026-12-28T12:00:00-05:00'), NIGHT = Date.parse('2026-12-28T03:00:00-05:00');
+    const ready = async (email, over) => { const o = await buy({ email, ...over }); await setStatus(o.dbId, 'delivered'); return o; };
+    const due = (o) => pool.query(`UPDATE orders SET review_ask_at = NOW() - INTERVAL '1 minute' WHERE id = $1`, [o.dbId]);
+    const row = (o) => one('SELECT review_ask_at AS at, review_asked_at AS sent FROM orders WHERE id = $1', [o.dbId]);
+    const got = (email) => mails(email).filter((m) => /^¿Qué tal te fue/.test(m.subject)).length;
+    await pool.query('UPDATE orders SET review_ask_at = NULL');
+
+    const a = await ready('recordar.a@example.com');
+    assert.equal(await sweepReviewAsks(NOON), 0, 'todavía no toca');
+    await due(a);
+    assert.equal(await sweepReviewAsks(NIGHT), 0, 'de madrugada no');
+    assert.equal(await sweepReviewAsks(NOON), 1);
+    assert.equal(got('recordar.a'), 1);
+    assert.ok(mails('recordar.a').at(-1).html.includes(`c=${a.token}&amp;estrellas=5`));
+    assert.deepEqual([(await row(a)).at, !!(await row(a)).sent], [null, true]);
+    // Ni otra vez por el mismo pedido (aunque se vuelva a entregar) ni, esa semana, por otro del mismo cliente.
+    await setStatus(a.dbId, 'processing'); await setStatus(a.dbId, 'delivered');
+    assert.equal((await row(a)).at, null);
+    const a2 = await ready('Recordar.A@example.com'); await due(a2);
+    assert.equal(await sweepReviewAsks(NOON), 0);
+    assert.deepEqual([got('recordar.a'), (await row(a2)).at], [1, null]);
+
+    // Con un problema abierto, o con un mensaje suyo sin leer, espera; al resolverse, sale.
+    const p = await ready('recordar.p@example.com'); await due(p);
+    await post(`/orders/track/${p.token}/problem`, {});
+    const m = await ready('recordar.m@example.com'); await due(m);
+    await post(`/orders/track/${m.token}/messages`, { text: 'Hola, no me llegó' });
+    assert.equal(await sweepReviewAsks(NOON), 0);
+    for (const o of [p, m]) assert.ok((await row(o)).at > new Date(Date.now() + 20 * 3600_000));
+    // Que el equipo lo haya leído no es que esté resuelto: espera 2 días más desde lo último que escribió.
+    await call(`/admin/orders/${m.dbId}/messages?seen=1&after=0`, { admin: true });
+    await due(m);
+    assert.equal(await sweepReviewAsks(NOON), 0);
+    await pool.query(`UPDATE orders SET delivered_at = NOW() - INTERVAL '3 days' WHERE id = $1`, [m.dbId]);
+    await pool.query(`UPDATE order_messages SET created_at = NOW() - INTERVAL '50 hours' WHERE order_id = $1`, [m.dbId]);
+    await due(m);
+    assert.equal(await sweepReviewAsks(NOON), 1);
+    assert.equal(got('recordar.m'), 1);
+
+    // Ya la dejó, dijo que no o el pedido volvió a estar en curso: nada.
+    const r = await ready('recordar.r@example.com'); await post(`/orders/track/${r.token}/review`, { rating: 5, consent: true });
+    const n = await ready('recordar.n@example.com'); await post(`/orders/track/${n.token}/no-review`, {});
+    const d = await ready('recordar.d@example.com'); await setStatus(d.dbId, 'processing');
+    assert.equal((await row(d)).at, null);
+    for (const o of [r, n, d]) await due(o);
+    assert.equal(await sweepReviewAsks(NOON), 0);
+
+    // Lo que se activa después, más tarde: el Gamepass a los 6 días.
+    const g = await ready('recordar.g@example.com', { items: [{ id: 'gamepass-1000', name: '1.000 Robux', price: 22.9, quantity: 1 }] });
+    const days = Math.round((new Date((await row(g)).at) - Date.now()) / 86_400_000);
+    assert.ok(days === 6 || days === 5 || days === 7, `${days}`);
+
+    // El panel cuenta cuántos entregados dejaron reseña y cuántas llegaron tras el recordatorio.
+    await post(`/orders/track/${m.token}/review`, { rating: 5, consent: true });
+    const { asks } = await call('/admin/reviews?limit=1', { admin: true });
+    assert.deepEqual([asks.days, asks.asked, asks.askedReviewed], [30, 2, 1]);
+    assert.ok(asks.reviewed >= 2 && asks.delivered > asks.reviewed && asks.week.delivered === asks.delivered && asks.before.delivered === 0);
+    const chat = await call(`/admin/orders/${a.dbId}/messages`, { admin: true });
+    assert.deepEqual([chat.reviewAsk.at, !!chat.reviewAsk.sent], [null, true]);
+    await pool.query('DELETE FROM order_reviews');
 });
 
 /* ── Cuentas ─────────────────────────────────────────────────────────────── */

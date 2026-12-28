@@ -7,6 +7,7 @@ import { sweepExpiredAccess } from './lib/chat.js';
 import { backfillProofHashes } from './lib/proofHashes.js';
 import { releaseWaits, startOrderEvents } from './lib/chatBus.js';
 import { sweepChatNotices } from './lib/chatNotice.js';
+import { sweepReviewAsks } from './lib/reviewAsk.js';
 import { safeBody } from './lib/cleanText.js';
 import { flushOrderNews } from './lib/orderNews.js';
 import { alertAdmins } from './lib/adminAlert.js';
@@ -174,6 +175,9 @@ initDB()
             .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) de chat borrados por antigüedad`); }));
         // Clientes que cerraron la página sin leer nuestro mensaje: les llega el correo.
         every(30_000, 'Avisos de chat pendientes', sweepChatNotices);
+        // Entregados ayer y aún sin reseña: un recordatorio, solo de día.
+        every(5 * 60_000, 'Recordatorios de reseña', () => sweepReviewAsks()
+            .then((n) => { if (n) console.log(`⭐ ${n} recordatorio(s) de reseña enviados`); }));
         // Capturas anteriores a la detección de repetidas.
         backfillProofHashes();
     })

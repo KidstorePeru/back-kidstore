@@ -2,7 +2,16 @@
 // solo se retienen para que un administrador las mire las que podrían tener datos personales
 // (teléfono, correo, enlace) o insultos. Una queja ("tardó", "mala atención", "estafa") NO se retiene.
 
+import { cleanName } from './cleanText.js';
 import { hasHandle, hasLink, hasLongNumber, hasMail, plain } from './links.js';
+
+/** "Diego Pérez" → "Diego P." (lo que se muestra en la web). */
+export function publicName(name) {
+    const parts = cleanName(String(name || '')).trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'Cliente';
+    const first = parts[0].slice(0, 24);
+    return parts[1] ? `${first} ${parts[1][0].toUpperCase()}.` : first;
+}
 
 // Palabras ofensivas (español de Perú y general + inglés). Se buscan como palabra completa.
 const INSULTS = [

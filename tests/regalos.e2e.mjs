@@ -82,10 +82,11 @@ async function run(steps = 3) {
     for (let i = 0; i < steps; i++) { await pool.query('UPDATE supplier_orders SET wake_at = NOW() WHERE wake_at IS NOT NULL'); await G.giftTick(); await sleep(15); }
 }
 const last = async (id) => (await rows(id)).at(-1);
-const settled = (id, status) => until(async () => { const r = await last(id); return r?.status === status && r; });
+/** Con ese estado y sin una vuelta a medias: con la computadora cargada, la prueba se adelantaba al primer aviso. */
+const settled = (id, status) => until(async () => { const r = await last(id); return r?.status === status && G.giftsIdle() && await last(id); });
 const again = (id, row, o = {}) => post(`/admin/auto/orders/${id}/retry`, { row: Number(row.id), ...o }, { admin: true });
 /** Confirma el pago y espera a que todos sus regalos estén en la cola del panel. */
-const both = async (id) => { await move(id, 'processing'); return until(async () => { const rs = await rows(id); return rs.length > 1 && rs.every((r) => r.status === 'processing') && rs; }); };
+const both = async (id) => { await move(id, 'processing'); return until(async () => { const rs = await rows(id); return rs.length > 1 && rs.every((r) => r.status === 'processing') && G.giftsIdle() && await rows(id); }); };
 const made = () => api.calls.filter((c) => c.method === 'POST' && c.path === '/orders');
 
 /* ── Antes de cobrar ── */
@@ -1082,7 +1083,7 @@ test('el más barato puede salir antes desde otra cuenta: la fecha del más caro
 test('uno espera al dueño y sale hoy de la tienda; el otro, a otro bot: la hora es solo la de ese, y la página no dice «ya no da tiempo»', async () => {
     const y = young(20), at = Date.parse(y.ready_at); api.players = { Ana: { status: 'unavailable', friends: [...complete(1), y] } };
     const id = await order([gift('traje', 'Ana'), gift('gesto', 'Ana')]), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `)); api.code = (i) => (i.offer_id === OFFERS.traje ? 'no_vbucks' : 'waiting_friendship');
-    await move(id, 'processing'); await until(async () => { const rs = await rows(id); return rs.length === 2 && rs.every((r) => r.status === 'processing' && r.info.friend); });
+    await move(id, 'processing'); await until(async () => { const rs = await rows(id); return rs.length === 2 && rs.every((r) => r.status === 'processing' && r.info.friend) && G.giftsIdle(); });
     leaves('traje', 9); await setInfo({ told: 0, toldWhy: null, toldN: null }); const before = (await waits(id)).length; await later15(); await run(4); await until(async () => (await waits(id)).length > before && mine().length); await run(3); await sleep(60);
     const said = (await waits(id)).slice(before); assert.equal(said.length, 1); assert.match(said[0], /Tu regalo sigue en la cola[\s\S]*Otro de los que agregaste/); assert.ok(said[0].includes(limaWhen(at)) && said[0].includes('Gesto de ejemplo') && !said[0].includes('tus regalos'), said[0]);
     assert.match(mine()[0], /Traje de ejemplo.*Te toca recargar pavos/); assert.equal(mine().length, 1);
