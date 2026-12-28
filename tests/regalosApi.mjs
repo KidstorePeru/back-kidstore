@@ -23,6 +23,8 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         on: null, sendDelay: 0, me: null,
         /** La foto del comprobante (sus bytes; null = no la da) · cancelar y reintentar solo los objetos que se le digan (false = como antes del 2026-12-25: el pedido completo). */
         receipt: null, partial: true,
+        /** Como antes del 2026-12-27: sin la hora de cada objeto. */
+        old: false,
         offers: [
             { offer_id: OFFERS.pico, name: 'Pico de ejemplo', type: 'Pico', price_vbucks: 800, days: 3 },
             { offer_id: OFFERS.traje, name: 'Traje de ejemplo', type: 'Traje', price_vbucks: 1500, days: 5 },
@@ -37,29 +39,56 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
     /** Cómo está un jugador: en modo prueba lo decide su nombre; en modo real, `api.players`. */
     function player(name, platform, test) {
         const n = String(name || '').trim();
-        const by = test && /noexiste/i.test(n) ? null : test && /sinbot/i.test(n) ? { status: 'not_added' }
-            : test && /espera/i.test(n) ? { status: 'waiting_friendship', readyAt: api.now() + 30 * H } : test ? { status: 'ready' }
-            : api.players[n] === undefined ? { status: 'ready' } : api.players[n];
+        const acc = (o) => [{ name: 'Tienda0001', friendship: 'complete', ready_at: null, problem: '', missing_vbucks: 0, ...o }], in30 = iso(api.now() + 30 * H);
+        const by = !test ? (api.players[n] === undefined ? { status: 'ready' } : api.players[n]) : /noexiste/i.test(n) ? null : /repetido/i.test(n) ? { ambiguous: true } : /sinbot/i.test(n) ? { status: 'not_added' }
+            : /espera/i.test(n) ? { status: 'waiting_friendship', readyAt: Date.parse(in30), friends: acc({ friendship: 'waiting', ready_at: in30 }) }
+            : /sinpavos/i.test(n) ? { status: 'unavailable', owner: acc({ problem: 'vbucks', missing_vbucks: 800 }) } : /desconectada/i.test(n) ? { status: 'unavailable', owner: acc({ problem: 'disconnected' }) } : { status: 'ready', friends: acc({}) };
         if (!by || (by.platform && by.platform !== platform)) return null;
         if (by.ambiguous && platform === 'epic') return 'ambiguous';
         return { id: crypto.createHash('md5').update(`${platform}|${n.toLowerCase()}`).digest('hex'), name: by.name || n, platform, ...by };
     }
-    function delivery(p) {
-        const left = p.readyAt ? Math.max(0, p.readyAt - api.now()) : 0;
-        const status = p.status === 'waiting_friendship' && !left ? 'ready' : p.status;
-        // `owner`: las cuentas que agregó, con su problema (faltan pavos, hay que volver a vincularla…)
-        // `part`: algo sale ya y el resto espera (la fecha es la del último).
-        const say = p.part ? `Podemos enviarte una parte ahora y el resto en ${Math.floor(left / H)} h.` : null;
-        return { status, needs_owner: !!p.owner, friend_accounts: p.owner ?? p.friends ?? [], ready_at: status === 'waiting_friendship' || (status === 'unavailable' && left) ? iso(p.readyAt) : null, add_accounts: status === 'not_added' || p.full ? ['Tienda0001', 'Tienda0002'] : [], message: say ?? {
-            ready: '¡Todo listo! Ya podemos enviarte tu regalo.',
-            waiting_friendship: `Ya casi: Fortnite exige 48 horas de amistad antes de regalar. Podremos enviarlo en ${Math.floor(left / H)} h ${Math.floor((left % H) / 60_000)} min.`,
-            pending_acceptance: 'Recibimos tu solicitud de amistad: la aceptamos en unos minutos y desde ahí cuentan 48 horas.',
-            not_added: 'Agrega como amigo en Fortnite a una de estas cuentas: Tienda0001 o Tienda0002. Fortnite exige 48 horas de amistad antes de poder enviar regalos.',
-            unavailable: 'Ya somos amigos, pero hoy nuestras cuentas llegaron a su límite. Lo enviaremos apenas se pueda.', unknown: 'Fortnite no respondió. Inténtalo en unos minutos.',
-        }[status] };
+    /** Lo que el panel calcula de UN objeto, contando los que van antes en la cola: en qué está y a qué hora sale (null = ya
+     *  puede, o no se sabe). `each`: lo fija la prueba ({ [offer_id]: { status, at } }) · `first`: salen ya, por otra cuenta. */
+    function forecast(p, id, code) {
+        const now = api.now(), left = p.readyAt > now ? p.readyAt : null, y = young(p);
+        if (p.each?.[id]) return { at: null, ...p.each[id] };
+        if (p.status === 'unknown') return { status: 'unknown', at: null };
+        if (p.first?.includes(id) || code === '' || (p.status === 'waiting_friendship' && !left)) return { status: 'ready', at: null };
+        if (p.status === 'unavailable' && code !== 'no_slots' && y && !(left && left <= y)) return { status: 'waiting_friendship', at: y };
+        return { status: p.status, at: ['waiting_friendship', 'unavailable'].includes(p.status) ? left : null };
     }
-    /** `first`: objetos que salen ya, por otra cuenta que sí es su amiga. */
-    const earliest = (p, id) => (p.first?.includes(id) ? api.now() : p.readyAt && p.readyAt > api.now() ? p.readyAt : ['not_added', 'pending_acceptance'].includes(p.status) ? api.now() + 48 * H : api.now());
+    /** Lo que dice de todos juntos: si ninguno sale ya, lo del primero (del más caro al más barato); si una parte sale ya, lo del último. */
+    function delivery(p, list) {
+        const f = list?.length ? list : [forecast(p)], waits = f.filter((x) => x.status !== 'ready');
+        const last = waits.reduce((a, x) => (!a || (a.at != null && (x.at == null || x.at > a.at)) ? x : a), null), part = !!last && waits.length < f.length, { status, at } = part ? last : f[0];
+        const left = at ? Math.max(0, at - api.now()) : 0, time = `${Math.floor(left / H)} h ${Math.floor((left % H) / 60_000)} min`;
+        // `owner`: las cuentas que agregó, con su problema (faltan pavos, hay que volver a vincularla…) · `needs`: lo que dice needs_owner
+        return { status, needs_owner: p.needs ?? !!p.owner, friend_accounts: p.owner ?? p.friends ?? [], ready_at: iso(at), add_accounts: status === 'not_added' || p.full ? ['Tienda0001', 'Tienda0002'] : [],
+            message: part ? (status === 'waiting_friendship' ? `Podemos enviarte una parte ahora y el resto en ${time}, cuando se cumplan las 48 horas de amistad.` : at ? `Podemos enviarte una parte ahora y el resto en ${time}.` : 'Podemos enviarte una parte ahora y el resto en cuanto sea posible.') : {
+                ready: '¡Todo listo! Ya podemos enviarte tu regalo.',
+                waiting_friendship: `Ya casi: Fortnite exige 48 horas de amistad antes de regalar. Podremos enviarlo en ${time}.`,
+                pending_acceptance: 'Recibimos tu solicitud de amistad: la aceptamos en unos minutos y desde ahí cuentan 48 horas.',
+                not_added: 'Agrega como amigo en Fortnite a una de estas cuentas: Tienda0001 o Tienda0002. Fortnite exige 48 horas de amistad antes de poder enviar regalos.',
+                unavailable: at ? `Nuestras cuentas llegaron a su límite de regalos por ahora. Podremos enviarlo en ${time}.` : 'Ahora mismo no podemos enviarlo desde nuestras cuentas. Te lo enviaremos en cuanto sea posible.', unknown: 'Fortnite no respondió. Inténtalo en unos minutos.',
+            }[status] };
+    }
+    const byPrice = (list) => [...list].sort((a, b) => b.price_vbucks - a.price_vbucks);
+    /** Lo antes que podría salir si cada uno hiciera lo que le toca (los pavos no cuentan). `alone`: sin los regalos que van antes. */
+    const earliest = (p, id, alone = false) => {
+        const f = forecast(alone ? { ...p, each: null } : p, id);
+        return f.at ?? (['not_added', 'pending_acceptance'].includes(f.status) ? api.now() + 48 * H : api.now());
+    };
+    /** Si ninguno de los objetos se puede enviar, el mensaje dice por qué. */
+    function nothing(items) {
+        const why = [...new Set(items.map((i) => (i.deliverable ? '' : i.reason)))];
+        if (!items.length || why.includes('')) return null;
+        if (why.length > 1) return 'Ahora mismo no podemos enviarte ninguno de esos objetos. Elige otros de la tienda.';
+        const [one, many] = { not_in_shop: ['Ese objeto ya no está en la tienda de Fortnite.', 'Esos objetos ya no están en la tienda de Fortnite.'],
+            leaves_before_delivery: ['Ese objeto sale de la tienda de Fortnite antes de que podamos enviártelo.', 'Esos objetos salen de la tienda de Fortnite antes de que podamos enviártelos.'],
+            already_sent: ['Ese objeto ya se envió a este jugador.', 'Esos objetos ya se enviaron a este jugador.'], already_queued: ['Ese objeto ya está pedido para este jugador.', 'Esos objetos ya están pedidos para este jugador.'],
+            already_owned: ['Este jugador ya tiene ese objeto.', 'Este jugador ya tiene esos objetos.'], gifts_disabled: Array(2).fill('Este jugador no acepta regalos: puede activarlos en los ajustes de su cuenta de Epic.') }[why[0]];
+        return items.length > 1 ? many : one;
+    }
     function find(body, test) {
         const platform = body.platform || 'epic';
         if (!['epic', 'psn', 'xbl'].includes(platform)) return fail(400, 'invalid_request', 'platform no es válido.');
@@ -72,7 +101,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
 
     /** Por qué espera un objeto, si no lo dicen ya la prueba (`api.code`) o el propio objeto. */
     const waitCode = (p) => (p.owner ? (p.owner.some((a) => a.problem === 'vbucks') ? 'no_vbucks' : 'account_unavailable')
-        : { not_added: 'not_added', pending_acceptance: 'pending_acceptance', waiting_friendship: 'waiting_friendship', unavailable: young(p) ? 'waiting_friendship' : 'no_slots' }[delivery(p).status] ?? '');
+        : { not_added: 'not_added', pending_acceptance: 'pending_acceptance', waiting_friendship: 'waiting_friendship', unavailable: 'no_slots' }[delivery(p).status] ?? '');
     /** Otra cuenta que agregó cumple sus 48 h antes de que se libere un envío: el panel espera a esa. */
     const young = (p) => { const at = Math.min(...(p.friends ?? []).filter((a) => a.friendship === 'waiting' && !a.problem).map((a) => Date.parse(a.ready_at))); return at < (p.readyAt ?? Infinity) ? at : null; };
     /** Cuándo lo intenta de nuevo, como el panel de verdad: 30 s después de esa hora, como mucho en 6 h y 3 min antes de que salga de la tienda. */
@@ -82,11 +111,12 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         const next = Math.max(now + 60_000, Math.min(now + 6 * H, at ? at + 30_000 : now + 15 * 60_000));
         return next > last ? (last > now ? last : now + 60_000) : next;
     };
-    const codeOf = (i, p) => i.waiting_code ?? api.code?.(i) ?? waitCode(p);
-    const view = (o) => {
-        const { _p, _sig, ...rest } = o;
-        const live = o.items.some((i) => ['queued', 'sending'].includes(i.status));
-        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, ...i }) => ({ ...i, ...(i.status === 'queued' ? { next_attempt_at: i.next_attempt_at ?? iso(nextTry(_p(), codeOf(i, _p()), i.leaves_at)) } : {}), waiting_code: i.status === 'queued' ? codeOf(i, _p()) : '', error_code: i.error_code ?? '', sent_by_hand: !!i.sent_by_hand })), ...(live ? { delivery: delivery(_p()) } : {}) }));
+    const codeOf = (i, p) => i.waiting_code ?? api.code?.(i) ?? (p.each?.[i.offer_id]?.status === 'ready' ? '' : waitCode(p));
+    /** `full`: con `delivery` y la hora de cada objeto en cola (GET /orders/{id}, POST /orders y el aviso de espera; la lista y los demás avisos no lo traen). */
+    const view = (o, full = true) => {
+        const { _p, _sig, ...rest } = o, p = _p(), wait = o.items.filter((i) => i.status === 'queued');
+        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, _told, _told_at, ...i }) => ({ ...i, ...(i.status === 'queued' ? { next_attempt_at: i.next_attempt_at ?? iso(nextTry(p, codeOf(i, p), i.leaves_at)), ...(full && !api.old ? { ready_at: iso(forecast(p, i.offer_id, codeOf(i, p)).at) } : {}) } : {}),
+            waiting_code: i.status === 'queued' ? codeOf(i, p) : '', error_code: i.error_code ?? '', sent_by_hand: !!i.sent_by_hand })), ...(full && wait.length ? { delivery: delivery(p, byPrice(wait).map((i) => forecast(p, i.offer_id, codeOf(i, p)))) } : {}) }));
     };
     const settle = (o) => {
         const s = o.items.map((i) => i.status), all = (x) => s.every((v) => v === x);
@@ -94,7 +124,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
             : s.includes('queued') ? 'queued' : s.includes('sent') ? 'partially_completed' : 'failed';
     };
     async function emit(type, o, item) {
-        const event = { id: `evt_${crypto.randomBytes(16).toString('hex')}`, type, test: o?.test ?? true, created_at: iso(api.now()), data: o ? { order: view(o), item: view(o).items.find((i) => i.id === item.id) } : {} };
+        const event = { id: `evt_${crypto.randomBytes(16).toString('hex')}`, type, test: o?.test ?? true, created_at: iso(api.now()), data: o ? { order: view(o, type === 'order.item.waiting'), item: view(o, type === 'order.item.waiting').items.find((i) => i.id === item.id) } : {} };
         api.events.push(event);
         return api.deliver(event);
     }
@@ -113,13 +143,26 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         settle(o);
         if (['sent', 'failed', 'cancelled'].includes(status) && !extra.quiet) await emit(`order.item.${status}`, o, item);
     };
+    /** «order.item.waiting»: cuando un objeto queda en espera y, después, solo si cambia su motivo, su hora (5 minutos o más) o
+     *  si hace falta el dueño. Devuelve cuántos mandó. */
+    api.tellWaits = async () => {
+        let n = 0;
+        for (const o of api.orders) for (const i of o.items) {
+            if (i.status !== 'queued') continue;
+            const v = view(o), it = v.items.find((x) => x.id === i.id), now = { code: it.waiting_code, at: it.ready_at, owner: v.delivery.needs_owner }, had = i._told;
+            if (!now.code || (o.test && had) || (had && had.code === now.code && had.owner === now.owner && (now.at === had.at || Math.abs(Date.parse(now.at) - Date.parse(had.at)) < 5 * 60_000))) continue;
+            i._told = now; i._told_at = Date.now(); n++;
+            await emit('order.item.waiting', o, i);
+        }
+        return n;
+    };
     /** Lo que el panel haría solo: envía lo que ya se puede. */
     api.work = async () => {
         for (const o of api.orders) for (const i of o.items) {
             if (i.status !== 'queued' || api.now() < i._at) continue;
             const p = o._p();
-            if (!o.test && !(delivery(p).status === 'ready')) continue;
-            if (o.test && /sinbot/i.test(o.player.name)) continue;
+            if (!o.test && forecast(p, i.offer_id).status !== 'ready') continue;
+            if (o.test && /sinbot|sinpavos|desconectada/i.test(o.player.name)) continue;
             await api.finish(o, i.offer_id, i._fail ? 'failed' : 'sent', i._fail ? { error: 'Prueba: este regalo falla a propósito.' } : {});
         }
     };
@@ -134,14 +177,15 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
             const items = (body.offer_ids ?? []).slice(0, 20).map((id) => {
                 const o = api.offers.find((x) => x.offer_id === id);
                 if (!o) return { offer_id: id, deliverable: false, reason: 'not_in_shop' };
-                const v = offer(o), from = earliest(p, id), ok = !v.leaves_at || Date.parse(v.leaves_at) > from;
+                const v = offer(o), from = earliest(p, id, false), ok = !v.leaves_at || Date.parse(v.leaves_at) > from;
                 // `eligible`: por objeto, lo que diría Fortnite. Lo que ya se pidió o se envió lo sabe el panel.
                 const has = (st) => api.orders.some((x) => x.test === test && x.player.id === p.id && x.items.some((i) => i.offer_id === id && st.includes(i.status)));
                 const can = !body.check_eligibility ? null : has(['sent']) ? 'already_sent' : has(['queued', 'sending']) ? 'already_queued' : p.eligible?.[id] ?? (test && /yalotiene/i.test(p.name) ? 'already_owned' : 'ok');
                 const no = can && !['ok', 'not_checked'].includes(can) ? can : ok ? '' : 'leaves_before_delivery';
                 return { ...v, earliest_delivery_at: iso(from), deliverable: !no, ...(no ? { reason: no } : {}), ...(can ? { eligibility: can } : {}) };
             });
-            return { status: 200, json: { test, player: { id: p.id, name: p.name, platform: p.platform }, ...delivery(p), items, checked_at: iso(api.now()) } };
+            const sells = byPrice(items.filter((i) => i.name && !['already_sent', 'already_queued', 'already_owned', 'gifts_disabled'].includes(i.reason))), msg = nothing(items);
+            return { status: 200, json: { test, player: { id: p.id, name: p.name, platform: p.platform }, ...delivery(p, sells.map((i) => forecast(p, i.offer_id))), ...(msg ? { message: msg } : {}), items, checked_at: iso(api.now()) } };
         }
         if (method === 'POST' && path === '/orders') {
             if (!body.external_id || !Array.isArray(body.items) || !body.items.length || body.items.length > 20) return fail(400, 'invalid_request', 'Falta external_id o items.');
@@ -157,9 +201,9 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
                 if (!o) return fail(409, 'item_not_in_shop', 'Ese objeto ya no está en la tienda.', { offer_id: it.offer_id });
                 const v = offer(o);
                 if (it.expected_price_vbucks != null && it.expected_price_vbucks !== o.price_vbucks) return fail(409, 'price_changed', `El precio de ${o.name} cambió: ahora cuesta ${o.price_vbucks} pavos.`, { offer_id: o.offer_id, price_vbucks: o.price_vbucks });
-                if (v.leaves_at && Date.parse(v.leaves_at) <= earliest(p, o.offer_id)) late.push(o.offer_id);
+                if (v.leaves_at && Date.parse(v.leaves_at) <= earliest(p, o.offer_id, true)) late.push(o.offer_id);
                 items.push({ id: crypto.randomUUID(), offer_id: o.offer_id, name: o.name, image: v.image, price_vbucks: o.price_vbucks, price_cents: it.paid_cents ?? null, status: 'queued', error: '', waiting_reason: '', sent_at: null, sent_from: '',
-                    leaves_at: v.leaves_at, cancel_requested: false, needs_check: false, _at: api.now() + api.sendDelay, _fail: test && /falla/i.test(p.name) });
+                    leaves_at: v.leaves_at, cancel_requested: false, needs_check: test && /duda/i.test(p.name), ...(test && /duda/i.test(p.name) ? { waiting_code: 'epic_unavailable' } : {}), _at: api.now() + (test && /espera/i.test(p.name) ? 5 * 60_000 : api.sendDelay), _fail: test && /falla/i.test(p.name) });
             }
             if (late.length) return fail(409, 'cannot_deliver_in_time', 'El objeto sale de la tienda antes de que se pueda enviar (faltan las 48 horas de amistad).', { offer_ids: late, delivery: delivery(p) });
             const o = { id: crypto.randomUUID(), external_id: body.external_id, test, status: 'queued', player: { id: p.id, name: p.name, platform: p.platform }, items, created_at: iso(api.now()), _sig: sig, _p: () => { const q = player(body.player_name ?? p.name, p.platform, test); return q && q !== 'ambiguous' ? q : p; } };
@@ -168,7 +212,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         }
         if (method === 'GET' && path === '/orders') {
             const list = api.orders.filter((o) => o.test === test && (!query.get('external_id') || o.external_id === query.get('external_id')));
-            return { status: 200, json: { orders: [...list].reverse().map(view) } };
+            return { status: 200, json: { orders: [...list].reverse().map((o) => view(o, false)) } };
         }
         if (method === 'GET' && path === '/receipt' && api.receipt) {
             const list = (query.get('order_ids') || '').split(',').filter(Boolean).map((id) => api.orders.find((x) => x.id === id && x.test === test));
@@ -221,14 +265,14 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
     api.url = `http://127.0.0.1:${server.address().port}`;
     api.fail = fail;
     api.close = () => new Promise((r) => { server.closeAllConnections(); server.close(r); });
-    api.reset = () => Object.assign(api, { skew: 0, calls: [], orders: [], events: [], players: {}, on: null, sendDelay: 0, me: null, receipt: null, partial: true, code: null, offers: api.offers.map(({ leaves: _l, ...o }) => o) });
+    api.reset = () => Object.assign(api, { skew: 0, calls: [], orders: [], events: [], players: {}, on: null, sendDelay: 0, me: null, receipt: null, partial: true, code: null, old: false, offers: api.offers.map(({ leaves: _l, ...o }) => o) });
     return api;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const api = await startGiftApi({ port: Number(process.argv[2]) || 3071, hookUrl: process.argv[3] || '' });
     api.sendDelay = 8_000;
-    // Con una clave de prueba decide el nombre, igual que en el panel de verdad: noexiste, sinbot, espera, falla.
-    setInterval(() => void api.work(), 1_000);
+    // Con una clave de prueba decide el nombre, igual que en el panel de verdad: noexiste, repetido, sinbot, espera, falla, sinpavos, desconectada, duda.
+    setInterval(() => void api.tellWaits().then(api.work), 1_000);
     console.log(`Panel de regalos de mentira en ${api.url}${api.hookUrl ? ` · avisos a ${api.hookUrl}` : ''}`);
 }

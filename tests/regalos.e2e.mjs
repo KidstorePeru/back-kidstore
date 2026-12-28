@@ -939,14 +939,15 @@ test('al que solo se le dijo «no podemos enviarte» (antes del 27 dic) se le ex
 test('salen unos y falta uno: el mismo aviso dice por qué y desde cuándo puede salir, sin repetirlo en otro', async () => {
     const at = Date.now() + 16 * H, wait = { name: 'Tienda0009', friendship: 'waiting', ready_at: new Date(Date.now() + 40 * H).toISOString(), problem: '', missing_vbucks: 0 };
     api.players = { Ana: { status: 'unavailable', readyAt: at, friends: [...complete(1), wait, wait] } };
-    let sent = 0; const names = ['pico', 'gesto', 'traje'], id = await order(names.map((g) => gift(g, 'Ana')));
+    const names = ['pico', 'gesto', 'traje'], id = await order(names.map((g) => gift(g, 'Ana')));
     api.code = (i) => (i.offer_id === OFFERS.traje ? 'no_slots' : '');
     await move(id, 'processing'); await until(async () => { const rs = await rows(id); return rs.length === 3 && rs.every((r) => r.status === 'processing'); });
     const partial = async () => (await chat(id)).filter((m) => m.meta?.auto === 'partial').map((m) => m.body);
-    for (const g of ['pico', 'gesto']) { await api.finish(api.orders[0], OFFERS[g], 'sent'); sent++; await until(async () => (await partial()).length === sent); }
-    const [one, two] = await partial();
-    assert.match(one, /Lo que falta sale solo/, 'el siguiente está por salir: todavía no se explica nada'); assert.doesNotMatch(one, /Falta /);
-    assert.match(two, /Ya te enviamos como regalo:[\s\S]*Falta \*[^*]+\*\. Tenemos muchos pedidos y el bot que cumplió sus 48 horas ya no tiene envíos/);
+    await api.finish(api.orders[0], OFFERS.pico, 'sent'); await until(async () => (await rows(id)).some((r) => r.status === 'completed')); await run(2);
+    assert.equal((await partial()).length, 0, 'el siguiente está por salir: se avisa de los dos juntos');
+    await api.finish(api.orders[0], OFFERS.gesto, 'sent'); await until(async () => (await partial()).length); await run(2);
+    const [two] = await partial(); assert.equal((await partial()).length, 1);
+    assert.match(two, /Ya te enviamos como regalo:\* Pico de ejemplo, Gesto de ejemplo\.[\s\S]*Falta \*[^*]+\*\. Tenemos muchos pedidos y el bot que cumplió sus 48 horas ya no tiene envíos/);
     assert.ok(two.includes(`Se libera otro *${limaWhen(at)}* (hora de Perú)`), two); assert.match(two, /Tienes \*3 de nuestros 30 bots\*/);
     await later15(); await run(3); assert.equal((await waits(id)).length, 0, 'ya se le explicó');
     const g = (await post(`/orders/track/token_de_prueba_${n}/gift`, {})).gift[0]; assert.equal(g.added, 3);
@@ -966,7 +967,7 @@ test('se libera otro envío cuando el objeto ya no estará en la tienda: no se l
 });
 
 const leaves = (x, h) => { const i = api.orders[0].items.find((y) => y.offer_id === OFFERS[x]); i.leaves_at = new Date(Date.now() + h * H).toISOString(); };
-const young = (h) => ({ name: 'Tienda0008', friendship: 'waiting', ready_at: new Date(Date.now() + h * H).toISOString(), problem: '', missing_vbucks: 0 });
+const young = (h) => ({ name: 'Tienda0008', friendship: 'waiting', ready_at: new Date(Math.floor(Date.now() / 1000) * 1000 + h * H).toISOString(), problem: '', missing_vbucks: 0 });
 
 test('faltan dos y los dos salen de la tienda antes del próximo envío: se dice igual que con uno', async () => {
     api.players = { Ana: { status: 'unavailable', readyAt: Date.now() + 20 * H, friends: complete(1) } };
@@ -1032,7 +1033,7 @@ test('hay otro bot con envíos y sin pavos (o en descanso): al dueño se le pide
         api.players = { Ana: { status: 'unavailable', readyAt: Date.now() + 20 * H, friends } };
         api.offers.find((o) => o.offer_id === OFFERS.pico).leaves = Date.now() + 40 * H; G.clearGiftCache();
         const id = await order(), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `)); api.code = () => code;
-        await move(id, 'processing'); await settled(id, 'processing'); leaves('pico', 6); await later15(); await run(3); await until(() => mine().length); await run(2); await sleep(60);
+        await move(id, 'processing'); await settled(id, 'processing'); leaves('pico', 6); await setInfo({ told: 0, toldWhy: null, toldN: null }); await later15(); await run(3); await until(() => mine().length); await run(2); await sleep(60);
         assert.equal(mine().length, 1, code); assert.match(mine()[0], must); assert.doesNotMatch(mine()[0], /devuélvele/);
         const said = (await waits(id)).at(-1); assert.match(said, /Estamos preparando/); assert.doesNotMatch(said, /recarg|pavos|descanso|podría irse|\d:\d\d/);
         const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0]; assert.deepEqual([g.status, g.readyAt, g.slotLate], ['unavailable', null, undefined]);
@@ -1054,14 +1055,14 @@ test('recién cumplidas las 48 h, unos salen ya y otros no: no se le dice «mañ
     await move(id, 'processing'); await until(async () => { const rs = await rows(id); return rs.length === 3 && rs.every((r) => r.status === 'processing'); });
     for (const i of api.orders[0].items) i.next_attempt_at = new Date(Date.now() + 10_000).toISOString();
     await until(async () => (await waits(id)).length); assert.match((await waits(id))[0], /sal[a-z]+ solos? cuando se cumplan las 48 horas/);
-    api.players = { Ana: { status: 'unavailable', part: true, readyAt: at, friends: complete(1) } };
+    api.players = { Ana: { status: 'unavailable', first: [OFFERS.pico, OFFERS.gesto], readyAt: at, friends: complete(1) } };
     await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '48 hours'"); await setInfo({ toldOn: new Date(Date.now() - 48 * H).toISOString() }); await run(4); await sleep(60);
     assert.equal((await waits(id)).length, 1, 'el panel está por intentarlo');
     // Lo intentó: salen dos y el tercero espera de verdad.
     for (const i of api.orders[0].items) delete i.next_attempt_at;
-    api.players.Ana.part = false; api.code = (i) => (i.offer_id === OFFERS.traje ? 'no_slots' : '');
+    api.code = (i) => (i.offer_id === OFFERS.traje ? 'no_slots' : '');
     await api.finish(api.orders[0], OFFERS.pico, 'sent'); await api.finish(api.orders[0], OFFERS.gesto, 'sent');
-    const part = await until(async () => { const m = (await chat(id)).filter((x) => x.meta?.auto === 'partial'); return m.length > 1 && m; });
+    const part = await until(async () => { const m = (await chat(id)).filter((x) => x.meta?.auto === 'partial'); return m.length && m; });
     assert.match(part.at(-1).body, /Falta \*[^*]+\*\. Tenemos muchos pedidos/); assert.ok(part.at(-1).body.includes(limaWhen(at))); await run(3); assert.equal((await waits(id)).length, 1); api.code = null;
 });
 
@@ -1070,11 +1071,12 @@ test('el más barato puede salir antes desde otra cuenta: la fecha del más caro
     const id = await order([gift('gesto', 'Ana'), gift('traje', 'Ana')]), num = n; await move(id, 'processing');
     await until(async () => { const rs = await rows(id); return rs.length === 2 && rs.every((r) => r.status === 'processing'); });
 
-    leaves('gesto', 10); const low = api.orders[0].items.find((i) => i.offer_id === OFFERS.gesto); low.next_attempt_at = new Date(Date.now() + H).toISOString();
+    leaves('gesto', 10); api.players.Ana.each = { [OFFERS.gesto]: { status: 'unavailable', at: Date.now() + H } }; // el panel da la hora de cada uno
     await later15(); await run(4); await sleep(60);
     assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 0); assert.ok(!(await waits(id)).some((b) => /podría irse/.test(b)));
-    // El panel ya lo dejó para su último intento: ese sí se pierde.
-    delete low.next_attempt_at; leaves('gesto', 5); await run(3); await until(() => alerts().some((a) => a.includes(`#${num} `) && /no pueden enviarlo hasta/.test(a))); api.code = null;
+    assert.ok(Date.parse((await rows(id))[0].info.readyAt) < Date.now() + 2 * H);
+    // Otros regalos se pusieron antes en la cola: ese sí se pierde.
+    api.players.Ana.each = null; leaves('gesto', 5); await run(3); await until(() => alerts().some((a) => a.includes(`#${num} `) && /no pueden enviarlo hasta/.test(a))); api.code = null;
 });
 
 test('uno espera al dueño y sale hoy de la tienda; el otro, a otro bot: la hora es solo la de ese, y la página no dice «ya no da tiempo»', async () => {
@@ -1126,6 +1128,234 @@ test('faltan pavos para todos, pero ni recargando sale a tiempo: al dueño se le
     await until(() => mine().length); assert.match(mine()[0], /recargar 1,000 pavos/);
     api.players.Ana.readyAt = Date.now() + 20 * H; leaves('pico', 6); await later15(); await run(3); await until(() => mine().length > 1); await run(2); await sleep(60);
     assert.equal(mine().length, 2); assert.match(mine()[1], /no pueden enviarlo hasta/); assert.match((await waits(id)).at(-1), /podría irse de la tienda/); api.code = null;
+});
+
+/* ── Los regalos que van antes en la cola y el aviso «sigue en espera» (2026-12-27) ── */
+test('no llega a tiempo por los regalos que van antes: no se cobra, y se muestra lo que dice el panel', async () => {
+    api.players = { Ana: { status: 'ready', friends: complete(1), each: { [OFFERS.hoy]: { status: 'unavailable', at: Date.now() + 20 * H } } } };
+    const one = await check('Ana', [OFFERS.hoy]);
+    assert.deepEqual([one.items[0].ok, one.items[0].reason, one.message], [false, 'slots', 'Ese objeto sale de la tienda de Fortnite antes de que podamos enviártelo.']);
+    G.clearGiftCache();
+    const two = await check('Ana', [OFFERS.hoy, OFFERS.pico]);
+    assert.deepEqual([two.items.map((i) => i.ok), two.message], [[false, true], 'Podemos enviarte una parte ahora y el resto en 19 h 59 min.']);
+    // El panel los contó juntos: si quita uno, se pregunta de nuevo por el que queda (puede tomar el envío del otro).
+    const asked = () => api.calls.filter((c) => c.path === '/customers/check').length, before = asked();
+    const left = await check('Ana', [OFFERS.hoy]); assert.deepEqual([left.items[0].ok, left.message, asked()], [false, one.message, before + 1]);
+    api.players.Ana.each = null; G.clearGiftCache(); await check('Ana', [OFFERS.hoy, OFFERS.pico]); const now = asked();
+    const free = await check('Ana', [OFFERS.hoy]); assert.deepEqual([free.items[0].ok, free.message, asked()], [true, '¡Todo listo! Ya podemos enviarte tu regalo.', now], 'todo listo: vale lo que ya se sabía');
+});
+
+test('«deliverable: false» siempre frena la compra, diga lo que diga lo demás', async () => {
+    const say = (status, item) => { G.clearGiftCache(); api.on = ({ path }) => (path === '/customers/check' ? { status: 200, json: { test: false, player: { id: 'a'.repeat(32), name: 'Ana', platform: 'epic' }, status, friend_accounts: [], add_accounts: [], ready_at: null, message: 'Lo dice el panel.', items: [{ offer_id: OFFERS.pico, name: 'Pico', earliest_delivery_at: null, leaves_at: new Date(Date.now() + 5 * H).toISOString(), ...item }] } } : undefined); };
+    for (const [status, reason, want] of [['unknown', 'leaves_before_delivery', 'leaves'], ['ready', 'not_in_shop', 'gone'], ['unknown', 'not_in_shop', 'gone'], ['not_added', 'algo_nuevo', 'leaves'], ['ready', 'gifts_disabled', 'off']]) {
+        say(status, { deliverable: false, reason });
+        const r = await check('Ana'); assert.deepEqual([r.items[0].ok, r.items[0].reason, r.message], [false, want, 'Lo dice el panel.'], `${status} ${reason}`);
+    }
+    // Sin ese dato no se frena la venta (lo decide el equipo, como siempre).
+    say('ready', {}); assert.equal((await check('Ana')).items[0].ok, null);
+    api.on = null;
+});
+
+test('aviso «sigue en espera»: se guardan su motivo y su hora y el cliente la ve; no cancela, no devuelve dinero ni avisa de más', async () => {
+    const at = Math.floor(Date.now() / 1000) * 1000 + 30 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: at, friends: [young(30)] } };
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing'); await until(async () => (await waits(id)).length);
+    const page = async () => (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0];
+    assert.equal(Date.parse((await page()).items[0].readyAt), at);
+    await api.tellWaits(); await sleep(120);
+    // Otros regalos se pusieron antes: el panel manda la hora nueva y no hace falta esperar a la siguiente vuelta.
+    await pool.query("UPDATE supplier_orders SET wake_at = NOW() + INTERVAL '1 hour'"); const later = at + 6 * H; api.players.Ana.each = { [OFFERS.pico]: { status: 'unavailable', at: later } };
+    assert.equal(await api.tellWaits(), 1); const ev = api.events.at(-1);
+    assert.deepEqual([ev.type, ev.data.item.waiting_code, Date.parse(ev.data.item.ready_at), ev.data.order.delivery.needs_owner], ['order.item.waiting', 'waiting_friendship', later, false]);
+    const r = await until(async () => { const x = await last(id); return Date.parse(x.info.readyAt) === later && x; });
+    assert.deepEqual([r.status, r.info.code, r.info.behind], ['processing', 'waiting_friendship', true]);
+    const g = await page(); assert.deepEqual([g.status, g.behind, Date.parse(g.readyAt), Date.parse(g.items[0].readyAt)], ['waiting_friendship', true, later, later]);
+    // Repetido, de un tipo que no conocemos o sin datos: siempre 200 y nada cambia.
+    const seen = (await pool.query('SELECT COUNT(*)::int AS n FROM gift_events')).rows[0].n;
+    assert.equal(await api.deliver(ev), 200); assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM gift_events')).rows[0].n, seen);
+    assert.equal(await api.deliver({ ...ev, id: 'evt_nuevo_1', type: 'order.item.algo_que_no_existe_todavia_y_ademas_es_muy_largo' }), 200);
+    assert.equal(await api.deliver({ id: 'evt_nuevo_2', type: 'shop.updated', test: false }), 200);
+    await run(2); await sleep(80);
+    assert.equal(await state(id), 'processing'); assert.equal((await rows(id)).length, 1); assert.equal(made().length, 1);
+    assert.ok(!api.calls.some((c) => /cancel/.test(c.path)), 'no se cancela nada'); assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 0);
+    assert.equal((await waits(id)).length, 1, 'la hora nueva se ve en «Mi pedido»: no se le escribe por cada cambio');
+});
+
+test('aviso con needs_owner: se entera solo el equipo; el cliente no ve nada de eso', async () => {
+    const at = Math.floor(Date.now() / 1000) * 1000 + 30 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: at, friends: [young(30)] } };
+    const id = await order(), num = n, mine = () => alerts().filter((a) => a.includes(`#${num} `)); await move(id, 'processing'); await settled(id, 'processing'); await until(async () => (await waits(id)).length); await api.tellWaits(); await sleep(120);
+    await pool.query("UPDATE supplier_orders SET wake_at = NOW() + INTERVAL '1 hour'"); const before = (await chat(id)).length;
+    api.players.Ana.owner = [{ ...young(30), problem: 'vbucks', missing_vbucks: 700 }];
+    assert.equal(await api.tellWaits(), 1); assert.equal(api.events.at(-1).data.order.delivery.needs_owner, true);
+    await until(() => mine().length); assert.match(mine()[0], /Sale solo .*, pero antes te toca .*recargar 700 pavos/);
+    await run(3); await sleep(80); assert.equal(mine().length, 1); assert.equal((await chat(id)).length, before);
+    const g = JSON.stringify((await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift); assert.doesNotMatch(g, /pavos|recarg|owner|700|problem/i); assert.ok(g.includes(new Date(at).toISOString()));
+    assert.equal(await state(id), 'processing');
+});
+
+test('cumple las 48 horas, pero antes van otros regalos: se le da la hora de verdad, una sola vez', async () => {
+    const y = young(5), at = Date.parse(y.ready_at) + 4 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: at, friends: [y] } };
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
+    const [said] = await until(async () => { const w = await waits(id); return w.length && w; });
+    assert.ok(said.includes(`sale solo *${limaWhen(at)}* (hora de Perú): las 48 horas se cumplen antes, pero hay otros regalos en la cola.`), said);
+    // Ya las cumplió y sigue siendo a esa hora: ya lo sabe.
+    api.players = { Ana: { status: 'unavailable', readyAt: at, friends: complete(1) } }; await later15(); await run(3); assert.equal((await waits(id)).length, 1);
+    const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0]; assert.deepEqual([g.status, Date.parse(g.readyAt)], ['unavailable', at]);
+    // Y si se corre tanto que el objeto ya no estará en la tienda, el equipo se entera a tiempo.
+    leaves('pico', 7); await run(3); await until(() => alerts().some((a) => a.includes(`#${num} `) && /no pueden enviarlo hasta/.test(a)));
+});
+
+test('varios regalos, cada uno a su hora: el chat dice desde cuándo van saliendo y «Mi pedido» la de cada uno', async () => {
+    const y = young(5), a = Date.parse(y.ready_at), b = a + 24 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: a, friends: [y], each: { [OFFERS.gesto]: { status: 'unavailable', at: b } } } };
+    const id = await order([gift('pico', 'Ana'), gift('gesto', 'Ana')]), num = n; await both(id);
+    const said = await until(async () => { const w = await waits(id); return w.length && w; }); await run(3); assert.equal((await waits(id)).length, 1);
+    assert.ok(said[0].includes(`Tus regalos van saliendo solos desde *${limaWhen(a)}* (hora de Perú), al cumplirse las 48 horas.`), said[0]);
+    const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0];
+    assert.deepEqual([g.status, Date.parse(g.readyAt), g.items.map((i) => Date.parse(i.readyAt))], ['waiting_friendship', a, [a, b]]);
+});
+
+/** Un pedido en espera; después cambia lo que dice el panel. */
+async function waiting(items, start, later) {
+    const id = await order(items), num = n; api.players = { Ana: start }; await move(id, 'processing');
+    await until(async () => { const rs = await rows(id); return rs.length === items.length && rs.every((r) => r.status === 'processing'); });
+    later?.(); await run(3); await sleep(80);
+    return { id, mine: () => alerts().filter((a) => a.includes(`#${num} `)), page: async () => (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0] };
+}
+const acc = (name, o = {}) => ({ name, friendship: 'complete', ready_at: null, problem: '', missing_vbucks: 0, ...o });
+const PENDING = acc('Tienda0002', { friendship: 'pending' }), PAUSED = acc('Tienda0001', { problem: 'paused' });
+
+test('el panel no pide al dueño porque cuenta con una cuenta llena: si solo sale recargando o vinculando, se le avisa igual', async () => {
+    api.code = () => 'no_vbucks';
+    const a = await waiting([gift('pico')], { status: 'unavailable', needs: false, friends: [acc('Tienda0001'), PENDING] });
+    await until(() => a.mine().length); assert.equal(a.mine().length, 1); assert.match(a.mine()[0], /Te toca recargar pavos en uno de los bots que agregó\. Sigue en la cola y sale solo apenas lo hagas/);
+    api.code = () => 'account_unavailable';
+    const b = await waiting([gift('pico')], { status: 'pending_acceptance', full: true, needs: false, friends: [acc('Tienda0001', { problem: 'disconnected' }), PENDING] });
+    await until(() => b.mine().length); await run(2); await sleep(60); assert.equal(b.mine().length, 1); assert.match(b.mine()[0], /Te toca volver a vincular Tienda0001\. Sigue en la cola y sale solo apenas lo hagas/);
+    assert.doesNotMatch(JSON.stringify([await chat(a.id), await a.page(), await b.page()]), /recarg|vincular|owner/i);
+    // Fortnite no contesta: con eso no se inventa nada que hacer.
+    api.players = { Ana: { status: 'unknown', needs: false, friends: [acc('Tienda0001')] } }; api.code = () => 'no_vbucks';
+    const c = await waiting([gift('pico')], { status: 'unknown', needs: false, friends: [acc('Tienda0001')] }); assert.equal(c.mine().length, 0); api.code = null;
+});
+
+test('sale pronto de la tienda y una cuenta que ya es su amiga está en descanso: se pide quitárselo, no devolver el dinero', async () => {
+    api.code = () => 'account_unavailable';
+    const { mine, page } = await waiting([gift('pico')], { status: 'pending_acceptance', full: true, owner: [PAUSED, { ...PENDING, problem: 'vbucks', missing_vbucks: 800 }] }, () => leaves('pico', 10));
+    await until(() => mine().length); await run(2); await sleep(60);
+    assert.equal(mine().length, 1); assert.match(mine()[0], /Te toca quitarle el descanso a Tienda0001\. Sigue/); assert.doesNotMatch(mine()[0], /devuélvele|Tienda0002/);
+    const g = await page(); assert.deepEqual([g.status, g.items[0].late, g.message], ['unavailable', undefined, '']); api.code = null;
+});
+
+test('el bot que cumple las 48 h no tiene envíos a tiempo, pero otro en descanso sí llegaría: se pide ese', async () => {
+    api.code = () => 'waiting_friendship';
+    const { mine } = await waiting([gift('pico')], { status: 'waiting_friendship', readyAt: Date.now() + 10.5 * H, needs: false, friends: [PAUSED, { ...young(1), name: 'Tienda0003' }] }, () => { api.orders[0].items[0].leaves_at = new Date(Date.now() + 4 * H).toISOString(); });
+    await until(() => mine().length); await run(2); await sleep(60);
+    assert.equal(mine().length, 1); assert.match(mine()[0], /Te toca quitarle el descanso a Tienda0001\./); assert.doesNotMatch(mine()[0], /devuélvele|no pueden enviarlo/); api.code = null;
+});
+
+test('un bot en descanso llegaría a tiempo y otra solicitud sigue pendiente: se pide el descanso, no devolver el dinero', async () => {
+    const rest = { ...young(10), name: 'Tienda0001', problem: 'paused' };
+    api.code = () => 'account_unavailable';
+    const a = await waiting([gift('pico')], { status: 'pending_acceptance', needs: false, friends: [rest, PENDING] }, () => leaves('pico', 20));
+    await until(() => a.mine().length); await run(2); await sleep(60);
+    assert.equal(a.mine().length, 1); assert.match(a.mine()[0], /Te toca quitarle el descanso a Tienda0001 antes de que el objeto salga de la tienda/); assert.doesNotMatch(a.mine()[0], /devuélvele/);
+    api.code = () => 'no_vbucks'; api.orders.length = 0;
+    const b = await waiting([gift('pico')], { status: 'pending_acceptance', needs: false, friends: [young(10), PENDING] }, () => leaves('pico', 20));
+    await until(() => b.mine().length); assert.match(b.mine()[0], /Te toca recargar pavos en uno de los bots que agregó antes de que el objeto salga/);
+    // Ninguno llega: ahí sí, otro objeto o su dinero.
+    api.code = () => 'pending_acceptance'; api.orders.length = 0;
+    const c = await waiting([gift('pico')], { status: 'pending_acceptance', needs: false, friends: [PENDING] }, () => leaves('pico', 20));
+    await until(() => c.mine().length); assert.match(c.mine()[0], /antes de cumplir las 48 horas de amistad: ofrécele otro o devuélvele/); api.code = null;
+});
+
+test('volvió a vincular la cuenta y ahora le faltan pavos: se le avisa también, una vez', async () => {
+    const { mine } = await waiting([gift('pico')], { status: 'unavailable', owner: [acc('Tienda0001', { problem: 'disconnected' })] });
+    await until(() => mine().length); assert.match(mine()[0], /Te toca volver a vincular Tienda0001\./);
+    api.players.Ana.owner = [acc('Tienda0001', { problem: 'vbucks', missing_vbucks: 700 })]; await run(3); await until(() => mine().length > 1); await run(3); await sleep(60);
+    assert.equal(mine().length, 2); assert.match(mine()[1], /Te toca recargar 700 pavos en Tienda0001\./);
+    // Cambia solo la cantidad: ya lo sabe.
+    api.players.Ana.owner = [acc('Tienda0001', { problem: 'vbucks', missing_vbucks: 300 })]; await run(3); await sleep(60); assert.equal(mine().length, 2);
+});
+
+test('sin hora y sin un envío libre antes de que salga: el aviso lo dice sin inventar una fecha', async () => {
+    api.code = () => 'no_slots';
+    const { mine, id } = await waiting([gift('pico')], { status: 'unavailable', owner: [acc('Tienda0001', { problem: 'vbucks', missing_vbucks: 700 })] }, () => { leaves('pico', 5); api.orders[0].items[0].next_attempt_at = new Date(Date.now() + 5 * H - 3 * 60_000).toISOString(); });
+    await until(() => mine().some((a) => /no tendrán un envío libre antes de que salga de la tienda \(/.test(a))); const r = await last(id);
+    assert.deepEqual([r.info.slotLate, r.info.readyAt, r.info.owner], [true, null, null]); api.code = null;
+});
+
+test('el turno del regalo que ya habrá salido de la tienda es para el siguiente: ese no se da por perdido', async () => {
+    const a = Math.floor(Date.now() / 1000) * 1000 + 7.8 * H, b = a + 14 * H;
+    const { mine, page } = await waiting([gift('traje'), gift('pico')], { status: 'unavailable', friends: complete(1), readyAt: a, each: { [OFFERS.traje]: { status: 'unavailable', at: a }, [OFFERS.pico]: { status: 'unavailable', at: b } } }, () => { leaves('traje', 4); leaves('pico', 20); });
+    await until(() => mine().length); await run(2); await sleep(60);
+    assert.equal(mine().length, 1); assert.match(mine()[0], /Traje de ejemplo/); assert.doesNotMatch(mine()[0], /Pico de ejemplo/);
+    const g = await page(); assert.deepEqual([g.slotLate, g.items.map((i) => i.readyAt && Date.parse(i.readyAt))], [true, [undefined, a]]);
+});
+
+test('de dos regalos, uno no llega a tiempo: al que sí llega se le da su hora y del otro se dice la verdad, en el chat y en «Mi pedido»', async () => {
+    const y = young(5), a = Date.parse(y.ready_at), p = { status: 'waiting_friendship', readyAt: a, friends: [y], each: { [OFFERS.gesto]: { status: 'waiting_friendship', at: a + 24 * H } } };
+    api.offers.find((o) => o.offer_id === OFFERS.gesto).leaves = Date.now() + 20 * H;
+    const { id, page } = await waiting([gift('pico'), gift('gesto')], p); const [first] = await until(async () => { const w = await waits(id); return w.length && w; });
+    assert.ok(first.includes(`*Pico de ejemplo* sale solo cuando se cumplan las 48 horas: *${limaWhen(a)}*`), first);
+    const g = await page(); assert.deepEqual([g.status, Date.parse(g.readyAt), g.items.map((i) => !!i.late)], ['waiting_friendship', a, [false, true]]);
+    await later15(); await run(3); const all = await until(async () => { const w = await waits(id); return w.length > 1 && w; });
+    assert.equal(all.length, 2); assert.match(all[1], /Tu regalo sigue en la cola[\s\S]*Gesto de ejemplo\* podría irse de la tienda/); assert.doesNotMatch(all[1], /Pico/);
+});
+
+test('nos agrega tarde y uno ya no llega: en cualquier orden, al que sí llega se le dice su hora, y «Mi pedido» marca el otro', async () => {
+    for (const items of [['pico', 'gesto'], ['gesto', 'pico']]) {
+        api.offers.find((o) => o.offer_id === OFFERS.gesto).leaves = Date.now() + 60 * H; api.orders.length = 0;
+        const { id, page } = await waiting(items.map((k) => gift(k)), { status: 'not_added' }); await until(async () => (await chat(id)).length > 1); await later15();
+        const y = young(47), a = Date.parse(y.ready_at); api.players = { Ana: { status: 'waiting_friendship', readyAt: a, friends: [y], each: { [OFFERS.gesto]: { status: 'waiting_friendship', at: a + 23 * H } } } };
+        await run(4); const said = await until(async () => { const w = await waits(id); return w.length > 1 && w; }); await run(2); assert.equal((await waits(id)).length, 2, items.join());
+        assert.ok(said.some((m) => m.includes('*Pico de ejemplo* sale solo') && m.includes(limaWhen(a))), said.join('\n')); assert.ok(said.some((m) => /Gesto de ejemplo\* podría irse/.test(m)), said.join('\n'));
+        const g = await page(); assert.deepEqual([g.status, g.slotLate, Date.parse(g.readyAt), g.items.map((i) => [i.name.slice(0, 5), !!i.late]).sort()], ['waiting_friendship', undefined, a, [['Gesto', true], ['Pico ', false]]]);
+    }
+});
+
+test('mismo momento para los dos y uno ya no estará en la tienda: «Mi pedido» dice cuál, sin importar el orden', async () => {
+    for (const items of [['pico', 'traje'], ['traje', 'pico']]) {
+        api.offers.find((o) => o.offer_id === OFFERS.traje).leaves = Date.now() + 60 * H; api.orders.length = 0;
+        const y = young(46), at = Date.parse(y.ready_at) + 24 * H, st = { status: 'waiting_friendship', at };
+        const { page } = await waiting(items.map((k) => gift(k)), { status: 'waiting_friendship', readyAt: Date.parse(y.ready_at), friends: [y], each: { [OFFERS.pico]: st, [OFFERS.traje]: st } });
+        const g = await page(); assert.deepEqual([g.slotLate, Date.parse(g.readyAt), g.items.map((i) => [i.name.slice(0, 5), !!i.late]).sort()], [undefined, at, [['Pico ', false], ['Traje', true]]], items.join());
+    }
+});
+
+test('uno sale con el bot que ya corre y el otro espera a una solicitud pendiente: a cada uno lo suyo', async () => {
+    for (const items of [['traje', 'gesto'], ['gesto', 'traje']]) {
+        api.orders.length = 0; const y = young(20), a = Date.parse(y.ready_at);
+        const { id, page } = await waiting(items.map((k) => gift(k)), { status: 'pending_acceptance', friends: [y, PENDING], each: { [OFFERS.gesto]: { status: 'waiting_friendship', at: a } } });
+        const said = await until(async () => { const w = await waits(id); return w.length > 1 && w; }); assert.equal(said.length, 2, said.join('\n'));
+        assert.ok(said.some((m) => m.includes(`*Gesto de ejemplo* sale solo cuando se cumplan las 48 horas: *${limaWhen(a)}*`)), said.join('\n')); assert.ok(said.some((m) => /Recibimos tu solicitud[\s\S]*Traje de ejemplo/.test(m)), said.join('\n'));
+        const g = await page(); assert.deepEqual([g.status, g.message, Date.parse(g.readyAt)], ['waiting_friendship', '', a]);
+        const z = young(48), b = Date.parse(z.ready_at); api.players = { Ana: { status: 'waiting_friendship', readyAt: b, friends: [y, { ...z, name: 'Tienda0002' }], each: { [OFFERS.gesto]: { status: 'waiting_friendship', at: a } } } }; await run(3);
+        const last = (await until(async () => { const w = await waits(id); return w.length > 2 && w; })).at(-1); assert.ok(last.includes('*Traje de ejemplo* sale solo') && last.includes(limaWhen(b)), last);
+    }
+});
+
+test('la hora se corre un par de minutos: no se le escribe otra vez', async () => {
+    const y = young(5), at = Date.parse(y.ready_at) + 4 * H, { id } = await waiting([gift('pico')], { status: 'waiting_friendship', readyAt: at, friends: [y] });
+    await until(async () => (await waits(id)).length);
+    api.players = { Ana: { status: 'unavailable', readyAt: at + 2 * 60_000, friends: complete(1) } }; await later15(); await run(3); await sleep(80); assert.equal((await waits(id)).length, 1);
+    // Tres horas más tarde sí es otra cosa.
+    api.players.Ana.readyAt = at + 3 * H; await run(3); await until(async () => (await waits(id)).length > 1); assert.ok((await waits(id)).at(-1).includes(limaWhen(at + 3 * H)));
+});
+
+test('dos avisos «sigue en espera», uno detrás de otro: el chat da la hora del primero que sale, no la de uno cualquiera', async () => {
+    for (const first of [OFFERS.pico, OFFERS.gesto]) {
+        api.players = { Ana: { status: 'pending_acceptance', friends: [acc('Tienda0008', { friendship: 'pending' })] } };
+        const id = await order([gift('pico'), gift('gesto')]); await both(id); await until(async () => (await waits(id)).length === 1); await sleep(80);
+        await pool.query("UPDATE supplier_orders SET wake_at = NOW() + INTERVAL '1 hour'");
+        const y = young(47), a = Date.parse(y.ready_at); api.players = { Ana: { status: 'waiting_friendship', readyAt: a, friends: [y], each: { [OFFERS.gesto]: { status: 'waiting_friendship', at: a + 24 * H } } } };
+        const o = api.orders.at(-1); o.items.sort((x) => (x.offer_id === first ? -1 : 1)); await api.tellWaits();
+        const said = (await until(async () => { const w = await waits(id); return w.length > 1 && w; })).at(-1);
+        assert.ok(said.includes(`Tus regalos van saliendo solos desde *${limaWhen(a)}*`), said);
+    }
+});
+
+test('el panel todavía no da la hora de cada uno: se usa la del pedido', async () => {
+    api.old = true; const at = Math.floor(Date.now() / 1000) * 1000 + 30 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: at, friends: [young(30)] } };
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    assert.deepEqual([(await last(id)).info.friend, Date.parse((await last(id)).info.readyAt)], ['waiting_friendship', at]);
 });
 
 /* ── Lo que el panel sabe hacer desde el 2026-12-25 ── */
@@ -1439,7 +1669,9 @@ test('API nueva: el panel está dibujando otras fotos: se espera un poco y la fo
     await api.finish(api.orders[0], null, 'sent');
     await until(async () => (await state(id)) === 'delivered');
     assert.equal(busy, 2);
-    assert.equal(Number((await pool.query("SELECT COUNT(*) FROM order_messages WHERE order_id = $1 AND kind = 'image'", [id])).rows[0].count), 1);
+    // (La foto se guarda un instante después de pasar a «Entregado».)
+    const photos = async () => Number((await pool.query("SELECT COUNT(*) FROM order_messages WHERE order_id = $1 AND kind = 'image'", [id])).rows[0].count);
+    await until(photos); assert.equal(await photos(), 1);
 });
 
 test('por qué falló: se ve lo que dijo Epic, no la lista de causas posibles', () => {
@@ -1845,14 +2077,19 @@ test('«Hacer la prueba»: recorre los casos del modo prueba sin tocar pedidos',
     process.env.KIDSTORE_API_KEY = 'ks_live_prueba_local';
     assert.equal((await post('/admin/gifts/test', {}, { admin: true })).http, 409);
     process.env.KIDSTORE_API_KEY = 'ks_test_prueba';
-    const work = setInterval(() => void api.work(), 50);
+    const work = setInterval(() => void api.tellWaits().then(api.work), 50), sale = api.work;
+    // El de «espera» sale a los 5 minutos: aquí, cuando ya avisó que espera y la prueba lo vio en la cola.
+    const since = {}, seen = (o) => api.calls.some((c) => c.method === 'GET' && c.path === `/orders/${o.id}`) && Date.now() - (since[o.id] ??= Date.now()) > 250;
+    api.work = async () => { for (const o of api.orders) for (const i of o.items) if (/espera/.test(o.player.name) && i.status === 'queued') if (i._told_at && seen(o)) i._at = 0; return sale(); };
     const a = await Test.startGiftTest({ pace: 0.02 });
     assert.equal((await Test.startGiftTest({ pace: 0.02 })).why, 'running');
-    await a.done; clearInterval(work);
+    await a.done; clearInterval(work); api.work = sale;
     const t = (await call('/admin/gifts', { admin: true })).test;
     assert.equal(t.state, 'done');
     assert.deepEqual(t.steps.filter((s) => s.ok !== true), []);
-    assert.equal(t.steps.length, 13);
+    assert.equal(t.steps.length, 15);
+    assert.deepEqual(api.orders.filter((o) => /sinpavos/.test(o.player.name)).map((o) => o.status), ['cancelled'], 'no queda nada en la cola del panel');
+    assert.match(t.steps.find((s) => s.id === 'espera2').note, /^Sale (hoy|mañana|el) .*\(hora de Perú\)/);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM supplier_orders')).rows[0].n, 0);
     assert.ok(api.orders.every((o) => o.test && o.external_id.startsWith('PRUEBA-')));
 });

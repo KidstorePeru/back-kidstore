@@ -85,10 +85,19 @@ test('textos: cortos, con el dato justo y sin nada roto', () => {
             assert.equal(/Falta|Still to go/.test(text), kind === 'left', t);
         }
     }
-    assert.match(plainChat(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1', 'KS2'], leavesAt: far }), true), /agrega como amigos en Fortnite a KS1 y KS2\. Mejor si agregas todas[\s\S]*Hazlo antes del /);
+    assert.match(plainChat(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1', 'KS2'], leavesAt: far }), true), /agrega como amigos en Fortnite a KS1 y KS2\. Mejor si agregas todas[\s\S]*Hazlo antes del? /);
     assert.doesNotMatch(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1'], leavesAt: Date.now() + 3600_000 }), /Hazlo|Mejor/);
     assert.match(botsTip(1), new RegExp(`Solo tienes \\*1 de nuestros ${BOTS} bots\\*`)); assert.match(botsTip(3), /^💡 Tienes \*3 de/); assert.deepEqual([botsTip(0), botsTip(undefined), botsTip(ENOUGH_BOTS)], ['', '', '']);
     assert.match(plainChat(giftLeftText('waiting_friendship', { items: ['Pico'], readyAt: new Date(far).toISOString(), added: 7 }), true), /^⏳ Falta Pico\. Sale solo .*\(hora de Perú\), al cumplirse las 48 horas de amistad que exige Fortnite\.$/);
+    // La hora es la del panel, que cuenta los regalos que van antes en la cola: a veces es más tarde que las 48 horas.
+    for (const lang of ['ES', 'EN']) for (const items of [['Pico'], ['Uno', 'Dos']]) for (const behind of [false, true]) for (const spread of [false, true]) for (const h of [3, 30, 60]) {
+        const at = new Date(Date.now() + h * 3600_000).toISOString(), o = { lang, items, readyAt: at, behind, spread: spread && items.length > 1, added: 2 }, t = plainChat(giftStepText('waiting_friendship', o), true), l = plainChat(giftLeftText('waiting_friendship', o), true);
+        for (const x of [t, l]) { assert.ok(words(x) <= 75, x); assert.ok(x.includes(limaWhen(at, lang).replace(/^on /, '')), x); assert.doesNotMatch(x, /undefined|null| {2}|\.\.|pavos|from on /, x); assert.equal(/cola|go first/.test(x), behind, x); }
+        assert.equal(/van saliendo|start going/.test(t), o.spread, t);
+    }
+    // Agregó varios y ninguno cumple todavía las 48 h: en plural, como en «Mi pedido».
+    assert.match(giftStepText('unavailable', { items: ['Pico'], why: 'late', bots: 0, added: 2 }), /los bots que agregaste ya no tienen envíos/);
+    assert.match(giftStepText('unavailable', { items: ['Pico'], why: 'late', bots: 1, added: 2 }), /el bot que cumplió sus 48 horas ya no tiene envíos/);
     const off = { when: 'mañana a las 9:00 a. m.', joke: 'Broma', hours: '' };
     for (const lang of ['ES', 'EN']) for (const o of [{}, { off }]) for (const key of ['received', 'confirmed']) {
         const t = autoText(key, { kind: 'gift', group: 'fntienda', giftAuto: true, items: ['Kim K festiva'], name: 'Ana', orderId: '123456789', epicId: 'Ana', lang, ...o });
