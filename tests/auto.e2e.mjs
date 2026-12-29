@@ -1359,7 +1359,7 @@ test('Stumble Guys: su ID no se puede comprobar, así que se compra sin esperar 
     assert.deepEqual(await A.checkPlayer({ product: 'sg-800-gemas', uid: 'A1b2C3d4' }), { enabled: false });
     assert.equal((await A.checkPlayer({ product: 'sg-800-gemas', uid: 'mi nombre' })).status, 'format');
     const id = await order([
-        { product_id: 'sg-1600-gemas', name: '1.600 Gemas + 75 Fichas', price: 12.9, quantity: 1, details: { uid: 'A1b2C3d4' } },
+        { product_id: 'sg-1600-gemas', name: '1.600 Gemas', price: 12.9, quantity: 1, details: { uid: 'A1b2C3d4' } },
         { product_id: 'ff-110-diamantes', name: '110 Diamantes', price: 3.3, quantity: 1, details: { uid: '987654321' } },
         { product_id: 'bs-540-oro', name: '540 de Oro', price: 14.9, quantity: 1, details: { uid: '583000111222' } },
     ]);

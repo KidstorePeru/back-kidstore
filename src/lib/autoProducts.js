@@ -95,12 +95,8 @@ export const AUTO_GAMES = {
     stumbleguys: {
         name: 'Stumble Guys', api: 'stumble_guys', idLabel: 'ID de usuario', unit: 'gems?', noCheck: true,
         clean: cleanLooseId, idRule: 'es el código de tu perfil, sin espacios ni signos',
-        products: [
-            ...[250, 800].map((n) => ({ slug: `sg-${n}-gemas`, label: `${n} Gemas`, total: n })),
-            ...[[1600, 75], [5000, 275]].map(([n, t]) => ({
-                slug: `sg-${n}-gemas`, label: `${n} Gemas + ${t} Fichas`, named: new RegExp(`^${n} gems \\+ ${t} tokens$`, 'i'),
-            })),
-        ],
+        // Solo Gemas: el juego quitó las Fichas, así que nunca se propone «1600 Gems + 75 Tokens» (dic 29).
+        products: [250, 800, 1600, 5000].map((n) => ({ slug: `sg-${n}-gemas`, label: `${n} Gemas`, total: n })),
     },
     roblox: {
         name: 'Roblox (solo con el usuario)', api: 'roblox_username', unit: 'robux',

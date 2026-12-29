@@ -113,7 +113,8 @@ test('Free Fire, Blood Strike, Mobile Legends y Stumble Guys: cada producto encu
     assert.equal(s('ml-86-diamantes', '86 Diamonds (First purchase only)', '85 Diamonds'), undefined);
     assert.equal(s('ml-2195-diamantes', '2,195 Diamonds'), '2,195 Diamonds');
     assert.equal(s('ml-pase-semanal', 'Weekly Diamond Pass x2', 'One Time Weekly Diamond', 'Weekly Diamonds'), undefined);
-    assert.equal(s('sg-1600-gemas', '1600 Gems', '1600 Gems + 75 Tokens'), '1600 Gems + 75 Tokens');
+    assert.equal(s('sg-1600-gemas', '1600 Gems + 75 Tokens', '1.600 Gems dan', '1,600 Gems'), '1,600 Gems');
+    assert.equal(s('sg-5000-gemas', '5000 Gems + 275 Tokens', '5,750 Gems'), undefined); // el juego ya no tiene Fichas
     for (const no of ['ff-100-diamantes', 'ff-210-diamantes', 'bs-100-oro', 'ml-55-diamantes', 'sg-120-gemas']) assert.equal(autoProduct(no), null, no);
 });
 

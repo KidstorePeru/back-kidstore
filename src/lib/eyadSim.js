@@ -26,7 +26,8 @@ const PACKS = {
     mlbb: [[55, 0.80], [86, 1.22], [172, 2.43], [257, 3.60], [514, 7.20], [706, 9.68], [2195, 29.00]]
         .map(([n, p]) => pack('mlbb', `${n.toLocaleString('en-US')} Diamonds`, p))
         .concat(pack('mlbb', '55 Diamonds (First purchase only)', 0.80), pack('mlbb', 'Weekly Diamond Pass', 1.54), pack('mlbb', 'Weekly Diamond Pass x2', 3.12)),
-    stumble_guys: [['250 Gems', 0.63], ['800 Gems', 1.40], ['120 Tokens', 2.02], ['1600 Gems + 75 Tokens', 3.11], ['5000 Gems + 275 Tokens', 7.66]]
+    stumble_guys: [['250 Gems', 0.63], ['800 Gems', 1.40], ['1600 Gems', 2.77], ['5000 Gems', 6.28], ['1.600 Gems dan', 3.61],
+        ['120 Tokens', 2.02], ['1600 Gems + 75 Tokens', 3.11], ['5000 Gems + 275 Tokens', 7.66]]
         .map(([n, p]) => pack('stumble_guys', n, p)),
     // Las 59 cantidades reales, a unos $0.0075 por Robux.
     roblox_username: [...Array.from({ length: 10 }, (_, i) => (i + 1) * 10), ...Array.from({ length: 49 }, (_, i) => (i + 2) * 100)]

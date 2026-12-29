@@ -38,8 +38,6 @@ const FIXED = {
     'brawl-pass': ['Brawl Pass', 'Brawl Pass'],
     'brawl-pass-plus': ['Brawl Pass Plus', 'Brawl Pass Plus'],
     'brawl-cup-pro-pass': ['Brawl Cup - Pro Pass', 'Brawl Cup - Pro Pass'],
-    'sg-1600-gemas': ['1.600 Gemas + 75 Fichas', '1,600 Gems + 75 Tokens'],
-    'sg-5000-gemas': ['5.000 Gemas + 275 Fichas', '5,000 Gems + 275 Tokens'],
     'cuenta-500-robux': ['400–500 Robux', '400–500 Robux'],
     'cuenta-1000-robux': ['800–1.000 Robux', '800–1,000 Robux'],
     'cuenta-2000-robux': ['1.700–2.000 Robux', '1,700–2,000 Robux'],
