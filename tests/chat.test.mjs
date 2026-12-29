@@ -55,9 +55,9 @@ test('mensajes automáticos: nombre, idioma, pavos y fuera de horario', async ()
     assert.ok(autoText('delivered', { kind: 'gift', group: 'pases' }).includes('Ya te enviamos tu pase. Acéptalo en Fortnite.'));
     assert.ok(!autoText('delivered', { kind: 'gift', group: 'pases' }).includes('borramos el acceso'));
     assert.ok(autoText('delivered', { group: 'club' }).includes('activo en tu cuenta'));
-    // Wild Rift: su cuenta (no la de Epic), LAN/LAS y no entrar a Wild Rift mientras tanto
+    // Wild Rift: su cuenta (no la de Epic), de Latinoamérica y no entrar a Wild Rift mientras tanto
     const wr = autoText('confirmed', { kind: 'wildrift', group: 'wrcores' });
-    assert.ok(wr.includes('tus Wild Cores') && wr.includes('cuenta de Wild Rift') && wr.includes('LAN o LAS') && !wr.includes('Epic'));
+    assert.ok(wr.includes('tus Wild Cores') && wr.includes('cuenta de Wild Rift') && wr.includes('debe ser de Latinoamérica') && !/LAN|LAS/.test(wr) && !wr.includes('Epic'));
     const wrAccess = autoText('access', { kind: 'wildrift' });
     assert.ok(wrAccess.includes('Wild Rift') && !wrAccess.includes('Fortnite') && !wrAccess.includes('Epic'));
     assert.ok(autoText('delivered', { kind: 'wildrift', group: 'wrpaquetes' }).includes('paquete de Wild Rift'));

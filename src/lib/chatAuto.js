@@ -196,7 +196,7 @@ const ACCOUNT = {
     ES: {
         access: 'tu cuenta de Epic Games (la que usas en Fortnite)',
         xbox: 'tu cuenta de Xbox (la vinculada a Epic Games)',
-        wildrift: 'tu cuenta de Wild Rift (la que usas para iniciar sesión: Riot, Google, Facebook o Xbox; debe ser de LAN o LAS)',
+        wildrift: 'tu cuenta de Wild Rift (la que usas para iniciar sesión: Riot, Google, Facebook o Xbox; debe ser de Latinoamérica)',
         pokemongo: 'tu cuenta de Pokémon GO (la que usas para iniciar sesión: Central de Entrenadores Pokémon, Facebook o Google)',
         genshin: 'tu cuenta de HoYoverse (la que usas en Genshin Impact)',
         hsr: 'tu cuenta de HoYoverse (la que usas en Honkai: Star Rail)',
@@ -213,7 +213,7 @@ const ACCOUNT = {
     EN: {
         access: 'your Epic Games account (the one you use in Fortnite)',
         xbox: 'your Xbox account (the one linked to Epic Games)',
-        wildrift: 'your Wild Rift account (the one you sign in with: Riot, Google, Facebook or Xbox; it must be LAN or LAS)',
+        wildrift: 'your Wild Rift account (the one you sign in with: Riot, Google, Facebook or Xbox; it must be from Latin America)',
         pokemongo: 'your Pokémon GO account (the one you sign in with: Pokémon Trainer Club, Facebook or Google)',
         genshin: 'your HoYoverse account (the one you use in Genshin Impact)',
         hsr: 'your HoYoverse account (the one you use in Honkai: Star Rail)',
