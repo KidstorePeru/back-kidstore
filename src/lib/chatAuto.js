@@ -16,6 +16,7 @@
 import pool from '../db.js';
 import { FIRST_BOT, LAST_BOT } from './bots.js';
 import { accountsOf, addMessage } from './chat.js';
+import { PLATFORM_LABELS, loginKind, platformId } from './signIn.js';
 import { bold, lit } from './chatFormat.js';
 import { CLUB_CODE_PRODUCT, GAMES, accessGames, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
 import { clubState } from './club.js';
@@ -250,6 +251,9 @@ const pick = (map, kind, games = []) => {
     return typeof v === 'function' ? v(games.length ? games : ['Fortnite']) : v;
 };
 
+/** Quién puede mandar el código. En Fortnite, también con lo que dijo que inicia sesión: «Google o Epic Games». */
+const codeFrom = (L, kind, via) => (via && (kind === 'access' || kind === 'rocketleague') && via !== 'Epic Games' ? `${via} ${L === 'EN' ? 'or' : 'o'} Epic Games` : pick(CODE_FROM[L], kind));
+
 /** «tu cuenta de Epic Games (la que usas en Fortnite)»: qué cuenta es, en negrita. */
 const account = (s) => s.replace(/^[^(.]+?(?= \(|\.|$)/, bold);
 
@@ -284,6 +288,20 @@ const SAFE = {
     ES: '👉 Toca el botón verde *«Enviar acceso de forma segura»*: tu contraseña viaja cifrada y se borra al terminar.\n\n⚠️ *Nunca escribas tu contraseña en el chat.*',
     EN: '👉 Tap the green *"Send access securely"* button: your password is encrypted and deleted when we finish.\n\n⚠️ *Never type your password in the chat.*',
 };
+
+// En Fortnite y Rocket League se dice qué va a escribir (lib/signIn.js), igual que en el formulario: su correo, porque con el
+// nombre de usuario no se puede entrar. `via`: con qué inicia sesión («Steam»), si ya lo dijo.
+const WRITE = {
+    ES: { email: (v) => `el correo de tu cuenta de ${v}`, phone: (v) => `tu correo o celular de ${v}`, user: (v) => `tu usuario de ${v}`, any: (v) => `tu correo o usuario de ${v}` },
+    EN: { email: (v) => `your ${v} account email`, phone: (v) => `your ${v} email or phone number`, user: (v) => `your ${v} username`, any: (v) => `your ${v} email or username` },
+};
+const safeMail = (L, via) => {
+    const what = bold(via ? WRITE[L][loginKind('fortnite', platformId(via))](via) : L === 'EN' ? 'your email' : 'tu correo');
+    return L === 'EN'
+        ? `👉 Tap the green *"Send access securely"* button${via ? '' : ', choose how you sign in'} and enter ${what} and password. It's encrypted and deleted when we finish.\n\n⚠️ *Never type your password in the chat.*`
+        : `👉 Toca el botón verde *«Enviar acceso de forma segura»*${via ? '' : ', elige con qué inicias sesión'} y escribe ${what} y tu contraseña. Viaja cifrada y se borra al terminar.\n\n⚠️ *Nunca escribas tu contraseña en el chat.*`;
+};
+const safe = (kind, L, via) => (codeLogin(kind) ? SAFE_CODE[L] : kind === 'xbox' ? safeMail(L, 'Xbox') : kind === 'access' || kind === 'rocketleague' ? safeMail(L, via) : SAFE[L]);
 
 // Donde se entra con un código (paymentProof.js → codeLogin): solo se pide el correo.
 const SAFE_CODE = {
@@ -366,7 +384,7 @@ const T = {
             (giftAuto ? (off ? `🌙 Ahora estamos cerrados: lo revisamos ${bold(off.when)} y te avisamos aquí mismo.` : 'Lo estamos verificando y te avisamos aquí mismo.') + GIFT_MEANWHILE.ES
                 : off ? `🌙 Ahora estamos cerrados: lo revisamos ${bold(off.when)} y te avisamos aquí mismo.\n\n_${off.joke}_`
                 : 'Lo estamos verificando y te avisamos aquí mismo. _No tienes que hacer nada más por ahora._'),
-        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo, giftAuto }) => club
+        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo, giftAuto, via }) => club
             ? `${PAID.ES} Ahora elige cómo quieres activar tu Club de Fortnite:\n\n` +
               '🎟️ *Activarlo tú mismo:* te enviamos un código y lo canjeas en kidstoreperu.net. No necesitas darnos tu cuenta.\n' +
               '🔐 *Que lo activemos nosotros:* nos envías el acceso a tu cuenta de Epic Games con el botón seguro.\n\n' +
@@ -401,21 +419,21 @@ const T = {
               `👉 ¿Aún no nos tienes de amigo? Agrega a varios de nuestros bots: *${FIRST_BOT} al ${LAST_BOT}*.\n\n` +
               `Epic pide *48 h de amistad*. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${bold(off.when)}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\n_Lo demás de tu pedido va aparte: te avisamos aquí._' : '')
-            : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${codeLogin(kind) ? SAFE_CODE.ES : SAFE.ES}`,
+            : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${safe(kind, 'ES', via)}`,
         // Todavía no hay código: ni parece que ya esté aquí ni se da el enlace para canjearlo (llega con él, en su botón).
         club_code: ({ off }) =>
             '🎟️ *¡Perfecto!* Estamos preparando tu código del Club de Fortnite.\n\n' +
             (off ? `🌙 Ahora estamos fuera de horario: te lo enviamos ${bold(off.when)}, apenas abramos. Te llegará *por este chat*`
                 : 'Te llegará *por este chat* en unos minutos') + ', con un botón para canjearlo. También te avisaremos por correo.\n\n_Si cambias de opinión, puedes elegir la otra opción en esta página._',
-        club_access: () =>
-            `🔐 *¡Perfecto!* Para activar tu Club de Fortnite necesitamos entrar a ${account(ACCOUNT.ES.access)}.\n\n${SAFE.ES}`,
+        club_access: ({ via }) =>
+            `🔐 *¡Perfecto!* Para activar tu Club de Fortnite necesitamos entrar a ${account(ACCOUNT.ES.access)}.\n\n${safeMail('ES', via)}`,
         via_account: ({ some, already }) =>
             (some ? '🔁 Una parte de tus Robux ya llegó a tu cuenta, pero *no pudimos enviar el resto* a tu usuario. Lo que falta lo cargamos'
                 : '🔁 *No pudimos enviar los Robux a tu usuario.* Los cargamos') + ` entrando a ${ACCOUNT.ES.roblox}, *al mismo precio*.\n\n` +
             (already ? 'Si ya nos enviaste el acceso a esa cuenta, no tienes que hacer nada más. Si aún no:\n\n' : '') +
             `${SAFE.ES}\n\n` +
             (some ? '¿Prefieres que te devolvamos el dinero de lo que falta?' : '¿Prefieres que te devolvamos el dinero?') + ' Escríbenos aquí mismo.',
-        access: ({ kind, games, off, access: a }) => {
+        access: ({ kind, games, off, via, access: a }) => {
             const its = a?.got.length ? `el acceso de ${accountNames(a.got, 'ES')}` : '';
             const lack = !a?.left ? '' : a.open.length ? ` ${a.left > 1 ? 'Faltan los' : 'Falta el'} de ${bold(accountNames(a.open, 'ES'))}` : a.left > 1 ? ` *Faltan ${a.left} más*` : ' *Falta el de otra cuenta*';
             // Del segundo en adelante, corto: lo del código y no iniciar sesión ya se dijo.
@@ -425,7 +443,7 @@ const T = {
                 `📩 Cuando entremos, Supercell te enviará *un código a ese correo*: escríbelo aquí apenas te llegue (si recibes varios, el último).\n\n⚠️ Hasta que te avisemos, *no inicies sesión* en ${GAMES[kind]}.`;
             return `🔒 *Recibimos ${lack && its ? its : 'tu acceso'}* de forma segura.` +
                 (lack ? `${lack}: ${a.left > 1 ? 'envíalos' : 'envíalo'} con el botón verde «Enviar acceso de forma segura».` : ` ${off ? say.ES(off, '', 'empezamos con tu pedido') : '¡Ya estamos con tu pedido!'}`) + '\n\n' +
-                `📩 Si ${pick(CODE_FROM.ES, kind)} te envía *un código de verificación* a tu correo o celular, escríbelo aquí.\n\n` +
+                `📩 Si ${codeFrom('ES', kind, via)} te envía *un código de verificación* a tu correo o celular, escríbelo aquí.\n\n` +
                 `⚠️ Mientras tanto, *no inicies sesión* en ${pick(GAME.ES, kind, games)} ni cambies tu contraseña hasta que te avisemos.`;
         },
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, codeNow, invite, linkAbove }) => clubCode && codeNow
@@ -460,7 +478,7 @@ const T = {
             (giftAuto ? (off ? `🌙 We're closed right now: we'll check it ${bold(off.when)} and let you know right here.` : "We're checking it and we'll let you know right here.") + GIFT_MEANWHILE.EN
                 : off ? `🌙 We're closed right now: we'll check it ${bold(off.when)} and let you know right here.\n\n_${off.joke}_`
                 : "We're checking it and will let you know right here. _You don't need to do anything else for now._"),
-        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo, giftAuto }) => club
+        confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo, giftAuto, via }) => club
             ? `${PAID.EN} Now choose how you want to activate your Fortnite Crew:\n\n` +
               "🎟️ *Activate it yourself:* we send you a code and you redeem it at kidstoreperu.net. You don't need to give us your account.\n" +
               '🔐 *Let us activate it:* send us your Epic Games account access with the secure button.\n\n' +
@@ -495,20 +513,20 @@ const T = {
               `👉 Not friends with us yet? Add several of our bots: *${FIRST_BOT} to ${LAST_BOT}*.\n\n` +
               `Epic requires *48 h of friendship*. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${bold(off.when)}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
               (rest ? "\n\n_The rest of your order goes separately: we'll let you know here._" : '')
-            : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${codeLogin(kind) ? SAFE_CODE.EN : SAFE.EN}`,
+            : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${safe(kind, 'EN', via)}`,
         club_code: ({ off }) =>
             "🎟️ *Great!* We're getting your Fortnite Crew code ready.\n\n" +
             (off ? `🌙 We're closed right now: we'll send it ${bold(off.when)}, as soon as we open. It will arrive *in this chat*`
                 : 'It will arrive *in this chat* in a few minutes') + ", with a button to redeem it. We'll also let you know by email.\n\n_If you change your mind, you can pick the other option on this page._",
-        club_access: () =>
-            `🔐 *Great!* To activate your Fortnite Crew we need to log in to ${account(ACCOUNT.EN.access)}.\n\n${SAFE.EN}`,
+        club_access: ({ via }) =>
+            `🔐 *Great!* To activate your Fortnite Crew we need to log in to ${account(ACCOUNT.EN.access)}.\n\n${safeMail('EN', via)}`,
         via_account: ({ some, already }) =>
             (some ? "🔁 Some of your Robux already reached your account, but *we couldn't send the rest* to your username. We'll load what's missing"
                 : "🔁 *We couldn't send the Robux to your username.* We'll load them") + ` by logging in to ${ACCOUNT.EN.roblox}, *at the same price*.\n\n` +
             (already ? "If you already sent us the access to that account, you don't need to do anything else. If not yet:\n\n" : '') +
             `${SAFE.EN}\n\n` +
             (some ? 'Would you rather get your money back for what\'s missing?' : 'Would you rather get your money back?') + ' Message us right here.',
-        access: ({ kind, games, off, access: a }) => {
+        access: ({ kind, games, off, via, access: a }) => {
             const its = a?.got.length ? `the access for ${accountNames(a.got, 'EN')}` : '';
             const lack = !a?.left ? '' : a.open.length ? ` We still need the ${a.left > 1 ? 'ones' : 'one'} for ${bold(accountNames(a.open, 'EN'))}` : a.left > 1 ? ` *We still need ${a.left} more*` : ' *We still need the one for another account*';
             if (a && !a.first) return `🔒 We ${a.news ? (its ? `also received ${its}` : 'received another access') : `received ${its || 'your access'} again`}.` +
@@ -517,7 +535,7 @@ const T = {
                 `📩 When we sign in, Supercell will send *a code to that email*: type it here as soon as you get it (if you get several, the last one).\n\n⚠️ Please *don't log in* to ${GAMES[kind]} until we tell you.`;
             return `🔒 *We received ${lack && its ? its : 'your access'}* securely.` +
                 (lack ? `${lack}: send ${a.left > 1 ? 'them' : 'it'} with the green "Send access securely" button.` : ` ${off ? say.EN(off, '', "we'll start on your order") : "We're on it!"}`) + '\n\n' +
-                `📩 If ${pick(CODE_FROM.EN, kind)} sends *a verification code* to your email or phone, type it here.\n\n` +
+                `📩 If ${codeFrom('EN', kind, via)} sends *a verification code* to your email or phone, type it here.\n\n` +
                 `⚠️ Meanwhile, please *don't log in* to ${pick(GAME.EN, kind, games)} or change your password until we tell you.`;
         },
         delivered: ({ name, kind, mode, group, items, rest, shot, clubCode, codeNow, invite, linkAbove }) => clubCode && codeNow
@@ -557,7 +575,7 @@ const T = {
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false, giftAuto = false, codeNow = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false, giftAuto = false, via = '', codeNow = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -566,7 +584,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     const text = tpl({ name: lit(firstName(name)), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
         epicId: lit(String(epicId || '').trim().slice(0, 40)), uid: lit(String(uid || '').trim().slice(0, 40)),
-        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove, giftAuto, codeNow });
+        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove, giftAuto, via, codeNow });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
     const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m === 'key' && linkAbove ? 'keyAbove' : m] ?? EXTRA[L][key]?.[m]).filter(Boolean);
     return extra.reduce((t, e) => withLine(t, e, L), text);
@@ -618,7 +636,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
                 COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'details', oi.details) ORDER BY oi.id)
                          FILTER (WHERE oi.details IS NOT NULL), '[]') AS details,
-                COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'qty', oi.quantity, 'server', oi.details->>'server') ORDER BY oi.id) FILTER (WHERE oi.id IS NOT NULL), '[]') AS names
+                COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'qty', oi.quantity, 'server', oi.details->>'server', 'platform', oi.details->>'platform') ORDER BY oi.id) FILTER (WHERE oi.id IS NOT NULL), '[]') AS names
            FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
           WHERE o.id = $1
           GROUP BY o.id`,
@@ -654,6 +672,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     const giftAuto = (key === 'received' || key === 'confirmed') && o.products.some(isGift) && await giftsGoAlone(orderId, db);
     let text = autoText(key, {
         giftAuto,
+        via: accounts.length === 1 && accounts[0].via ? PLATFORM_LABELS[accounts[0].via] : '',
         lang: o.lang === 'EN' ? 'EN' : 'ES',
         name: o.name,
         orderId: o.order_id,

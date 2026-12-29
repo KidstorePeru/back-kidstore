@@ -12,6 +12,7 @@ import { ACCESS_TTL_HOURS } from './accessVault.js';
 import { plainChat } from './chatFormat.js';
 import { cleanLine } from './cleanText.js';
 import { CLUB_CODE_PRODUCT, deliveryKind, gameOf, needsAccess } from './paymentProof.js';
+import { PLATFORM_LABELS, platformId, signsInWith } from './signIn.js';
 
 export const MAX_TEXT = 1000;
 // Cada lado tiene su propio tope: un cliente que llena el chat no deja al equipo sin poder responderle.
@@ -160,9 +161,9 @@ export async function messageByClientId(orderId, clientId) {
     return r.rows[0] ? Number(r.rows[0].id) : null;
 }
 
-/** Productos del pedido, con su nombre y el servidor que eligió (si lo pide). */
+/** Productos del pedido, con su nombre, el servidor que eligió y con qué inicia sesión (si lo piden). */
 export async function orderItems(orderId, db = pool) {
-    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
+    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server, details->>'platform' AS platform, order_items.id AS item FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
     return r.rows;
 }
 /** Solo sus códigos (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
@@ -176,14 +177,22 @@ const accountKey = (item) => `${gameOf(item.id) || 'fortnite'}${accountServer(it
 /** Nombre con el que se anota de qué producto es un acceso: «1.380 RP», y en League of Legends «1.380 RP · LAN». */
 const accountLabel = (item) => { const name = cleanLine(item.name, 80), server = accountServer(item); return name && server ? `${name} · ${server}` : name; };
 
+/** El Club vía Xbox se activa entrando con la cuenta de Xbox: no vale otra. */
+export const onlyXbox = (a) => a.ids.includes('club-xbox');
+
+/** ¿Lo que mandó el navegador es de esta cuenta? («lol-1380-rp@LAN» si es de un servidor) */
+export const refersTo = (a, refs) => a.ids.some((id) => refs.includes(a.server ? `${id}@${a.server}` : id));
+
 /**
  * Cuentas que pide el pedido: una por juego (en League of Legends, una por servidor), no por producto ni por unidad. Los
  * regalos de Fortnite y lo que se entrega sin acceso no piden ninguna. Igual en el front: components/orders/access.ts.
- * @param {{ id: string, name: string, server?: string | null }[]} items
- * @returns {{ game: string, server?: string, ids: string[], names: string[] }[]}
+ * `via`: con qué inicia sesión, si ya lo dijo («google») y no dijo cosas distintas en dos productos. Con el Club vía Xbox
+ * siempre es la de Xbox, aunque lleve también pavos.
+ * @param {{ id: string, name: string, server?: string | null, platform?: string | null }[]} items
+ * @returns {{ game: string, server?: string, ids: string[], names: string[], via?: string }[]}
  */
 export function accountsOf(items) {
-    const out = new Map();
+    const out = new Map(), said = new Map();
     for (const item of items) {
         const { id } = item;
         if (!needsAccess(deliveryKind([id]))) continue;
@@ -192,6 +201,13 @@ export function accountsOf(items) {
         const a = out.get(key), label = accountLabel(item);
         if (!a.ids.includes(id)) a.ids.push(id);
         if (label && !a.names.includes(label)) a.names.push(label);
+        const via = platformId(item.platform);
+        if (signsInWith(a.game, via)) said.set(key, (said.get(key) ?? new Set()).add(via));
+    }
+    for (const [key, a] of out) {
+        const ways = said.get(key);
+        if (onlyXbox(a)) a.via = 'xbox';
+        else if (ways?.size === 1) [a.via] = ways;
     }
     return [...out.values()];
 }
@@ -219,8 +235,9 @@ export function accountsLeft(accounts, sent, { moved = 0, clubCode = false } = {
  * @returns {Promise<{ id: number, items: string[], got: string[][], first: boolean, news: boolean, left: number, open: string[][] }>}
  *   items: lo que quedó anotado en cada mensaje; got y open: productos de cada cuenta que llegó y que falta (open vacío
  *   si no se sabe cuál); first: no había ninguno; news: es de una cuenta que faltaba
+ * `platform`: con qué inicia sesión («google»): queda en sus productos, para que se lea en el pedido.
  */
-export const addAccess = (orderId, secret, productIds = [], db = pool) => withLockedOrder(orderId, db, async (client) => {
+export const addAccess = (orderId, secret, productIds = [], db = pool, platform = '') => withLockedOrder(orderId, db, async (client) => {
     const products = await orderItems(orderId, client), accounts = accountsOf(products);
     const ref = (p) => (accountServer(p) ? `${p.id}@${accountServer(p)}` : p.id), sentFor = products.filter((p) => productIds.includes(ref(p)));
     const forAccounts = accounts.filter((a) => sentFor.some((p) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '')));
@@ -239,10 +256,26 @@ export const addAccess = (orderId, secret, productIds = [], db = pool) => withLo
         const id = await addMessage(orderId, { sender: 'customer', kind: 'access', secret, meta: item ? { item } : null }, client);
         added.push({ id, item });
     }
+    if (platform) await saveSignIn(client, orderId, products, forAccounts.length ? forAccounts : accounts, platform);
     const now = accountsLeft(accounts, [...sent, ...added], o);
     return { id: added.at(-1).id, items, got: forAccounts.map((a) => a.names), first: !sent.length, news: now.left < before.left,
         left: now.left, open: now.left === now.open.length ? now.open.map((a) => a.names) : [] };
 });
+
+/** Anota con qué inicia sesión en los productos de esas cuentas y en los datos generales del pedido (el primero que lo dice,
+ *  como al comprar; los regalos de la tienda no cuentan: ahí es de dónde es su usuario). */
+async function saveSignIn(client, orderId, products, accounts, platform) {
+    const mine = products.filter((p) => accounts.some((a) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '') && signsInWith(a.game, platform) && (platform === 'xbox' || !onlyXbox(a))));
+    if (!mine.length) return;
+    await client.query(
+        `UPDATE order_items SET details = (CASE WHEN jsonb_typeof(details) = 'object' THEN details ELSE '{}'::jsonb END) || jsonb_build_object('platform', $2::text)
+          WHERE id = ANY($1)`, [mine.map((p) => p.item), PLATFORM_LABELS[platform]]);
+    await client.query(
+        `UPDATE orders SET form_data = COALESCE(form_data, '{}'::jsonb) || jsonb_build_object('platform', f.platform)
+           FROM (SELECT details->>'platform' AS platform FROM order_items
+                  WHERE order_id = $1 AND product_id NOT LIKE 'v2:/%' AND details->>'platform' <> '' ORDER BY id LIMIT 1) f
+          WHERE orders.id = $1`, [orderId]);
+}
 
 /** ¿Ese lado llegó a su tope de mensajes en el pedido? */
 export async function chatFull(orderId, sender) {

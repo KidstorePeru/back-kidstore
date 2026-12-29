@@ -7,7 +7,7 @@ import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof, proofHash } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import {
-    addAccess, addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, orderProductIds,
+    addAccess, addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, accountsOf, onlyXbox, orderItems, refersTo, orderProductIds,
     hasOpenProblem, MAX_TEXT,
 } from '../lib/chat.js';
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
@@ -19,6 +19,7 @@ import { addAutoMessage } from '../lib/chatAuto.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
 import { moveToAccount } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
+import { PLATFORM_LABELS, SIGN_IN, loginKind, loginOk, signsInWith } from '../lib/signIn.js';
 import { adminTexts } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
 import { giftForCustomer } from '../lib/gifts.js';
@@ -462,7 +463,7 @@ export const customerAccessController = async (req, res) => {
             return res.status(409).json({ success: false, error: 'En este momento no necesitamos el acceso a tu cuenta.' });
         }
         // Los pases se envían como regalo y Marvel Rivals se recarga por UID: nunca pedimos la contraseña.
-        const products = await orderProductIds(order.id), kind = deliveryKind(products);
+        const rows = await orderItems(order.id), products = rows.map((i) => i.id), kind = deliveryKind(products);
         if (!needsAccess(kind)) {
             return res.status(409).json({ success: false, error: kind === 'gift'
                 ? 'Tu pedido se entrega como regalo: no necesitamos tu contraseña.'
@@ -472,16 +473,27 @@ export const customerAccessController = async (req, res) => {
         const login = cleanLine(req.body?.login, 201);
         const refs = Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : [];
         // Con Supercell ID se entra con un código: solo el correo. Aunque el navegador mande una contraseña, no se guarda.
-        const asked = products.filter((id) => needsAccess(deliveryKind([id])));
-        const mine = asked.filter((id) => refs.some((r) => r === id || (typeof r === 'string' && r.startsWith(`${id}@`))));
-        const byCode = (mine.length ? mine : asked).every((id) => codeLogin(gameOf(id)));
+        const accounts = accountsOf(rows), mine = accounts.filter((a) => refersTo(a, refs)), target = mine.length ? mine : accounts;
+        const byCode = target.length > 0 && target.every((a) => codeLogin(a.game));
+        // Con qué inicia sesión: lo que manda ahora o, si no lo dice (una página abierta desde antes), lo que eligió al comprar.
+        const via = target.map((a) => ({ game: a.game, platform: !onlyXbox(a) && signsInWith(a.game, req.body?.platform) ? req.body.platform : a.via }));
+        const kinds = new Set(via.map((v) => loginKind(v.game, v.platform)));
+        const mail = kinds.size === 1 && kinds.has('email'), phone = !mail && kinds.size > 0 && [...kinds].every((k) => k === 'email' || k === 'phone');
+        // Una página de antes no deja elegirlo: con Steam o el celular de Facebook no podría enviar su acceso.
+        const old = via.some((v) => !v.platform && SIGN_IN[v.game]) ? ' Si entras con Steam o con tu celular de Facebook, actualiza esta página para elegirlo.' : '';
         const password = !byCode && typeof req.body?.password === 'string' ? req.body.password : '';
         if (byCode && (login.length > 200 || !EMAIL_RE.test(login))) return res.status(400).json({ success: false, error: 'Escribe el correo de tu Supercell ID.' });
-        if (!login || login.length > 200) return res.status(400).json({ success: false, error: 'Escribe el correo o usuario de tu cuenta.' });
+        if (!login || login.length > 200) return res.status(400).json({ success: false, error: mail ? 'Escribe el correo de tu cuenta.' : 'Escribe el correo o usuario de tu cuenta.' });
+        // Con el nombre de usuario no se puede entrar a Epic Games, Xbox, PlayStation, Google…
+        // La página de antes, en inglés, no muestra este aviso (solo «Couldn't send»): ahí se acepta como hasta ahora.
+        const strict = typeof req.body?.platform === 'string' || order.lang !== 'EN';
+        if (strict && mail && !loginOk('email', login)) return res.status(400).json({ success: false, error: 'Escribe el correo de tu cuenta, no tu usuario: sin el correo no podemos entrar.' + old });
+        if (strict && phone && !loginOk('phone', login)) return res.status(400).json({ success: false, error: 'Escribe el correo o el celular de tu cuenta, no tu usuario.' });
         if (!byCode && !password || password.length > 200) return res.status(400).json({ success: false, error: 'Escribe la contraseña de tu cuenta.' });
         if (await isFull(res, order, 'customer')) return;
         // Para qué productos es: el navegador manda sus códigos; el nombre sale siempre de la base.
-        const access = await addAccess(order.id, sealAccess({ login, password }), refs);
+        const same = new Set(via.map((v) => v.platform)).size === 1 ? PLATFORM_LABELS[via[0].platform] : undefined;
+        const access = await addAccess(order.id, sealAccess({ login, password, ...(same ? { platform: same } : {}) }), refs, pool, typeof req.body?.platform === 'string' ? req.body.platform : '');
         await addAutoMessage(order.id, 'access', pool, { access }).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.status(201).json({ success: true, id: access.id, items: access.items });

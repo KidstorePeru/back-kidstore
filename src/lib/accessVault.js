@@ -31,7 +31,7 @@ export function sealAccess(data) {
     return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
 }
 
-/** @returns {{ login: string, password: string } | null} */
+/** `platform`: con qué inicia sesión («Google»), si lo dijo. @returns {{ login: string, password: string, platform?: string } | null} */
 export function openAccess(sealed) {
     const k = key();
     if (!k || !sealed) return null;
@@ -41,7 +41,7 @@ export function openAccess(sealed) {
         decipher.setAuthTag(buf.subarray(12, 28));
         const out = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString('utf8');
         const data = JSON.parse(out);
-        return { login: String(data.login || ''), password: String(data.password || '') };
+        return { login: String(data.login || ''), password: String(data.password || ''), ...(data.platform ? { platform: String(data.platform) } : {}) };
     } catch {
         return null;
     }

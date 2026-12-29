@@ -150,3 +150,21 @@ test('pago confirmado de LAN y LAS: el chat avisa que son dos cuentas', async ()
         assert.doesNotMatch(await said('confirmed', [rp('LAN'), rp('LAN', 'lol-575-rp', '575 RP')], { lang }), two);
     }
 });
+
+test('el mensaje que pide el acceso dice lo mismo que el formulario, según con qué inicia sesión', async () => {
+    const { autoText } = await import('../src/lib/chatAuto.js');
+    const ask = (kind, via, lang = 'ES') => autoText('confirmed', { kind, via, lang, name: 'Ana', orderId: '1' });
+    for (const kind of ['access', 'rocketleague']) {
+        assert.match(ask(kind, ''), /elige con qué inicias sesión y escribe \*tu correo\* y tu contraseña/);
+        assert.match(ask(kind, 'Google'), /segura»\* y escribe \*el correo de tu cuenta de Google\* y tu contraseña/);
+        assert.match(ask(kind, 'Steam'), /y escribe \*tu usuario de Steam\* y/);
+        assert.match(ask(kind, 'Facebook'), /y escribe \*tu correo o celular de Facebook\* y/);
+        assert.match(ask(kind, 'LEGO'), /y escribe \*tu correo o usuario de LEGO\* y/);
+        assert.match(ask(kind, 'Steam', 'EN'), /button and enter \*your Steam username\* and password/);
+        assert.match(ask(kind, '', 'EN'), /choose how you sign in and enter \*your email\* and password/);
+    }
+    assert.match(ask('xbox', ''), /segura»\* y escribe \*el correo de tu cuenta de Xbox\*/);
+    assert.doesNotMatch(ask('xbox', 'Xbox'), /elige con qué/);
+    assert.match(autoText('club_access', { lang: 'ES' }), /elige con qué inicias sesión y escribe \*tu correo\*/);
+    assert.doesNotMatch(ask('genshin', ''), /con qué inicias|tu correo/);
+});

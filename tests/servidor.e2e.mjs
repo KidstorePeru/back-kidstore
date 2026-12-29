@@ -685,6 +685,77 @@ test('acceso a la cuenta: en Brawl Stars basta el correo y una contraseña nunca
     assert.deepEqual(await opened(mix, b.id), ['diego_1', 'LaDeRiot1']);
 });
 
+test('acceso a la cuenta: en Fortnite va el correo (no el usuario) y queda con qué inicia sesión', async () => {
+    const CLUB = { id: 'club-turquia', name: 'Club de Fortnite · Global', price: 19.9, quantity: 1 }, PAVOS = { id: 'pavos-800', name: '800 V-Bucks', price: 22.9, quantity: 1 };
+    const REGALO = { id: 'v2:/' + 'a'.repeat(64), name: 'Kim K festiva', price: 10, quantity: 1, details: { gameName: 'Ana', platform: 'Xbox' } }, RP = { id: 'lol-575-rp', name: '575 RP', price: 19.9, quantity: 1, details: { server: 'LAN', platform: 'Riot' } };
+    const start = async (items, formData) => { const o = await buy({ total: items.reduce((n, i) => n + i.price, 0), items, ...(formData ? { formData } : {}) }); await setStatus(o.dbId, 'processing'); return o; };
+    const send = (o, login, extra = {}) => post(`/orders/track/${o.token}/access`, { login, password: 'LaDeEpic1', ...extra });
+    const opened = async (o, id) => (await call(`/admin/orders/${o.dbId}/messages/${id}/access`, { admin: true })).access;
+    const saved = async (o) => (await pool.query("SELECT product_id AS id, details->>'platform' AS platform FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [o.dbId])).rows.map((r) => r.platform);
+    const general = async (o) => (await one("SELECT form_data->>'platform' AS p FROM orders WHERE id = $1", [o.dbId])).p;
+
+    const club = await start([CLUB]);
+    for (const [login, platform] of [['mi_usuario', undefined], ['mi_usuario', 'epic'], ['mi_usuario', 'google'], ['999888777', 'xbox'], ['ana@', 'playstation'], ['mi_usuario', 'inventada']]) {
+        const r = await send(club, login, { platform, items: [CLUB.id] });
+        assert.equal(r.status, 400, `${login} ${platform}`);
+        assert.match(r.error, /Escribe el correo de tu cuenta, no tu usuario/);
+    }
+    assert.match((await send(club, 'mi_usuario', { platform: 'facebook', items: [CLUB.id] })).error, /correo o el celular/);
+    assert.deepEqual([await saved(club), await general(club)], [[null], null], 'un intento fallido no cambia nada');
+
+    const a = await send(club, 'ana@example.com', { platform: 'google', items: [CLUB.id] });
+    assert.equal(a.status, 201, a.error);
+    assert.deepEqual(await opened(club, a.id), { login: 'ana@example.com', password: 'LaDeEpic1', platform: 'Google' });
+    assert.deepEqual([await saved(club), await general(club)], [['Google'], 'Google']);
+    assert.match((await call(`/orders/track/${club.token}/messages`)).messages.at(-1).text, /Si Google o Epic Games te envía un código de verificación/);
+    // El cliente lo ve en su pedido, y el panel en la lista; el acceso no sale en ninguno.
+    const track = await call(`/orders/track/${club.token}`);
+    assert.deepEqual([track.order.items[0].details, track.order.platform], [{ platform: 'Google' }, 'Google']);
+    assert.equal((await listed(club.dbId)).items[0].details.platform, 'Google');
+    assert.doesNotMatch(JSON.stringify([track, await listed(club.dbId), await call(`/orders/track/${club.token}/messages`)]), /ana@example\.com|LaDeEpic1/);
+    // Se equivocó: lo vuelve a mandar y manda lo último.
+    const b = await send(club, 'mi_steam', { platform: 'steam', items: [CLUB.id] });
+    assert.deepEqual([b.status, (await opened(club, b.id)).platform, await saved(club), await general(club)], [201, 'Steam', ['Steam'], 'Steam']);
+
+    // Una página abierta desde antes no dice con qué: vale lo que eligió al comprar, y no se borra.
+    const old = await start([{ ...PAVOS, details: { platform: 'Steam' } }]);
+    assert.equal((await send(old, 'mi_steam')).status, 201);
+    assert.deepEqual(await saved(old), ['Steam']);
+    const oldEpic = await start([{ ...PAVOS, details: { platform: 'Epic Games' } }]);
+    assert.equal((await send(oldEpic, 'mi_usuario')).status, 400);
+    assert.equal((await send(oldEpic, 'ana@example.com')).status, 201);
+    // Esa página nombra solo el primer producto de la cuenta: lo que dijo en el otro también cuenta.
+    const oldTwo = await start([CLUB, { ...PAVOS, details: { platform: 'Steam' } }]);
+    assert.equal((await send(oldTwo, 'mi_steam', { items: [CLUB.id] })).status, 201);
+    // Y si no hay forma de saberlo, se le dice cómo elegirlo.
+    const oldClub = await start([CLUB]);
+    assert.match((await send(oldClub, 'mi_steam', { items: [CLUB.id] })).error, /no tu usuario.*Si entras con Steam o con tu celular de Facebook, actualiza esta página/);
+    assert.doesNotMatch((await send(oldClub, 'mi_usuario', { items: [CLUB.id], platform: 'epic' })).error, /actualiza/);
+
+    // La página de antes en inglés no enseña el motivo: ahí se acepta como hasta ahora. La nueva sí lo exige.
+    const english = await start([CLUB]);
+    await pool.query("UPDATE orders SET lang = 'EN' WHERE id = $1", [english.dbId]);
+    assert.equal((await send(english, 'mi_usuario', { items: [CLUB.id], platform: 'epic' })).status, 400);
+    assert.equal((await send(english, 'mi_usuario', { items: [CLUB.id] })).status, 201);
+
+    // El Club vía Xbox siempre va con la cuenta de Xbox, aunque lleve pavos o el navegador diga otra cosa.
+    const xbox = await start([{ id: 'club-xbox', name: 'Club · Vía Xbox', price: 19.9, quantity: 1, details: { platform: 'Xbox' } }, { ...PAVOS, details: { platform: 'Epic Games' } }]);
+    const x1 = await send(xbox, 'ana@example.com', { platform: 'epic', items: ['club-xbox'] });
+    assert.deepEqual([x1.status, (await opened(xbox, x1.id)).platform, await saved(xbox)], [201, 'Xbox', ['Xbox', 'Epic Games']]);
+    assert.equal((await send(xbox, 'ana@example.com', { platform: 'xbox', items: ['club-xbox'] })).status, 201);
+    assert.deepEqual([await saved(xbox), await general(xbox)], [['Xbox', 'Xbox'], 'Xbox']);
+
+    // Varias cuentas: solo cambia la suya, y nunca la del regalo (ahí es de dónde es ese usuario).
+    const mix = await start([REGALO, { ...PAVOS, details: { platform: 'Epic Games' } }, RP, CLUB], { platform: 'Epic Games' });
+    assert.equal((await send(mix, 'ana@example.com', { platform: 'apple', items: [PAVOS.id] })).status, 201);
+    assert.deepEqual([await saved(mix), await general(mix)], [['Xbox', 'Apple', 'Riot', 'Apple'], 'Apple']);
+    assert.equal((await send(mix, 'ana_riot', { platform: 'riot', items: ['lol-575-rp@LAN'] })).status, 201);
+    assert.deepEqual([await saved(mix), await general(mix)], [['Xbox', 'Apple', 'Riot', 'Apple'], 'Apple']);
+    // Algo que ese juego no ofrece no se guarda.
+    assert.equal((await send(mix, 'ana_riot', { platform: 'steam', items: ['lol-575-rp@LAN'] })).status, 201);
+    assert.deepEqual(await saved(mix), ['Xbox', 'Apple', 'Riot', 'Apple']);
+});
+
 test('reembolso: el monto se redondea antes de mirarlo (0.004 quedaba como reembolsado por 0.00)', async () => {
     const o = await buy();
     await setStatus(o.dbId, 'processing');
