@@ -20,7 +20,7 @@ const FIXED = {
     'pase-og': ['Pase OG', 'OG Pass'],
     'pase-musical': ['Pase Musical', 'Music Pass'],
     'pase-lego': ['Pase de LEGO', 'LEGO Pass'],
-    'regalo-estelacornio': ['Regalo de Estelacornio', 'Starhorn Gift'],
+    'regalo-estelacornio': ['Regalo de Estelacornio', "Stellacorn's Gift"],
     'bendicion-celestial': ['Bendición Celestial', 'Celestial Blessing'],
     'pase-go-deluxe': ['Pase de GO Deluxe', 'GO Deluxe Pass'],
     'pase-go-deluxe-plus': ['Pase de GO Deluxe + 10 niveles', 'GO Deluxe Pass + 10 levels'],

@@ -128,7 +128,8 @@ const NITRO = {
         rules: '⚠️ *Importante:*\n' +
             '• *El link vale 24 horas:* actívalo apenas lo recibas.\n' +
             '• Tu cuenta debe tener *al menos 1 mes* de creada y nunca haber tenido una suscripción activa de Nitro.\n' +
-            '• Solo se puede activar *una vez* por dirección IP o método de pago.',
+            '• Solo se puede activar *una vez* por dirección IP o método de pago.\n' +
+            '• Al terminar los 3 meses, *Discord lo renueva a su precio normal*. Si no quieres seguir, cancela antes en Ajustes de Discord.',
     },
     EN: {
         steps: '📋 *How to activate it:*\n' +
@@ -138,7 +139,8 @@ const NITRO = {
         rules: '⚠️ *Important:*\n' +
             '• *The link is valid for 24 hours:* activate it as soon as you get it.\n' +
             '• Your account must be *at least 1 month* old and must never have had an active Nitro subscription.\n' +
-            '• It can only be activated *once* per IP address or payment method.',
+            '• It can only be activated *once* per IP address or payment method.\n' +
+            "• When the 3 months end, *Discord renews it at its regular price*. If you don't want to continue, cancel before then in Discord Settings.",
     },
 };
 
