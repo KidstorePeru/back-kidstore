@@ -6,6 +6,7 @@
 // vive en el servidor, nunca en la base de datos). Al cambiarla se pierden los accesos que aún
 // no se han borrado (máximo 24 h). Y OJO: sin BACKUP_KEY, de esa misma variable sale también la clave
 // de los respaldos (lib/backupFile.js): cambia el código de recuperación y hay que guardar el nuevo.
+// Con la misma clave va el enlace del QR de TikTok (lib/tiktokSteps.js), que se borra a los segundos.
 import crypto from 'node:crypto';
 
 export const ACCESS_TTL_HOURS = 24;
@@ -21,7 +22,7 @@ function key() {
 
 export const vaultReady = () => key() !== null;
 
-/** @param {{ login: string, password: string }} data */
+/** @param {Record<string, string>} data { login, password } o { url } */
 export function sealAccess(data) {
     const k = key();
     if (!k) throw new Error('Cifrado no configurado.');
@@ -31,8 +32,8 @@ export function sealAccess(data) {
     return Buffer.concat([iv, cipher.getAuthTag(), enc]).toString('base64');
 }
 
-/** `platform`: con qué inicia sesión («Google»), si lo dijo. @returns {{ login: string, password: string, platform?: string } | null} */
-export function openAccess(sealed) {
+/** Lo que se cifró con sealAccess, o null si no se puede abrir. */
+export function openSealed(sealed) {
     const k = key();
     if (!k || !sealed) return null;
     try {
@@ -40,9 +41,14 @@ export function openAccess(sealed) {
         const decipher = crypto.createDecipheriv('aes-256-gcm', k, buf.subarray(0, 12));
         decipher.setAuthTag(buf.subarray(12, 28));
         const out = Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString('utf8');
-        const data = JSON.parse(out);
-        return { login: String(data.login || ''), password: String(data.password || ''), ...(data.platform ? { platform: String(data.platform) } : {}) };
+        return JSON.parse(out);
     } catch {
         return null;
     }
+}
+
+/** `platform`: con qué inicia sesión («Google»), si lo dijo. @returns {{ login: string, password: string, platform?: string } | null} */
+export function openAccess(sealed) {
+    const data = openSealed(sealed);
+    return data && { login: String(data.login || ''), password: String(data.password || ''), ...(data.platform ? { platform: String(data.platform) } : {}) };
 }

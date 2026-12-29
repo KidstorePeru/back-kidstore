@@ -3,6 +3,7 @@
 import pool from '../db.js';
 import { getObject, putObject, deleteObject } from '../lib/storage.js';
 import { rowId } from '../lib/ids.js';
+import { plain } from '../lib/links.js';
 import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof, proofHash } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
@@ -11,7 +12,7 @@ import {
     hasOpenProblem, MAX_TEXT,
 } from '../lib/chat.js';
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
-import { notifyCustomer } from '../lib/chatNotice.js';
+import { notifyCustomer, notifyQrAgain } from '../lib/chatNotice.js';
 import { CLUB_CODE_PRODUCT, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, gameOf, needsAccess, orderGroup } from '../lib/paymentProof.js';
 import { CLUB_CHOICES, clubCodesLeft, clubCodeText, clubCodeUsed, clubState, parseClubCode } from '../lib/club.js';
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
@@ -20,8 +21,10 @@ import { applyOrderStatus } from '../lib/orderStatus.js';
 import { moveToAccount } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { PLATFORM_LABELS, SIGN_IN, loginKind, loginOk, signsInWith } from '../lib/signIn.js';
-import { adminTexts } from '../lib/push.js';
+import { adminTexts, customerTexts, pushToOrder } from '../lib/push.js';
 import { alertAdmins } from '../lib/adminAlert.js';
+import { hasQrLink, looksLikeCode, looksLikePassword, qrLook, tiktokOtp, tiktokCoins, tiktokQrUrl, tiktokUser, tiktokVia } from '../lib/tiktok.js';
+import { anyLiveOtp, customerOtp, customerStep, fixUser, liveOtp, liveQr, teamStep, tiktokState, TIKTOK_CLOSE } from '../lib/tiktokSteps.js';
 import { giftForCustomer } from '../lib/gifts.js';
 import { giftsOn, isGift } from '../lib/giftRules.js';
 import { publicName } from '../lib/reviewCheck.js';
@@ -188,6 +191,7 @@ async function readChat(req, res, load, viewer) {
         const base = {
             success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), modes: directModes(products), group: orderGroup(products),
             club: await clubState(order.id, products), // Club de Fortnite Global: código o su cuenta (null si no lo lleva)
+            tiktok: products.some(tiktokCoins) ? await tiktokState(order.id) : null, // en qué va su QR (nunca el enlace)
             ...(await deliveryState(order)),
             ...(viewer === 'customer' && ACCESS_STATUSES.includes(order.status) && products.some(isGift) ? await giftState(order) : {}),
             canReopen: canReopen(order), // dijo «ya lo recibí» y aún puede deshacerlo
@@ -260,6 +264,26 @@ async function codeResult(order) {
 /** El navegador repitió un envío que sí había llegado (se cortó la respuesta): se le devuelve el mismo mensaje. */
 const repeated = (res, id, extra = {}) => { res.status(200).json({ success: true, id, duplicate: true, ...extra }); return null; };
 
+const NO_CODES = {
+    ES: 'No lo enviamos: parece un código, y los códigos no van en el chat. Si TikTok te mandó uno, guárdalo: en esta página te saldrá dónde escribirlo. Si es el número de operación de tu pago, escribe «operación» delante.',
+    EN: 'We did not send it: it looks like a code, and codes do not go in the chat. If TikTok sent you one, keep it: this page will show you where to type it. If it is your payment’s operation number, write “operation” before it.',
+};
+/** Con la casilla del código a la vista. */
+const CODE_BOX = {
+    ES: 'No lo enviamos: tu código no va en el chat. Escríbelo en la casilla «Código de TikTok» de esta página.',
+    EN: 'We did not send it: your code does not go in the chat. Type it in the “TikTok code” box on this page.',
+};
+/** En esos pasos también lo parece uno con letras («A7K2QD») o cualquier número de 4 a 8 cifras. Fuera de ellos puede ser su usuario, sus monedas o una operación. */
+const BARE_CODE = /^(?:(?=\D*\d)[a-z\d]{6}|\d{4,8})$/i;
+/** Seis cifras seguidas dentro de una frase («ya está, es 482913»): con un pedido de TikTok en marcha es el código. No lo son las
+ *  monedas, el número del pedido, su usuario ni el de una operación. */
+const LOOSE_CODE = /(?<![\w@./#]|\d[\s.,–—-])\d(?:[\s–—-]?\d){5}(?![\w@]|[\s.,–—-]?\d|\s*(?:monedas|coins))/;
+const NOT_CODE = /operaci|operation|transac|transfer|voucher|yape|plin|pedido|order/;
+const NO_PASSWORDS = {
+    ES: 'No enviamos este mensaje porque parece llevar una contraseña. Para cargar tus monedas nunca la necesitamos: no la compartas con nadie.',
+    EN: 'We did not send this message because it looks like it has a password. We never need it to add your Coins: do not share it with anyone.',
+};
+
 /** Envía el mensaje y responde al navegador. Devuelve null si no hay nada que avisar (ya respondió el error o era repetido). */
 async function sendMessage(req, res, order, sender) {
     const clientId = cleanClientId(req.body?.clientId);
@@ -268,6 +292,30 @@ async function sendMessage(req, res, order, sender) {
     const fmt = sender === 'admin' && req.body?.fmt === true; // con *negrita* y _cursiva_ (un panel abierto desde antes no lo dice)
     if (isBlank(text) && !image) { res.status(400).json({ success: false, error: 'Escribe un mensaje.' }); return null; }
     if (text.length > MAX_TEXT) { res.status(400).json({ success: false, error: `El mensaje es demasiado largo (máx. ${MAX_TEXT} caracteres).` }); return null; }
+    // El enlace de un QR de TikTok abre una cuenta: pegado aquí por error no se guarda, sea el pedido que sea.
+    if (sender === 'admin' && hasQrLink(text)) {
+        res.status(422).json({ success: false, code: 'QR_IN_CHAT', error: 'Ese es el enlace de un QR de TikTok y no se guarda en el chat. Mándalo desde el recuadro de TikTok de su pedido.' });
+        return null;
+    }
+    // Monedas de TikTok: del cliente tampoco se guarda una contraseña, un código ni ese enlace. Ni del equipo, el código que acaba de copiar.
+    if (sender === 'customer') {
+        const password = looksLikePassword(text), never = password || looksLikeCode(text) || hasQrLink(text);
+        const t = plain(text), loose = LOOSE_CODE.test(t) && !NOT_CODE.test(t);
+        if (never || loose || BARE_CODE.test(text.trim())) {
+            const at = await tiktokState(order.id), box = ['code', 'code_sent'].includes(at?.step);
+            if (box || (loose && at) || (never && (await orderProductIds(order.id)).some(tiktokCoins))) {
+                res.status(422).json({ success: false, code: 'NO_CODES', error: (password ? NO_PASSWORDS : at?.step === 'code' ? CODE_BOX : NO_CODES)[order.lang === 'EN' ? 'EN' : 'ES'] });
+                return null;
+            }
+        }
+    } else if (/\d/.test(text)) {
+        // También el de otro pedido: se copia en uno y se pega en el chat equivocado. Con 4 o 5 cifras podría ser un precio.
+        const flat = text.replace(/[\s-]/g, '').toUpperCase();
+        if ((await anyLiveOtp()).some((x) => flat.includes(x.otp) && (x.orderId === order.id || x.otp.length >= 6))) {
+            res.status(422).json({ success: false, code: 'QR_IN_CHAT', error: 'Ese es el código de TikTok del cliente: va en tu ventana de TikTok, no en el chat.' });
+            return null;
+        }
+    }
     if (await isFull(res, order, sender)) return null;
     // Tope de imágenes del cliente por pedido (nadie llena el almacenamiento desde un chat).
     if (image && sender === 'customer') {
@@ -407,6 +455,10 @@ async function sendActivationLink(req, res, order) {
         res.status(400).json({ success: false, error: 'Ese link no es válido: pega el enlace completo (empieza con https://).' });
         return null;
     }
+    if (hasQrLink(url)) { // sirve para entrar a una cuenta de TikTok: a otro cliente no se le manda nunca
+        res.status(422).json({ success: false, code: 'QR_IN_CHAT', error: 'Ese es el enlace de un QR de TikTok, no el link de activación del Nitro.' });
+        return null;
+    }
     if (!usesActivationLink(await orderProductIds(order.id))) {
         res.status(409).json({ success: false, error: 'Este pedido no se entrega con un link de activación.' });
         return null;
@@ -453,6 +505,130 @@ export const customerClubChoiceController = async (req, res) => {
     }
 };
 
+/* ── Monedas de TikTok: el QR que aprueba el cliente (lib/tiktokSteps.js) ──── */
+
+/** Paso que tenía en pantalla quien toca el botón (0 = ninguno). */
+const stepId = (raw) => (Number.isSafeInteger(raw) && raw > 0 ? raw : 0);
+
+export const customerTiktokController = async (req, res) => {
+    try {
+        const action = req.body?.action;
+        if (action !== 'ready' && action !== 'ok' && action !== 'code') return res.status(400).json({ success: false, error: 'Opción no válida.' });
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        const say = (es, en) => (order.lang === 'EN' ? en : es);
+        // El código que le mandó TikTok: no se repite en ninguna respuesta ni registro (`otp`: `code` es siempre el tipo de error).
+        const typed = action === 'code' ? tiktokOtp(req.body.otp) : null;
+        if (action === 'code' && !typed) return res.status(400).json({ success: false, code: 'BAD_CODE', error: say('Eso no parece un código de TikTok. Escribe solo el código del mensaje, no tu contraseña.', 'That doesn’t look like a TikTok code. Type only the code from the message, not your password.') });
+        if (typed && !vaultReady()) return res.status(503).json({ success: false, error: say('Ahora no podemos recibir tu código. Avísanos por el chat.', 'We cannot receive your code right now. Let us know in the chat.') });
+        if (await isFull(res, order, 'customer')) return;
+        const { saved, code, state } = typed ? await customerOtp(order.id, typed, stepId(req.body?.id)) : await customerStep(order.id, action, stepId(req.body?.id));
+        if (code) {
+            return res.status(code === 'TOO_MANY' ? 429 : 409).json({ success: false, code, tiktok: state, error: code === 'OPEN'
+                ? say('Ya entramos a tu cuenta: estamos cargando tus monedas.', 'We are already in your account, adding your coins.')
+                : code === 'CODE_LATE' ? say('Ese código llegó tarde y no lo guardamos. Mira en esta tarjeta qué toca ahora.', 'That code arrived too late and we did not save it. Check this card to see what is next.')
+                : code === 'TOO_MANY' ? say('Enviaste varios códigos seguidos. Espera unos minutos o escríbenos por el chat.', 'You sent several codes in a row. Wait a few minutes or message us in the chat.')
+                : order.status === 'payment_review' ? say('Primero verificamos tu pago: te avisamos aquí.', 'First we verify your payment: we will let you know here.')
+                : typed ? say('Tu pedido ya no está en curso: no guardamos tu código.', 'Your order is no longer in progress: we did not save your code.')
+                : say('Tu pedido ya no está en curso.', 'Your order is no longer in progress.') });
+        }
+        res.json({ success: true, tiktok: state });
+        if (!saved) return;
+        notifyOrder(order.id);
+        const who = { dbId: order.id, orderId: order.order_id, name: order.name };
+        alertAdmins((action === 'ready' ? adminTexts.tiktokReady : typed ? adminTexts.tiktokCode : adminTexts.tiktokOk)(who));
+    } catch (err) {
+        console.error('❌ TikTok (cliente):', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
+    }
+};
+
+/** El enlace del QR, solo mientras vale. */
+export const customerTiktokQrController = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const order = await orderByToken(req.params.token);
+        if (!order) return notFound(res);
+        const qr = await liveQr(order.id);
+        if (!qr) return res.status(410).json({ success: false, error: order.lang === 'EN' ? 'That QR code is no longer valid.' : 'Ese QR ya no vale.' });
+        res.json({ success: true, ...qr });
+    } catch (err) {
+        console.error('❌ TikTok (QR del cliente):', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo cargar el QR. Inténtalo de nuevo.' });
+    }
+};
+
+const TIKTOK_WHY = {
+    CLOSED: 'Este pedido no está en «Pagado · por entregar» o no lleva monedas de TikTok.',
+    STEP_CHANGED: 'Este pedido acaba de cambiar. Mira cómo quedó e inténtalo de nuevo.',
+    NOT_READY: 'El cliente no ha tocado «Estoy listo» en los últimos 15 minutos: un QR ahora se vencería sin que lo vea.',
+    NO_QR_YET: 'Todavía no se le ha mandado un QR en este intento: TikTok no tiene por qué pedirle un código.',
+    CODE_LIMIT: 'Ya le pediste 5 códigos en media hora. Espera un rato: TikTok puede dejar de enviarlos.',
+    TIKTOK_CLOSE,
+};
+export const adminTiktokController = async (req, res) => {
+    try {
+        const { action } = req.body || {};
+        if (!['qr', 'code', 'open', 'again', 'user'].includes(action)) return res.status(400).json({ success: false, error: 'Acción no válida.' });
+        const url = action === 'qr' ? tiktokQrUrl(req.body.url) : null;
+        if (action === 'qr' && !url) {
+            return res.status(400).json({ success: false, code: 'BAD_QR', error: 'Ese no es el QR para iniciar sesión en TikTok. Ábrelo en tiktok.com → Iniciar sesión → Usar código QR y cópialo de nuevo.' });
+        }
+        const via = action === 'code' ? tiktokVia(req.body.via) : null;
+        if (action === 'code' && !via) return res.status(400).json({ success: false, error: 'Falta decir a dónde le mandó TikTok el código.' });
+        const user = action === 'user' ? tiktokUser(req.body.user) : null;
+        if (action === 'user' && !user) return res.status(400).json({ success: false, code: 'BAD_USER', error: 'Ese no es un usuario de TikTok: va sin espacios, solo con letras, números, puntos y guiones bajos.' });
+        if ((url || via) && !vaultReady()) return res.status(503).json({ success: false, error: `El cifrado no está configurado en el servidor: no se puede ${via ? 'pedir el código' : 'enviar el QR'}.` });
+        const order = await orderById(req.params.id);
+        if (!order) return notFound(res);
+        const another = action === 'again' && req.body.other === true; // se abrió otra cuenta
+        const { saved, code, other, typing, state } = user ? await fixUser(order.id, user) : await teamStep(order.id, action, stepId(req.body.id), { url, ...qrLook(req.body.look), via, other: another, closed: req.body.closed === true });
+        if (code) {
+            return res.status(409).json({ success: false, code, tiktok: state, ...(other ? { other } : {}), error: code === 'QR_BUSY'
+                ? typing ? `El pedido #${other} está con su código de TikTok. Termínalo primero; si no contesta, abre su chat, pulsa Más → «Pedirle otro QR» y vuelve.`
+                    : `Hay un QR en curso en el pedido #${other}. Espera a que lo apruebe o a que venza (menos de 2 minutos).` : TIKTOK_WHY[code] });
+        }
+        res.json({ success: true, tiktok: state });
+        if (!saved) return;
+        notifyOrder(order.id);
+        pool.query('INSERT INTO admin_audit (action, detail) VALUES ($1, $2)', [`tiktok.${action}`, JSON.stringify({ orderId: order.order_id, ...(another ? { other: true } : {}) })]).catch(() => {});
+        const to = { orderId: order.order_id, token: order.access_token, lang: order.lang === 'EN' ? 'EN' : 'ES' };
+        // El aviso del QR vive lo que el QR: si el celular estaba apagado, no llega uno que ya no sirve.
+        if (action === 'qr') {
+            pushToOrder(order.id, customerTexts.tiktokQr(to), { ttl: state.left });
+            alertAdmins(adminTexts.tiktokQr({ dbId: order.id, orderId: order.order_id }));
+        } else if (via) {
+            pushToOrder(order.id, customerTexts.tiktokCode({ ...to, via, bad: state.bad }), { ttl: state.left });
+            alertAdmins(adminTexts.tiktokAsked({ dbId: order.id, orderId: order.order_id }));
+        } else if (action === 'again') {
+            notifyQrAgain(order, another ? customerTexts.tiktokOther({ ...to, user: state.user }) : customerTexts.tiktokAgain(to))
+                .catch((err) => console.error('❌ Aviso de «hace falta otro QR» al cliente:', err?.message || err));
+        }
+    } catch (err) {
+        console.error('❌ TikTok (panel):', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
+    }
+};
+
+/** El código que escribió, solo mientras vale. */
+export const adminTiktokOtpController = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        const order = await orderById(req.params.id);
+        if (!order) return notFound(res);
+        const sent = await liveOtp(order.id);
+        if (!sent) return res.status(410).json({ success: false, error: 'Ese código ya se borró.' });
+        res.json({ success: true, ...sent });
+        // Una vez por código: el panel lo vuelve a pedir al recargarse.
+        pool.query(`INSERT INTO admin_audit (action, detail) SELECT $1::text, $2::jsonb WHERE NOT EXISTS (SELECT 1 FROM admin_audit a JOIN order_messages m ON m.id = $3
+                     WHERE a.action = $1::text AND a.detail->>'orderId' = $4 AND a.created_at >= m.created_at)`,
+            ['tiktok.code_view', JSON.stringify({ orderId: order.order_id }), sent.id, String(order.order_id)]).catch(() => {});
+    } catch (err) {
+        console.error('❌ TikTok (código):', err.message);
+        if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo cargar el código. Inténtalo de nuevo.' });
+    }
+};
+
 /* ── Acceso a la cuenta (botón seguro) ─────────────────────────────────────── */
 
 export const customerAccessController = async (req, res) => {
@@ -467,6 +643,7 @@ export const customerAccessController = async (req, res) => {
         if (!needsAccess(kind)) {
             return res.status(409).json({ success: false, error: kind === 'gift'
                 ? 'Tu pedido se entrega como regalo: no necesitamos tu contraseña.'
+                : products.some(tiktokCoins) ? 'Tus monedas de TikTok se cargan cuando apruebas en tu app que entremos: no necesitamos tu contraseña.'
                 : 'Tu pedido se recarga con tu UID: no necesitamos tu contraseña.' });
         }
         if (!vaultReady()) return res.status(503).json({ success: false, error: 'No disponible. Escríbenos por WhatsApp.' });

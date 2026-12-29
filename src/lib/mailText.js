@@ -33,7 +33,7 @@ const ID = /^[\da-f\s()-]+$/i;
 export function clientFields(formData = {}) {
     const out = {};
     for (const [k, v] of Object.entries(formData)) {
-        if (['notes', 'name', 'phone', 'email', 'link'].includes(k) || typeof v !== 'string') continue;
+        if (['notes', 'name', 'phone', 'email', 'link', 'terms'].includes(k) || typeof v !== 'string') continue;
         const safe = k === 'gameAccount' && v.includes('@') ? maskMail(v) : shortValue(v, { digits: (k === 'uid' || k === 'server') && ID.test(v) });
         if (safe) out[k] = safe;
     }

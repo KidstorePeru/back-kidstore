@@ -15,6 +15,7 @@ import crypto from 'crypto';
 import {
     parseProof, proofHash, proofKey, newAccessToken, proofFlowKeyFor, MIN_PROOF_SIDES,
 } from '../lib/paymentProof.js';
+import { TIKTOK_MAX_COINS, tiktokOrder } from '../lib/tiktok.js';
 
 /** Clave que genera el navegador en cada compra: si se repite el envío (se cortó la respuesta),
  *  solo ese mismo navegador recupera el enlace del pedido. Se guarda su hash, no la clave. */
@@ -24,8 +25,9 @@ const checkoutKeyHash = (raw) => (typeof raw === 'string' && CHECKOUT_KEY_RE.tes
 const sameHash = (a, b) => !!a && !!b && a.length === b.length
     && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-/** Datos de cuenta de un producto (nunca contraseñas): solo estas claves, texto corto. */
-const DETAIL_KEYS = ['uid', 'gameName', 'server', 'link', 'platform', 'user'];
+/** Datos de cuenta de un producto (nunca contraseñas): solo estas claves, texto corto. `terms`: el aviso que aceptó antes de
+ *  comprar (monedas de TikTok). */
+const DETAIL_KEYS = ['uid', 'gameName', 'server', 'link', 'platform', 'user', 'terms'];
 /** En un ID o un enlace, un carácter invisible hace que el equipo lea una cosa y copie otra. */
 const EXACT = ['uid', 'server', 'link'];
 const cleanField = (k, v, max) => (EXACT.includes(k) ? cleanId(v, max) : k === 'name' ? cleanName(v, max) : k === 'notes' ? cleanBlock(v, max) : cleanLine(v, max));
@@ -57,6 +59,24 @@ async function proofFlowOn(keys) {
     const off = new Set(r.rows.map((x) => x.key));
     return keys.some((k) => !off.has(k));
 }
+
+/** ¿Está a la venta? Al revés que el comprobante: sin decidir en el panel, cuenta como apagado. */
+async function gameOn(game) {
+    const r = await pool.query("SELECT 1 FROM site_config WHERE key = $1 AND value = 'true'::jsonb", [`game:${game}`]);
+    return r.rowCount > 0;
+}
+
+const BAD_ITEM = ['Hay un producto con datos no válidos. Quítalo del carrito y vuelve a agregarlo.', 'One product has invalid details. Remove it from your cart and add it again.'];
+/** Por qué no se acepta un pedido con monedas de TikTok (lib/tiktok.js → tiktokOrder). */
+const TIKTOK_ERRORS = {
+    BAD_ITEM: [400, ...BAD_ITEM],
+    TIKTOK_OFF: [409, 'Las monedas de TikTok no están disponibles en este momento.', 'TikTok Coins are not available right now.'],
+    TIKTOK_ALONE: [400, 'Las monedas de TikTok van en un pedido aparte. Quita los demás productos y compra esos después.', 'TikTok Coins go in a separate order. Remove the other products and buy them afterwards.'],
+    TIKTOK_PEN: [400, 'Las monedas de TikTok se pagan en soles: con Yape, Plin o transferencia.', 'TikTok Coins are paid in soles: with Yape, Plin or bank transfer.'],
+    TIKTOK_USER: [400, 'Escribe tu usuario de TikTok (sin espacios). Debe ser el mismo en todo el pedido.', 'Enter your TikTok username (no spaces). It must be the same for the whole order.'],
+    TIKTOK_MAX: [400, `Puedes comprar hasta ${TIKTOK_MAX_COINS.toLocaleString('de-DE')} monedas de TikTok por pedido.`, `You can buy up to ${TIKTOK_MAX_COINS.toLocaleString('en-US')} TikTok Coins per order.`],
+    TIKTOK_TERMS: [400, 'Antes de comprar, lee y acepta el aviso de las monedas de TikTok.', 'Before buying, read and accept the notice about TikTok Coins.'],
+};
 
 const EMAIL_RE = /^[^\s@<>()[\],;:"\\]+@[^\s@<>()[\],;:"\\]+\.[^\s@<>()[\],;:"\\]+$/;
 /** Correo tal como se guarda: sin espacios ni un punto o una coma pegados al final. */
@@ -129,9 +149,7 @@ export const saveOrderController = async (req, res) => {
         // Menos de un céntimo se guardaría como 0.00: nada es gratis.
         if (!item?.name || !Number.isFinite(price) || Math.round(price * 100) < 1 || price > MAX_AMOUNT
             || !Number.isInteger(quantity) || quantity < 1 || quantity > 10_000) {
-            return res.status(400).json({ success: false, code: 'BAD_ITEM', error: say(
-                'Hay un producto con datos no válidos. Quítalo del carrito y vuelve a agregarlo.',
-                'One product has invalid details. Remove it from your cart and add it again.') });
+            return res.status(400).json({ success: false, code: 'BAD_ITEM', error: say(...BAD_ITEM) });
         }
     }
     const items = rawItems.map((item) => ({
@@ -143,6 +161,21 @@ export const saveOrderController = async (req, res) => {
         details: itemDetails(item.details),
     }));
     const formData = cleanFormData(order.formData);
+    let tiktok = null;
+    if (items.some((i) => /^tiktok-/i.test(i.id))) {
+        try {
+            tiktok = tiktokOrder(items, { on: await gameOn('tiktok'), currency });
+        } catch (err) {
+            console.error('❌ No se pudo leer si TikTok está a la venta:', err.message);
+            return res.status(500).json({ success: false, error: 'Error al guardar la orden.' });
+        }
+        if (tiktok.code) {
+            const [http, es, en] = TIKTOK_ERRORS[tiktok.code];
+            return res.status(http).json({ success: false, code: tiktok.code, error: say(es, en) });
+        }
+        formData.gameName = tiktok.user;
+        for (const i of items) i.details.gameName = tiktok.user;
+    }
     if (!totalMatches(total, items, currency)) {
         return res.status(400).json({ success: false, code: 'TOTAL_MISMATCH', error: say(
             'El total del pedido no coincide con los productos. Actualiza la página e inténtalo de nuevo.',
@@ -162,7 +195,8 @@ export const saveOrderController = async (req, res) => {
             const keys = [...new Set(items.map((i) => proofFlowKeyFor(i.id)).filter(Boolean))];
             // Un producto que no es de ningún grupo conocido también exige la captura (así nadie
             // se salta el comprobante inventando un código de producto).
-            needs = items.some((i) => !proofFlowKeyFor(i.id)) || await proofFlowOn(keys);
+            // Las monedas de TikTok también, aunque su interruptor esté apagado: sin captura no hay chat, y ahí va su QR.
+            needs = !!tiktok || items.some((i) => !proofFlowKeyFor(i.id)) || await proofFlowOn(keys);
         } catch (err) {
             console.error('❌ No se pudo leer el interruptor de comprobantes:', err.message);
             return res.status(500).json({ success: false, error: 'Error al guardar la orden.' });

@@ -59,6 +59,7 @@ const AMOUNTS = {
     ffdiamantes: ['Diamantes', 'Diamonds'], mldiamantes: ['Diamantes', 'Diamonds'], bsoro: ['de Oro', 'Gold'], sggemas: ['Gemas', 'Gems'],
     tftcoins: ['TFT Coins', 'TFT Coins'], lolrp: ['RP', 'RP'], brgemas: ['Gemas', 'Gems'], rlcreditos: ['RL Créditos', 'RL Credits'], rbxusuario: ['Robux', 'Robux'],
     rbxrobux: ['Robux', 'Robux'], rbxgrupo: ['Robux', 'Robux'], rbxpass: ['Robux por Gamepass', 'Robux via Gamepass'],
+    ttmonedas: ['Monedas', 'Coins'],
 };
 /** Lo único que un nombre puede añadir al del catálogo: los meses del Club o la región. */
 const SUFFIX = /^ · ((?:\d{1,2} )?(?:mes|meses|month|months)|región ucrania|ukraine region|global|(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|se[pt]?tiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december)(?: \d{4})?)$/i;

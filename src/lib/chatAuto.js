@@ -2,7 +2,8 @@
 // que el cliente siempre sepa qué sigue, sin esperar a que alguien del equipo conteste:
 //   received  — al llegar el comprobante (con aviso si estamos fuera de horario)
 //   confirmed — pago confirmado: pide el acceso con el botón seguro (pases: agregar a un bot, 48 h;
-//               entregas sin acceso —UID, usuario o grupo de Roblox, Gamepass, código o servidor de Discord—: no pide nada)
+//               entregas sin acceso —UID, usuario o grupo de Roblox, Gamepass, código o servidor de Discord—: no pide nada;
+//               monedas de TikTok: que toque «Estoy listo» para mandarle el QR)
 //   access    — el cliente envió el acceso; con varias cuentas en el pedido, dice cuál llegó y cuál falta
 //   via_account — Robux que no se pudieron enviar con solo el usuario: pasan a «Vía Cuenta» (botón del panel)
 //   club_code / club_access — Club de Fortnite Global: eligió activarlo con un código o con su cuenta
@@ -25,6 +26,7 @@ import { giftsGoAlone, isGift } from './giftRules.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
 import { amountText } from './money.js';
+import { qrWasSent } from './tiktokSteps.js';
 
 // Horario de atención en lib/hours.js (Lun–Vie 9:00–23:00, Sáb–Dom 14:00–23:00, hora de Perú).
 export { isOpenNow };
@@ -51,7 +53,7 @@ const WHAT = {
           mlsemanal: 'tu Pase Semanal de Diamantes', sggemas: 'tus Gemas de Stumble Guys',
           hoktokens: 'tus Tokens', tftcoins: 'tus TFT Coins', lolrp: 'tus RP de League of Legends', brgemas: 'tus Gemas', brpases: 'tu pase', brpases2: 'tus pases', rlcreditos: 'tus Créditos de Rocket League',
           rbxrobux: 'tus Robux', rbxplus: 'tu Roblox Plus', rbxgrupo: 'tus Robux', rbxusuario: 'tus Robux', rbxpass: 'tus Robux',
-          dcnitro: 'tu Discord Nitro', dcprueba: 'tu prueba de Discord Nitro', dcmejoras: 'las mejoras (Server Boosts)',
+          dcnitro: 'tu Discord Nitro', dcprueba: 'tu prueba de Discord Nitro', dcmejoras: 'las mejoras (Server Boosts)', ttmonedas: 'tus monedas de TikTok',
           mixed: 'tu pedido' },
     EN: { pavos: 'your V-Bucks', paquetes: 'your bundle', club: 'your Fortnite Crew', pases: 'your pass', fntienda: 'your shop gift',
           wrcores: 'your Wild Cores', wrpaquetes: 'your Wild Rift bundle', mrlattices: 'your Lattices',
@@ -64,7 +66,7 @@ const WHAT = {
           mlsemanal: 'your Weekly Diamond Pass', sggemas: 'your Stumble Guys Gems',
           hoktokens: 'your Tokens', tftcoins: 'your TFT Coins', lolrp: 'your League of Legends RP', brgemas: 'your Gems', brpases: 'your pass', brpases2: 'your passes', rlcreditos: 'your Rocket League Credits',
           rbxrobux: 'your Robux', rbxplus: 'your Roblox Plus', rbxgrupo: 'your Robux', rbxusuario: 'your Robux', rbxpass: 'your Robux',
-          dcnitro: 'your Discord Nitro', dcprueba: 'your Discord Nitro trial', dcmejoras: 'the Server Boosts',
+          dcnitro: 'your Discord Nitro', dcprueba: 'your Discord Nitro trial', dcmejoras: 'the Server Boosts', ttmonedas: 'your TikTok Coins',
           mixed: 'your order' },
 };
 const DONE = {
@@ -90,7 +92,7 @@ const DONE = {
           rbxplus: 'Tu Roblox Plus ya está activo en tu cuenta', rbxgrupo: 'Te enviamos tus Robux desde el grupo',
           rbxusuario: 'Tus Robux ya están en tu cuenta', rbxpass: 'Ya compramos tu Gamepass. Roblox deja los Robux como pendientes y te los acredita en unos 5 días',
           dcnitro: 'Tu Discord Nitro ya está activo en tu cuenta', dcprueba: 'Arriba en este chat tienes el link para activar tu Discord Nitro de 3 meses',
-          dcmejoras: 'Las mejoras ya están aplicadas en tu servidor',
+          dcmejoras: 'Las mejoras ya están aplicadas en tu servidor', ttmonedas: 'Tus monedas ya están en tu cuenta de TikTok',
           mixed: 'Tu pedido ya fue entregado' },
     EN: { pavos: 'Your V-Bucks are in your account', paquetes: 'Your bundle is in your account', club: 'Your Fortnite Crew is active on your account',
           pases: 'Your pass is in your account', fntienda: 'Your shop gift is in your account', wrcores: 'Your Wild Cores are in your account',
@@ -114,7 +116,7 @@ const DONE = {
           rbxplus: 'Your Roblox Plus is active on your account', rbxgrupo: 'We sent your Robux from the group',
           rbxusuario: 'Your Robux are in your account', rbxpass: 'We bought your Gamepass. Roblox holds the Robux as pending and credits them in about 5 days',
           dcnitro: 'Your Discord Nitro is active on your account', dcprueba: 'Your link to activate your 3-month Discord Nitro is above in this chat',
-          dcmejoras: 'The boosts are applied to your server',
+          dcmejoras: 'The boosts are applied to your server', ttmonedas: 'Your Coins are in your TikTok account',
           mixed: 'Your order was delivered' },
 };
 
@@ -358,6 +360,22 @@ const NET_LINE = {
         code: '🎟️ Your Crew code is above in this chat. *Redeem it here* 👇\nhttps://www.kidstoreperu.net/club',
     },
 };
+// Monedas de TikTok (lib/tiktok.js): al aprobar se abre una sesión en su cuenta. Se le dice dónde ver que ya no está. Nada de «QR»: en
+// el celular solo ve un botón.
+const QR_NEXT = {
+    ES: '📲 Cuando confirmemos tu pago, vuelve a esta página con tu celular a mano: aprobarás en TikTok que entremos a cargar tus monedas.',
+    EN: "📲 Once we confirm your payment, come back to this page with your phone at hand: you'll approve our sign-in on TikTok so we can add your Coins.",
+};
+const DEVICES = {
+    ES: '*Perfil → ☰ → Ajustes y privacidad → Seguridad y permisos → Administrar dispositivos*',
+    EN: '*Profile → ☰ → Settings and privacy → Security & permissions → Manage devices*',
+};
+/** El pedido termina sin entregarse y se le había mandado un QR. */
+const QR_CHECK = {
+    ES: `\n\n🔒 ¿Llegaste a aprobar en TikTok? Mira que nuestra sesión ya no esté abierta: ${DEVICES.ES}.`,
+    EN: `\n\n🔒 Did you approve our sign-in on TikTok? Check that our session is no longer open: ${DEVICES.EN}.`,
+};
+
 /** Final del mensaje de entrega: la invitación (si toca) y las gracias. */
 const bye = (lang, invite) => (NET_LINE[lang][invite] ? `\n\n${NET_LINE[lang][invite]}` : '') + THANKS[lang];
 
@@ -379,9 +397,10 @@ const SHOTS = {
 
 const T = {
     ES: {
-        received: ({ name, orderId, off, giftAuto }) =>
+        received: ({ name, orderId, off, giftAuto, mode }) =>
             `¡Hola${name ? `, ${name}` : ''}! 👋 *Recibimos tu comprobante* del pedido #${orderId}.\n\n` +
             (giftAuto ? (off ? `🌙 Ahora estamos cerrados: lo revisamos ${bold(off.when)} y te avisamos aquí mismo.` : 'Lo estamos verificando y te avisamos aquí mismo.') + GIFT_MEANWHILE.ES
+                : mode === 'qr' ? `${off ? `🌙 Ahora estamos cerrados: lo revisamos ${bold(off.when)}` : 'Lo estamos verificando'} y te avisamos aquí mismo.\n\n${QR_NEXT.ES}`
                 : off ? `🌙 Ahora estamos cerrados: lo revisamos ${bold(off.when)} y te avisamos aquí mismo.\n\n_${off.joke}_`
                 : 'Lo estamos verificando y te avisamos aquí mismo. _No tienes que hacer nada más por ahora._'),
         confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo, giftAuto, via }) => club
@@ -408,6 +427,10 @@ const T = {
               : mode === 'server'
               ? `${PAID.ES} ${say.ES(off, 'Ya estamos aplicando', 'aplicamos', ` ${what} a tu servidor${link ? ` (${link})` : ''}`)}\n\n` +
                 '*Mantén el enlace de invitación activo* (sin caducidad ni límite de usos) y *el filtro anti-raid desactivado* hasta que te avisemos. No necesitamos tu contraseña.'
+              : mode === 'qr'
+              ? `${PAID.ES} ${say.ES(off, 'Cargaremos', 'cargamos', ` ${what}${epicId ? ` en ${bold(`«@${epicId}»`)}` : ''}`)}\n\n` +
+                `📲 ${off ? 'A esa hora' : 'Cuando tengas tu celular a mano'}, toca *«Estoy listo»* en esta página: te saldrá cómo aprobar en TikTok que entremos a tu cuenta.\n\n` +
+                '⚠️ *Nunca te pedimos tu contraseña.* Si TikTok te manda un código, escríbelo solo en la casilla de esta página.'
               : `${PAID.ES} ${say.ES(off, 'Ya estamos cargando', 'cargamos', ` ${what} a tu ${idName(group, 0)}${uid ? ` ${bold(`«${uid}»`)}` : ''}`)}\n\n` +
                 'No necesitamos tu contraseña ni ningún acceso: no tienes que hacer nada más. Te avisamos aquí apenas esté listo.')
             : kind === 'gift' && giftAuto
@@ -461,21 +484,24 @@ const T = {
               (shot ? `; arriba tienes ${shot > 1 ? 'las capturas' : 'la captura'} 📸` : '.') +
               (rest ? '\n\n✅ Lo demás de tu pedido también está entregado.' : '') + bye('ES', invite)
             : `🎉 ${HEY.ES(name)} ${DONE.ES[group] || DONE.ES.mixed}.${SHOTS.ES(shot)}` +
-              (kind === 'uid' ? THANKS.ES
+              (kind === 'uid' && mode === 'qr' ? `\n\n🔒 Ya cerramos nuestra sesión en tu cuenta. Puedes comprobarlo en TikTok: ${DEVICES.ES}.${THANKS.ES}`
+                  : kind === 'uid' ? THANKS.ES
                   : `\n\n🔒 Ya borramos el acceso que nos enviaste.${codeLogin(kind) ? '' : ' _Si quieres, puedes cambiar tu contraseña._'}${bye('ES', invite)}`),
-        rejected: () =>
-            'Si crees que es un error, envíanos aquí otra captura del pago donde se vean *el monto, la fecha y el n.º de operación*, y lo revisamos. 🙏',
+        rejected: ({ qrSent }) =>
+            'Si crees que es un error, envíanos aquí otra captura del pago donde se vean *el monto, la fecha y el n.º de operación*, y lo revisamos. 🙏' + (qrSent ? QR_CHECK.ES : ''),
         new_proof: ({ off }) =>
             '📸 *Recibimos tu nueva captura.* ' + (off ? `Ahora estamos cerrados: la revisamos ${bold(off.when)} y te avisamos aquí mismo.` : 'La revisamos y te avisamos aquí mismo.')
             + ' _No tienes que enviarla otra vez._',
-        refunded: ({ name, amount, shot }) =>
+        refunded: ({ name, amount, shot, qrSent }) =>
             `💸 ${bold(`${name ? `${name}, te` : 'Te'} devolvimos ${amount || 'tu dinero'}.`)}${SHOTS.ES(shot, ' del reembolso')}\n\n` +
-            'Según tu banco o app, puede tardar unos minutos en verse en tu cuenta. _Si tienes alguna duda, escríbenos aquí mismo._',
+            'Según tu banco o app, puede tardar unos minutos en verse en tu cuenta. _Si tienes alguna duda, escríbenos aquí mismo._' +
+            (qrSent ? QR_CHECK.ES : ''),
     },
     EN: {
-        received: ({ name, orderId, off, giftAuto }) =>
+        received: ({ name, orderId, off, giftAuto, mode }) =>
             `Hi${name ? ` ${name}` : ''}! 👋 *We received the payment proof* for order #${orderId}.\n\n` +
             (giftAuto ? (off ? `🌙 We're closed right now: we'll check it ${bold(off.when)} and let you know right here.` : "We're checking it and we'll let you know right here.") + GIFT_MEANWHILE.EN
+                : mode === 'qr' ? `${off ? `🌙 We're closed right now: we'll check it ${bold(off.when)}` : "We're checking it"} and we'll let you know right here.\n\n${QR_NEXT.EN}`
                 : off ? `🌙 We're closed right now: we'll check it ${bold(off.when)} and let you know right here.\n\n_${off.joke}_`
                 : "We're checking it and will let you know right here. _You don't need to do anything else for now._"),
         confirmed: ({ kind, mode, group, what, items, rest, epicId, uid, link, games, club, off, lanLas, codeToo, giftAuto, via }) => club
@@ -502,6 +528,10 @@ const T = {
               : mode === 'server'
               ? `${PAID.EN} ${say.EN(off, "We're applying", "we'll apply", ` ${what} to your server${link ? ` (${link})` : ''}`)}\n\n` +
                 "*Keep the invite link active* (no expiry or use limit) and *the anti-raid filter off* until we tell you. We don't need your password."
+              : mode === 'qr'
+              ? `${PAID.EN} ${say.EN(off, "We'll add", "we'll add", ` ${what}${epicId ? ` to ${bold(`"@${epicId}"`)}` : ''}`)}\n\n` +
+                `📲 ${off ? 'At that time' : 'When you have your phone at hand'}, tap *"I'm ready"* on this page: we'll show you how to approve our sign-in on TikTok.\n\n` +
+                '⚠️ *We never ask for your password.* If TikTok sends you a code, type it only in the box on this page.'
               : `${PAID.EN} ${say.EN(off, "We're loading", "we'll load", ` ${what} to your ${idName(group, 1)}${uid ? ` ${bold(`"${uid}"`)}` : ''}`)}\n\n` +
                 "We don't need your password or any access: you don't have to do anything else. We'll let you know here as soon as it's done.")
             : kind === 'gift' && giftAuto
@@ -551,31 +581,34 @@ const T = {
               (shot ? `; the ${shot > 1 ? 'screenshots are' : 'screenshot is'} above 📸` : '.') +
               (rest ? '\n\n✅ The rest of your order was delivered too.' : '') + bye('EN', invite)
             : `🎉 ${HEY.EN(name)} ${DONE.EN[group] || DONE.EN.mixed}.${SHOTS.EN(shot)}` +
-              (kind === 'uid' ? THANKS.EN
+              (kind === 'uid' && mode === 'qr' ? `\n\n🔒 We already closed our session on your account. You can check it on TikTok: ${DEVICES.EN}.${THANKS.EN}`
+                  : kind === 'uid' ? THANKS.EN
                   : `\n\n🔒 We deleted the access you sent us.${codeLogin(kind) ? '' : ' _You can change your password if you like._'}${bye('EN', invite)}`),
-        rejected: () =>
-            "If you think this is a mistake, send us another screenshot of the payment here showing *the amount, date and transaction number*, and we'll check it. 🙏",
+        rejected: ({ qrSent }) =>
+            "If you think this is a mistake, send us another screenshot of the payment here showing *the amount, date and transaction number*, and we'll check it. 🙏" + (qrSent ? QR_CHECK.EN : ''),
         new_proof: ({ off }) =>
             '📸 *We received your new screenshot.* ' + (off ? `We're closed right now: we'll check it ${bold(off.when)} and let you know right here.` : "We'll check it and let you know right here.")
             + " _You don't need to send it again._",
-        refunded: ({ name, amount, shot }) =>
+        refunded: ({ name, amount, shot, qrSent }) =>
             `💸 ${bold(`${name ? `${name}, we` : 'We'} refunded you ${amount || 'your money'}.`)}${SHOTS.EN(shot, 'refund ')}\n\n` +
-            'Depending on your bank or app, it may take a few minutes to show up in your account. _If you have any questions, message us right here._',
+            'Depending on your bank or app, it may take a few minutes to show up in your account. _If you have any questions, message us right here._' +
+            (qrSent ? QR_CHECK.EN : ''),
     },
 };
 
 /**
  * Texto de un mensaje automático (exportado para las pruebas).
- * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'user'|'pass'|'group'|'key'|'server'|'mixed'|null, modes?: string[],
+ * @param {{ lang?: string, name?: string, orderId?: string|number, kind?: string, mode?: 'uid'|'user'|'pass'|'group'|'key'|'server'|'qr'|'mixed'|null, modes?: string[],
  *           group?: string, items?: string[], rest?: boolean, epicId?: string, uid?: string, link?: string, games?: string[], off?: { when: string, joke: string, hours: string } | null, shot?: boolean|number,
  *           clubCode?: boolean, invite?: 'gift'|'pavos'|'packs'|'club'|'code'|null, access?: { got: string[][], open: string[][], left: number, first: boolean, news: boolean } | null }} o
  * access: qué acceso llegó y qué falta (lib/chat.js → addAccess); null = el pedido pide una sola cuenta.
  * items: nombres de los regalos, uno por unidad; rest: el pedido lleva además otros productos (solo cuando kind es 'gift'). invite: ver lib/netInvite.js (solo en 'delivered').
  * linkAbove: el link de Discord Nitro ya se envió como tarjeta, con sus pasos (solo en 'delivered').
+ * qrSent: monedas de TikTok a las que se les llegó a mandar un QR (en 'rejected' y 'refunded').
  * modes: todas las entregas sin acceso del pedido (directModes); si van mezcladas, cada una añade lo suyo (EXTRA).
  * kind: 'access' | 'xbox' | 'gift' | 'multi' | 'uid' | clave de un juego ('wildrift', 'genshin'…), ver deliveryKind.
  */
-export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false, giftAuto = false, via = '', codeNow = false } = {}) {
+export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'access', mode = null, modes = [], group = 'pavos', items = [], rest = false, epicId = '', uid = '', link = '', games = [], off = null, shot = false, amount = '', club = false, clubCode = false, invite = null, some = false, already = false, access = null, lanLas = false, codeToo = false, linkAbove = false, giftAuto = false, via = '', codeNow = false, qrSent = false } = {}) {
     const L = T[lang] ? lang : 'ES';
     const tpl = T[L][key];
     if (!tpl) return null;
@@ -584,7 +617,7 @@ export function autoText(key, { lang = 'ES', name = '', orderId = '', kind = 'ac
     if (key === 'access' && !needsAccess(kind)) return null;
     const text = tpl({ name: lit(firstName(name)), orderId, kind, mode: mode || 'uid', group, what, items, rest, games,
         epicId: lit(String(epicId || '').trim().slice(0, 40)), uid: lit(String(uid || '').trim().slice(0, 40)),
-        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove, giftAuto, via, codeNow });
+        link: lit(String(link || '').trim().slice(0, 120)), off, shot: Number(shot) || 0, amount, club: !!club, clubCode: !!clubCode, invite, some, already, access, lanLas, codeToo, linkAbove, giftAuto, via, codeNow, qrSent });
     // Una sola forma de entrega: el texto ya habla de ella. Mezclado: cada una añade lo que el cliente debe saber.
     const extra = kind === 'uid' && modes.length < 2 ? [] : modes.map((m) => EXTRA[L][key]?.[m === 'key' && linkAbove ? 'keyAbove' : m] ?? EXTRA[L][key]?.[m]).filter(Boolean);
     return extra.reduce((t, e) => withLine(t, e, L), text);
@@ -697,6 +730,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         access,
         linkAbove,
         codeNow,
+        qrSent: (key === 'rejected' || key === 'refunded') && directModes(o.products).includes('qr') && await qrWasSent(orderId, db),
     });
     if (!text) return null;
     // Un regalo junto a algo que pide su cuenta: el mensaje solo habla de la cuenta, así que el regalo se explica aparte.

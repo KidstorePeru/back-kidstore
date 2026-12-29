@@ -22,6 +22,7 @@ export const REVIEW_GAMES = {
     'brawl-stars': 'Brawl Stars',
     discord: 'Discord',
     'rocket-league': 'Rocket League',
+    tiktok: 'TikTok',
 };
 
 // Clave interna del flujo de comprobante (paymentProof GAMES) → slug de la web.
@@ -30,6 +31,7 @@ const KEY_TO_SLUG = {
     hsr: 'honkai-star-rail', zzz: 'zenless-zone-zero', wuwa: 'wuthering-waves', hok: 'honor-of-kings',
     freefire: 'free-fire', bloodstrike: 'blood-strike', mlbb: 'mobile-legends', stumbleguys: 'stumble-guys',
     tft: 'team-fight-tactics', lol: 'league-of-legends', brawl: 'brawl-stars', rocketleague: 'rocket-league', roblox: 'roblox', discord: 'discord',
+    tiktok: 'tiktok',
 };
 // Carpeta de la imagen del producto (/wildrift/…) → slug, para productos fuera del flujo de comprobante.
 const DIR_TO_SLUG = { ...Object.fromEntries(Object.keys(REVIEW_GAMES).map((s) => [s, s])), wildrift: 'wild-rift' };

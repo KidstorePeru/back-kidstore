@@ -3,7 +3,7 @@ import express, { Router } from 'express';
 import { saveOrderController, getMyOrdersController, trackOrderController, resendTrackLinksController } from '../controllers/orders.controller.js';
 import {
     customerMessagesController, customerSendController, customerAccessController, customerImageController,
-    customerClubChoiceController,
+    customerClubChoiceController, customerTiktokController, customerTiktokQrController,
 } from '../controllers/chat.controller.js';
 import { requireUser } from '../lib/session.js';
 import { perOrder, rateLimit, TOO_MANY } from '../middlewares/rateLimit.middleware.js';
@@ -53,6 +53,17 @@ router.post('/orders/track/:token/messages', chatWrite, withImage, customerSendC
 router.get('/orders/track/:token/messages/:mid/image', chatRead, customerImageController);
 // Club de Fortnite Global: elige activarlo con un código o con su cuenta.
 router.post('/orders/track/:token/club', chatWrite, customerClubChoiceController);
+// Monedas de TikTok: «Estoy listo», «Ya aprobé» y el código que le mandó TikTok (cada uno avisa al equipo), y el QR que tiene que aprobar.
+router.post(
+    '/orders/track/:token/tiktok',
+    perOrder({ windowMs: MIN10, max: 30, ipMax: 200, message: 'Demasiados intentos. Espera unos minutos.' }),
+    customerTiktokController,
+);
+router.get(
+    '/orders/track/:token/tiktok/qr',
+    perOrder({ windowMs: MIN10, max: 60, ipMax: 400, message: 'Demasiadas consultas. Espera unos minutos.' }),
+    customerTiktokQrController,
+);
 router.post(
     '/orders/track/:token/access',
     perOrder({ windowMs: MIN10, max: 10, ipMax: 100, message: 'Demasiados intentos. Espera unos minutos.' }),

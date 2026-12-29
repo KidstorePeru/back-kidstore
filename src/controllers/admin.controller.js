@@ -7,7 +7,9 @@ import { amountText } from '../lib/money.js';
 import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
-import { chatImageKey } from '../lib/chat.js';
+import { chatImageKey, orderProductIds } from '../lib/chat.js';
+import { hasQrLink, tiktokCoins } from '../lib/tiktok.js';
+import { TIKTOK_CLOSE, TIKTOK_INSIDE_SQL, TIKTOK_STEP_SQL, tiktokState } from '../lib/tiktokSteps.js';
 import { cleanBlock } from '../lib/cleanText.js';
 import { parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { changedSince, lastOrderChange, subscribeAnyOrder } from '../lib/chatBus.js';
@@ -124,6 +126,7 @@ export const getAllOrdersController = async (req, res) => {
             WHERE m.order_id = o.id AND m.kind = 'status' AND m.body IN ('club_code', 'club_access')
             ORDER BY m.id DESC LIMIT 1) AS club_choice,
           EXISTS (SELECT 1 FROM order_messages m WHERE m.order_id = o.id AND m.meta->>'clubCode' IS NOT NULL) AS club_code_sent,
+          ${TIKTOK_STEP_SQL} AS tiktok_step, ${TIKTOK_INSIDE_SQL} AS tiktok_inside,
           o.received_at, o.delivered_at, o.chat_state, o.refund_amount, o.refunded_at, o.guest, o.new_proof_at,
           -- El número público lo elige el navegador: dos pedidos pueden llevar el mismo.
           EXISTS (SELECT 1 FROM orders x WHERE x.order_id = o.order_id AND x.id <> o.id) AS same_number,
@@ -196,6 +199,8 @@ export const getAllOrdersController = async (req, res) => {
       proofSeenIn:   seenIn.get(String(row.id)),
       clubChoice:    row.club_choice === 'club_code' ? 'code' : row.club_choice === 'club_access' ? 'access' : null,
       clubCodeSent:  row.club_code_sent,
+      tiktokStep:    row.tiktok_step || null,   // en qué va el QR de sus monedas (lib/tiktokSteps.js)
+      tiktokInside:  row.tiktok_inside || undefined, // su cuenta sigue abierta en nuestra computadora
       auto:          row.auto || [],            // recargas automáticas (lib/autoDelivery.js)
       autoOff,                                  // sin clave: nadie consulta las recargas que quedaron en curso
       giftOff: !giftReady(),                    // lo mismo, para los regalos de la tienda de Fortnite
@@ -276,6 +281,7 @@ export const adminUpdateStatusController = async (req, res) => {
   const id = rowId(req.body?.id);
   // Motivo (se muestra al cliente) — obligatorio al rechazar; opcional al cancelar o reembolsar.
   const note = cleanBlock(req.body?.note, 500);
+  if (hasQrLink(note)) return res.status(422).json({ success: false, code: 'QR_IN_CHAT', error: 'El motivo lleva el enlace de un QR de TikTok y el cliente lo vería. Quítalo.' });
 
   // Siempre por la PK interna: el número de pedido (order_id) puede repetirse entre clientes.
   if (!id || !status) {
@@ -297,6 +303,7 @@ export const adminUpdateStatusController = async (req, res) => {
       ? 'El link de activación solo se envía al marcar Entregado.'
       : 'Ese link no es válido: pega el enlace completo (empieza con https://).' });
   }
+  if (hasQrLink(link)) return res.status(422).json({ success: false, code: 'QR_IN_CHAT', error: 'Ese es el enlace de un QR de TikTok, no el link de activación del Nitro.' });
 
   try {
     const prev = await pool.query(
@@ -372,6 +379,18 @@ export const adminUpdateStatusController = async (req, res) => {
       }
     }
 
+    // Monedas de TikTok: no se da por entregado sin confirmar que la cuenta era la del pedido, que nuestra tarjeta ya no está
+    // en ella y que la sesión quedó cerrada.
+    if (status === 'delivered' && before.status !== 'delivered' && !['account', 'card', 'session'].every((k) => req.body?.tiktok?.[k] === true)
+      && (await orderProductIds(id)).some(tiktokCoins)) {
+      return res.status(409).json({ success: false, code: 'TIKTOK_CHECKS', error: 'Antes de marcarlo Entregado confirma las tres cosas: que la cuenta era la del pedido, que quitaste tu tarjeta y que cerraste la sesión.' });
+    }
+    // Y si se deja a medias con la cuenta abierta en nuestra computadora, lo mismo: nuestra tarjeta no se queda en una cuenta ajena.
+    const inside = async () => (await tiktokState(id))?.inside && res.status(409).json({ success: false, code: 'TIKTOK_CLOSE', error: TIKTOK_CLOSE });
+    const notInside = ['cancelled', 'rejected', 'refunded', 'payment_review'].includes(status) && !['card', 'session'].every((k) => req.body?.tiktok?.[k] === true)
+      && before.status === 'processing' && (await orderProductIds(id)).some(tiktokCoins);
+    if (notInside && await inside()) return;
+
     // Capturas: solo al entregar (la primera vez) o al reembolsar, y solo en pedidos con chat.
     const withImages = images.list.length > 0 && before.proof_key
       && ((status === 'delivered' && before.status !== 'delivered') || status === 'refunded');
@@ -432,7 +451,7 @@ export const adminUpdateStatusController = async (req, res) => {
       // Cancelar sin avisar. De un pago confirmado, una entrega, un rechazo o un reembolso el cliente se entera siempre.
       quiet: status === 'cancelled' && req.body?.notify === false, alone,
       // Rechazado, mandó otra captura y tampoco vale: se rechaza otra vez en un solo paso.
-      again: status === 'rejected' && before.status === 'rejected' && !!before.new_proof_at });
+      again: status === 'rejected' && before.status === 'rejected' && !!before.new_proof_at, notInside });
     if (!applied) return await raced(); // las capturas guardadas se borran ahí
     const { order, changed, announce } = applied;
     announce();

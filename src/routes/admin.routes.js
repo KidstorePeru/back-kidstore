@@ -10,7 +10,7 @@ import {
   adminOrderEventsController,
 } from '../controllers/admin.controller.js';
 import {
-  adminMessagesController, adminSendController, adminImageController, adminAccessController,
+  adminMessagesController, adminSendController, adminImageController, adminAccessController, adminTiktokController, adminTiktokOtpController,
 } from '../controllers/chat.controller.js';
 import { loginAlertController, auditController } from '../controllers/security.controller.js';
 import { requireAdmin } from '../middlewares/adminAuth.middleware.js';
@@ -31,5 +31,8 @@ router.get('/admin/orders/:id/messages',                 requireAdmin, adminMess
 router.post('/admin/orders/:id/messages',                requireAdmin, adminSendController);
 router.get('/admin/orders/:id/messages/:mid/image',      requireAdmin, adminImageController);
 router.get('/admin/orders/:id/messages/:mid/access',     requireAdmin, adminAccessController);
+// Monedas de TikTok: mandar el QR, pedirle el código que le mandó TikTok (y verlo), «ya entré» o pedirle que lo repita
+router.post('/admin/orders/:id/tiktok',                  requireAdmin, adminTiktokController);
+router.get('/admin/orders/:id/tiktok/code',              requireAdmin, adminTiktokOtpController);
 
 export default router;

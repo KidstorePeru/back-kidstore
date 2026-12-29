@@ -94,6 +94,7 @@ export const GAMES = {
     rocketleague: 'Rocket League',
     roblox: 'Roblox',
     discord: 'Discord',
+    tiktok: 'TikTok',
 };
 
 /**
@@ -104,6 +105,7 @@ export const GAMES = {
  *   'group'  Robux desde nuestro grupo de Roblox a su usuario
  *   'key'    le enviamos un código o link de activación por el chat (prueba de Discord Nitro: link)
  *   'server' se aplica a su servidor de Discord (enlace de invitación)
+ *   'qr'     TikTok: el cliente aprueba con un QR una sesión en su cuenta (lib/tiktok.js). Nunca su contraseña
  * Sin `mode`: entramos a su cuenta (con el acceso que envía por el botón seguro del chat).
  */
 const GROUPS = [
@@ -152,6 +154,7 @@ const GROUPS = [
     { id: 'dcnitro', game: 'discord', list: ['discord-nitro-boost-mensual', 'discord-nitro-boost-1-ano'] },
     { id: 'dcprueba', game: 'discord', list: ['discord-nitro-boost-3-meses'], mode: 'key' },
     { id: 'dcmejoras', game: 'discord', test: /^discord-mejoras-[a-z0-9-]+$/, mode: 'server' },
+    { id: 'ttmonedas', game: 'tiktok', test: /^tiktok-\d+-monedas$/, mode: 'qr' },
 ];
 const BY_ID = Object.fromEntries(GROUPS.map((g) => [g.id, g]));
 

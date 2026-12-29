@@ -14,7 +14,8 @@ import bcrypt from 'bcrypt';
 import { b64, jpg, png } from './imagen.mjs';
 import { CLUB_CODE_PRODUCT as CLUB } from '../src/lib/paymentProof.js';
 
-const PORT = 5444, WEB = 3944, URL = `http://localhost:${WEB}`;
+// KS_SLOT: para correrlas a la vez que otras sin pisarse los puertos.
+const SLOT = Number(process.env.KS_SLOT) || 0, PORT = 5444 + SLOT, WEB = 3944 + SLOT, URL = `http://localhost:${WEB}`;
 const dir = mkdtempSync(join(tmpdir(), 'ks-srv-pg-'));
 const MAIL = mkdtempSync(join(tmpdir(), 'ks-srv-mail-'));
 for (const k of Object.keys(process.env)) if (/^(RESEND|VAPID|RAILWAY|R2_|EYAD|KIDSTORE_)/.test(k)) delete process.env[k];

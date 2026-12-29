@@ -170,9 +170,9 @@ initDB()
         startComplaintReminders();
         // Respaldo diario de la base de datos, desde las 4:00 a. m. de Lima.
         startBackups();
-        // Accesos a cuentas guardados en el chat: se borran solos a las 24 h.
-        every(10 * 60_000, 'Limpieza de accesos del chat', () => sweepExpiredAccess()
-            .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) de chat borrados por antigüedad`); }));
+        // Accesos a cuentas guardados en el chat: se borran solos a las 24 h, y el QR de TikTok en cuanto vence.
+        every(60_000, 'Limpieza de accesos del chat', () => sweepExpiredAccess()
+            .then((n) => { if (n) console.log(`🔒 ${n} acceso(s) o QR del chat borrados: ya vencieron`); }));
         // Clientes que cerraron la página sin leer nuestro mensaje: les llega el correo.
         every(30_000, 'Avisos de chat pendientes', sweepChatNotices);
         // Entregados ayer y aún sin reseña: un recordatorio, solo de día.

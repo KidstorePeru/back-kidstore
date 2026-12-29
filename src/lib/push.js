@@ -224,6 +224,39 @@ export const adminTexts = {
         url: adminChatUrl(dbId),
         tag: `chat-${dbId}`,
     }),
+    /** Monedas de TikTok (lib/tiktokSteps.js). Ninguno lleva el enlace del QR. */
+    tiktokReady: ({ dbId, orderId, name }) => ({
+        title: `📲 Listo para el QR de TikTok · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} tiene su celular a mano: abre su pedido y mándale el QR.`,
+        url: adminChatUrl(dbId),
+        tag: `tiktok-${dbId}`,
+        urgent: true, // está esperando con TikTok abierto
+    }),
+    tiktokOk: ({ dbId, orderId, name }) => ({
+        title: `✅ Dice que ya aprobó el QR · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} aprobó el QR de TikTok. Mira que la cuenta abierta sea la de su pedido antes de cargar las monedas.`,
+        url: adminChatUrl(dbId),
+        tag: `tiktok-${dbId}`,
+    }),
+    tiktokCode: ({ dbId, orderId, name }) => ({
+        title: `🔢 Te mandó el código de TikTok · #${orderId}`,
+        body: `${clip(name || 'El cliente', 40)} ya lo escribió: ponlo en tu ventana de TikTok. Se borra en 5 minutos.`,
+        url: adminChatUrl(dbId),
+        tag: `tiktok-${dbId}`,
+        urgent: true, // vence en minutos
+    }),
+    tiktokQr: ({ dbId, orderId }) => ({
+        title: `🔑 Se envió un QR de TikTok · #${orderId}`,
+        body: 'Si no fuiste tú, revisa el panel: puede que alguien más tenga acceso.',
+        url: adminChatUrl(dbId),
+        tag: `tiktok-qr-${dbId}`, // aparte: no lo tapa el «ya aprobó»
+    }),
+    tiktokAsked: ({ dbId, orderId }) => ({
+        title: `🔑 Se pidió un código de TikTok · #${orderId}`,
+        body: 'Si no fuiste tú, revisa el panel: puede que alguien más tenga acceso.',
+        url: adminChatUrl(dbId),
+        tag: `tiktok-qr-${dbId}`,
+    }),
     problem: ({ dbId, orderId, name }) => ({
         title: `⚠️ Problema con el pedido #${orderId}`,
         body: `${clip(name || 'El cliente', 40)} dice que tiene un problema con la entrega. Respóndele en el chat.`,
@@ -299,6 +332,46 @@ export const customerTexts = {
         }[status];
         if (!t) return null;
         return { title: `${t[0]} · #${orderId}`, body: clip(t[1], 160), url: trackPath(token), tag: `order-${orderId}` };
+    },
+    /** Monedas de TikTok: ya puede aprobar (el aviso no lleva el enlace: se ve con el celular bloqueado). */
+    tiktokQr: ({ orderId, token, lang }) => {
+        const EN = lang === 'EN';
+        return {
+            title: EN ? `📲 You can approve on TikTok now · #${orderId}` : `📲 Ya puedes aprobar en TikTok · #${orderId}`,
+            body: EN ? 'Tap to open your order: it expires in less than 2 minutes.' : 'Toca para abrir tu pedido: vence en menos de 2 minutos.',
+            url: trackPath(token),
+            tag: `tiktok-${orderId}`,
+        };
+    },
+    tiktokAgain: ({ orderId, token, lang }) => {
+        const EN = lang === 'EN';
+        return {
+            title: EN ? `🔁 You need to approve again on TikTok · #${orderId}` : `🔁 Hay que aprobar otra vez en TikTok · #${orderId}`,
+            body: EN ? 'With your phone at hand, tap “I’m ready” on your order.' : 'Con tu celular a mano, toca «Estoy listo» en tu pedido.',
+            url: trackPath(token),
+            tag: `tiktok-${orderId}`,
+        };
+    },
+    /** TikTok le mandó un código y se lo pedimos en su pedido (`bad`: el anterior no sirvió). */
+    tiktokCode: ({ orderId, token, lang, via, bad }) => {
+        const EN = lang === 'EN', where = via === 'email' ? (EN ? 'email' : 'correo') : (EN ? 'phone' : 'celular');
+        return {
+            title: bad ? (EN ? `🔢 That code didn’t work · #${orderId}` : `🔢 Ese código no sirvió · #${orderId}`)
+                : (EN ? `🔢 TikTok sent you a code · #${orderId}` : `🔢 TikTok te mandó un código · #${orderId}`),
+            body: EN ? `Check your ${where} and type ${bad ? 'the latest one' : 'it'} on your order page. Tap to open it.` : `Mira tu ${where} y escribe ${bad ? 'el último' : 'el código'} en la página de tu pedido. Toca para abrirla.`,
+            url: trackPath(token),
+            tag: `tiktok-${orderId}`,
+        };
+    },
+    /** Aprobó con otra cuenta: si no se cambia, volvería a pasar. */
+    tiktokOther: ({ orderId, token, lang, user }) => {
+        const EN = lang === 'EN';
+        return {
+            title: EN ? `🔁 Another TikTok account was opened · #${orderId}` : `🔁 Se abrió otra cuenta de TikTok · #${orderId}`,
+            body: EN ? `Switch to @${user} on TikTok and tap “I’m ready” on your order.` : `Cámbiate a @${user} en TikTok y toca «Estoy listo» en tu pedido.`,
+            url: trackPath(token),
+            tag: `tiktok-${orderId}`,
+        };
     },
     /** Recordatorio de la reseña, al día siguiente de la entrega (lib/reviewAsk.js). */
     reviewAsk: ({ orderId, token, lang }) => {

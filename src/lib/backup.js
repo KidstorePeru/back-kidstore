@@ -80,8 +80,8 @@ export const strays = (keys, rows, now = Date.now()) => keys.filter((key) => {
 /* ── Leer la base ────────────────────────────────────────────────────────── */
 
 // Lo que NO se copia: lo que la tienda prometió borrar. Un respaldo dura hasta 6 meses y no puede alargarle la vida.
-//   · order_messages.secret_enc: el acceso a la cuenta de un cliente (se borra al terminar el pedido o a las 24 h). El mensaje
-//     sí va; restaurado, el chat lo muestra como un acceso ya borrado.
+//   · order_messages.secret_enc: el acceso a la cuenta de un cliente (se borra al terminar el pedido o a las 24 h) o el QR de
+//     TikTok (dura segundos). El mensaje sí va; restaurado, el chat lo muestra como un acceso ya borrado.
 //   · Contraseñas de juegos en los datos de un pedido: hoy no se piden ni se guardan, pero los pedidos de antes de la revisión
 //     de seguridad guardaban el formulario entero.
 // Lo que SÍ va, y por qué: el hash de la contraseña de cada cuenta y los códigos de seguimiento (sin ellos, los clientes no

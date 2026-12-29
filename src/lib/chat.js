@@ -4,6 +4,7 @@
 //   image  — imagen (R2 / disco); el comprobante inicial también se muestra así
 //   status — cambio de estado (lo escribe el sistema): body = estado, meta.note = motivo
 //   access — acceso a la cuenta cifrado (ver accessVault.js); se borra al terminar el pedido. meta.item = para qué producto es
+// Monedas de TikTok: status 'tt_…' = en qué paso va el QR (ver tiktokSteps.js).
 // Club de Fortnite Global: status 'club_code' / 'club_access' = lo que eligió el cliente; el código
 // va como texto con meta.clubCode (ver club.js).
 import crypto from 'node:crypto';
@@ -67,7 +68,7 @@ export async function hasOpenProblem(orderId, db = pool) {
 }
 
 /** Ejecuta fn(client, pedido) en una transacción con el pedido bloqueado: dos cambios a la vez van uno tras otro. */
-async function withLockedOrder(orderId, db, fn) {
+export async function withLockedOrder(orderId, db, fn) {
     const client = await db.connect();
     try {
         await client.query('BEGIN');
@@ -135,18 +136,20 @@ export function chatImageKey(ext) {
 
 /**
  * Guarda un mensaje y devuelve su id; null si `clientId` ya estaba en ese pedido (el navegador lo reintentó).
+ * `secretSeconds`: cuánto vale `secret` (sin él, ACCESS_TTL_HOURS). Con clock_timestamp: NOW() se queda en la hora en que
+ * empezó la transacción, y pudo esperar un rato a que otra soltara el pedido.
  * @param {import('pg').Pool | import('pg').PoolClient} [db]
  */
-export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null, clientId = null, imageHash = null }, db = pool) {
+export async function addMessage(orderId, { sender, kind = 'text', body = null, meta = null, imageKey = null, imageType = null, secret = null, secretSeconds = null, clientId = null, imageHash = null }, db = pool) {
     // fmt: lleva *negrita* y _cursiva_ (chatFormat.js). Los automáticos, siempre; los que escribe el equipo, si el panel lo
     // dice. Los de antes no lo tienen y se muestran tal cual.
     if (meta?.auto && body) meta = { ...meta, fmt: true };
     const r = await db.query(
-        `INSERT INTO order_messages (order_id, sender, kind, body, meta, image_key, image_type, secret_enc, client_id, image_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `INSERT INTO order_messages (order_id, sender, kind, body, meta, image_key, image_type, secret_enc, client_id, image_hash, secret_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp() + make_interval(secs => $11))
          ON CONFLICT (order_id, client_id) WHERE client_id IS NOT NULL DO NOTHING
          RETURNING id`,
-        [orderId, sender, kind, body, meta ? JSON.stringify(meta) : null, imageKey, imageType, secret, clientId, imageHash],
+        [orderId, sender, kind, body, meta ? JSON.stringify(meta) : null, imageKey, imageType, secret, clientId, imageHash, secretSeconds],
     );
     return r.rows[0] ? Number(r.rows[0].id) : null;
 }
@@ -321,22 +324,17 @@ export async function listMessages(orderId, after = 0, fmt = false) {
     }));
 }
 
-/** Borra el acceso guardado de un pedido (al terminarlo). Devuelve cuántos se borraron. */
+/** Borra lo cifrado de un pedido (al terminarlo): los accesos a su cuenta o el QR de TikTok. Devuelve cuántos se borraron. */
 export async function purgeAccess(orderId, db = pool) {
-    const r = await db.query(
-        `UPDATE order_messages SET secret_enc = NULL
-          WHERE order_id = $1 AND kind = 'access' AND secret_enc IS NOT NULL`,
-        [orderId],
-    );
+    const r = await db.query('UPDATE order_messages SET secret_enc = NULL WHERE order_id = $1 AND secret_enc IS NOT NULL', [orderId]);
     return r.rowCount;
 }
 
-/** Borra los accesos con más de 24 h (se llama cada pocos minutos desde app.js). */
+/** Borra lo cifrado que ya venció: a su hora (`secret_until`) o a las 24 h. Se llama cada minuto desde app.js. */
 export async function sweepExpiredAccess() {
     const r = await pool.query(
         `UPDATE order_messages SET secret_enc = NULL
-          WHERE kind = 'access' AND secret_enc IS NOT NULL
-            AND created_at < NOW() - make_interval(hours => $1)`,
+          WHERE secret_enc IS NOT NULL AND (secret_until <= NOW() OR created_at < NOW() - make_interval(hours => $1))`,
         [ACCESS_TTL_HOURS],
     );
     return r.rowCount;

@@ -244,6 +244,8 @@ async function prepare() {
             -- Código que pone el navegador a cada mensaje: un reintento no lo guarda dos veces.
             ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS client_id  VARCHAR(64);
             ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS image_hash VARCHAR(64);
+            -- Hasta cuándo vale lo cifrado en secret_enc (el QR de TikTok dura segundos). Sin fecha, las 24 h de siempre.
+            ALTER TABLE order_messages ADD COLUMN IF NOT EXISTS secret_until TIMESTAMPTZ;
             CREATE UNIQUE INDEX IF NOT EXISTS uq_order_messages_client ON order_messages(order_id, client_id) WHERE client_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_order_messages_hash ON order_messages(image_hash) WHERE image_hash IS NOT NULL;
             -- Cada devolución de dinero queda anotada (orders solo guarda la última).

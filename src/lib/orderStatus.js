@@ -9,7 +9,7 @@ import { deliveredExtras } from './netInvite.js';
 import { offHoursInfo } from './hours.js';
 import { giftsGoAlone, isGift } from './giftRules.js';
 import { trackUrl } from '../controllers/orders.controller.js';
-import { addMessage, purgeAccess, FINAL_STATUSES } from './chat.js';
+import { addMessage, purgeAccess, withLockedOrder, FINAL_STATUSES } from './chat.js';
 import { activationLinkText } from './activationLink.js';
 import { clubRedeemUrl, lastClubCodes } from './club.js';
 import { notifyOrder } from './chatBus.js';
@@ -17,6 +17,7 @@ import { addAutoMessage } from './chatAuto.js';
 import { pushToOrder, customerTexts } from './push.js';
 import { amountText } from './money.js';
 import { scheduleReviewAsk } from './reviewAsk.js';
+import { qrWasSent, tiktokState } from './tiktokSteps.js';
 
 export const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
 
@@ -46,6 +47,7 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
     kind: askedKind(ids),
     club: clubCodeOption(ids),
     modes: directModes(ids),
+    qrSent: directModes(ids).includes('qr') && await qrWasSent(order.id),
     invite: extras.invite,
     clubCode: extras.clubCode,
     codes: extras.clubCode ? (await lastClubCodes(order.id).catch(() => [])).map((code) => ({ code, url: clubRedeemUrl(code) })) : [],
@@ -71,11 +73,12 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
  *   alone: al confirmar el pago, todo el pedido se entrega solo: los avisos no dicen «apenas abramos» ·
  *   again: se rechaza también la otra captura que mandó tras el rechazo (rechazado → rechazado): se le avisa con el motivo
  *   nuevo, una sola vez aunque se pulse dos veces ·
- *   codeNow: se entrega al enviarle el código del Club, que queda justo encima: el mensaje y el aviso hablan de canjearlo.
+ *   codeNow: se entrega al enviarle el código del Club, que queda justo encima: el mensaje y el aviso hablan de canjearlo ·
+ *   notInside: solo si no estamos dentro de su cuenta de TikTok (se mira con el pedido bloqueado; devuelve null si lo estamos).
  * @returns {Promise<null | { order: any, changed: boolean, announce: () => void }>} `announce` manda el correo y el
  *   aviso push: se llama al final para no hacer esperar a quien cambió el estado.
  */
-export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false, alone = false, again = false, codeNow = false }) {
+export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false, alone = false, again = false, codeNow = false, notInside = false }) {
   const refund = status === 'refunded' && refundAmount != null;
   const params = [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount];
   const guards = [];
@@ -86,7 +89,7 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
     params.push(onlyRefundAt);
     guards.push(`date_trunc('milliseconds', refunded_at) IS NOT DISTINCT FROM $${params.length}::timestamptz`);
   }
-  const result = await pool.query(
+  const save = (db) => db.query(
     `WITH done AS (
      UPDATE orders SET status = $1::varchar, status_note = $3, updated_at = NOW(),
             -- (aquí "status" es el estado anterior) hora de la entrega, para cerrar el chat a las 48 h
@@ -109,6 +112,9 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
      SELECT * FROM done`,
     params,
   );
+  const result = notInside
+    ? await withLockedOrder(id, pool, async (client) => ((await tiktokState(id, client))?.inside ? { rows: [] } : save(client)))
+    : await save(pool);
   const order = result.rows[0];
   if (!order) return null; // ya no estaba en `onlyFrom`
   const changed = from !== status || refund || again; // otra devolución o un segundo rechazo también se le cuentan al cliente

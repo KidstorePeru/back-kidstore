@@ -6,10 +6,11 @@ import { FIRST_BOT, LAST_BOT } from '../lib/bots.js';
 import { codeLogin, nameWithRegion, usesZone } from '../lib/paymentProof.js';
 import { chatHtml } from '../lib/chatFormat.js';
 import { breakLinks, teamText } from '../lib/links.js';
-import { clientFields, mailName } from '../lib/mailText.js';
+import { clientFields, mailName, shortValue } from '../lib/mailText.js';
 import { payMethodName } from '../lib/payMethods.js';
 import { publicName } from '../lib/productNames.js';
 import { amountText } from '../lib/money.js';
+import { tiktokCoins } from '../lib/tiktok.js';
 
 /* ─────────────────────────────────────────────────────────────
    Bloques reutilizables
@@ -153,6 +154,7 @@ const FORM_LABELS = {
 
 /** `items`: con ellos se sabe si ese «servidor» es en realidad el Zone ID de Mobile Legends. */
 const formLabel = (lang, k, v, items = []) =>
+    (k === 'gameName' && items.some((i) => tiktokCoins(i.id)) ? (lang === 'EN' ? 'TikTok username' : 'Usuario de TikTok') : null) ||
     (k === 'server' && items.some((i) => usesZone(i.id) && i.details?.server === v) ? 'Zone ID' : null) ||
     (FORM_LABELS[lang] || FORM_LABELS.ES)[k] ||
     k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
@@ -379,7 +381,8 @@ export function orderAdminEmail({ orderId, dbId = null, name, email, phone, item
 
     const formRows = Object.entries(formData || {})
         .filter(([k, v]) => !['notes', 'name', 'phone', 'email'].includes(k) && v)
-        .map(([k, v]) => infoRow(formLabel('ES', k, v, items), typed(v)))
+        // Con su @: sin él, «maria.live» parece una web, se corta con un carácter invisible y ya no se puede copiar.
+        .map(([k, v]) => infoRow(formLabel('ES', k, v, items), typed(k === 'gameName' && items.some((i) => tiktokCoins(i.id)) ? `@${v}` : v)))
         .join('');
 
     const content = `
@@ -533,6 +536,14 @@ const STATUS_T = {
             h1: '¡Tu pago está confirmado!',
             lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. ${off ? `Ahora estamos fuera de horario: ${off.when}, apenas abramos,` : 'En breve'} te dejamos en el chat de tu pedido el <strong style="color:#171b2a;">link para activar tu prueba de Discord Nitro de 3 meses</strong>; no necesitamos tu cuenta ni tu contraseña.<br><br>Recuerda: tu cuenta de Discord debe tener <strong style="color:#171b2a;">al menos 1 mes de creada</strong> y <strong style="color:#171b2a;">nunca haber tenido una suscripción activa de Nitro</strong>. Para activarlo necesitas un método de pago activo: Discord te cobra 0.99 US$ y te los reembolsa de inmediato. El link <strong style="color:#171b2a;">vale 24 horas</strong> y solo se puede activar una vez por dirección IP o método de pago. Al terminar los 3 meses, <strong style="color:#171b2a;">Discord renueva el Nitro a su precio normal</strong>: si no quieres seguir, cancela antes en Ajustes de Discord.`,
         },
+        // Monedas de TikTok: falta que él esté conectado y apruebe un QR (lib/tiktok.js).
+        processing_qr: {
+            subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
+            pre: (id, off) => `Confirmamos tu pago del pedido #${id}. ${off ? `Entra a tu pedido ${off.when}` : 'Entra a tu pedido'} con tu celular a mano y toca «Estoy listo».`,
+            eyebrow: 'Pago confirmado',
+            h1: '¡Tu pago está confirmado!',
+            lead: (id, _, off) => `Confirmamos el pago de tu pedido <strong style="color:#171b2a;">#${id}</strong>. Falta un paso tuyo${off ? `, ${off.when}, cuando abramos` : ''}: con tu celular a mano, entra a tu pedido y toca <strong style="color:#171b2a;">«Estoy listo»</strong>.<br><br>Te saldrá un botón para aprobar en TikTok que entremos a tu cuenta (en la computadora, un código QR). Dura menos de 2 minutos. Con eso abrimos una sesión, cargamos tus monedas y la cerramos.<br><br><strong style="color:#171b2a;">Nunca te pedimos tu contraseña.</strong> Si TikTok te manda un código, escríbelo solo en la página de tu pedido, en ningún otro lado.`,
+        },
         // Pase (regalo): sin contraseña; el cliente agrega a uno de nuestros bots + 48 h de Epic.
         processing_uid: {
             subject: (id) => `Pago confirmado — pedido #${id} — KidStore`,
@@ -611,6 +622,8 @@ const STATUS_T = {
         confirm: '✅ Cuando lo revises, <strong style="color:#171b2a;">entra a tu pedido y confírmanos que ya lo recibiste.</strong>',
         passWait: 'Ya compramos tu Gamepass. <strong style="color:#171b2a;">Roblox deja los Robux como pendientes y te los acredita en unos 5 días.</strong>',
         keyLink: '🔗 Tu link de activación está en el chat de tu pedido, con los pasos para activarlo. <strong style="color:#171b2a;">Vale 24 horas: actívalo hoy mismo.</strong> Ábrelo, inicia sesión con tu cuenta de Discord y agrega un método de pago activo (Discord te cobra 0.99 US$ y te los reembolsa de inmediato).',
+        qrClosed: '🔒 Ya cerramos nuestra sesión en tu cuenta de TikTok. Puedes comprobarlo en la app: Perfil → ☰ → Ajustes y privacidad → Seguridad y permisos → Administrar dispositivos.',
+        qrCheck: '🔒 Si llegaste a aprobar en TikTok, mira que nuestra sesión ya no esté abierta: Perfil → ☰ → Ajustes y privacidad → Seguridad y permisos → Administrar dispositivos.',
         safeAccess: '🔒 Nunca te pediremos tu contraseña por WhatsApp ni por correo: envíala solo con el botón seguro del chat de tu pedido.',
         safeCode: '🔒 Solo necesitamos el correo de tu Supercell ID, sin contraseña: envíalo con el botón seguro del chat de tu pedido.',
     },
@@ -646,6 +659,13 @@ const STATUS_T = {
             eyebrow: 'Payment confirmed',
             h1: 'Your payment is confirmed!',
             lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. ${off ? `We're closed right now: ${off.when}, as soon as we open, we'll leave` : "We'll shortly leave"} in your order chat the <strong style="color:#171b2a;">link to activate your 3-month Discord Nitro trial</strong>; we don't need your account or your password.<br><br>Remember: your Discord account must be <strong style="color:#171b2a;">at least 1 month old</strong> and must <strong style="color:#171b2a;">never have had an active Nitro subscription</strong>. You need an active payment method to activate it: Discord charges US$0.99 and refunds it right away. The link is <strong style="color:#171b2a;">valid for 24 hours</strong> and can only be activated once per IP address or payment method. When the 3 months end, <strong style="color:#171b2a;">Discord renews Nitro at its regular price</strong>: if you don't want to continue, cancel before then in Discord Settings.`,
+        },
+        processing_qr: {
+            subject: (id) => `Payment confirmed — order #${id} — KidStore`,
+            pre: (id, off) => `We confirmed your payment for order #${id}. Open your order ${off ? `${off.when} ` : ''}with your phone at hand and tap “I'm ready”.`,
+            eyebrow: 'Payment confirmed',
+            h1: 'Your payment is confirmed!',
+            lead: (id, _, off) => `We confirmed the payment for your order <strong style="color:#171b2a;">#${id}</strong>. There's one step left for you${off ? `, ${off.when}, once we open` : ''}: with your phone at hand, open your order and tap <strong style="color:#171b2a;">“I'm ready”</strong>.<br><br>You'll get a button to approve our sign-in on TikTok (on a computer, a QR code). It lasts less than 2 minutes. That opens a session: we add your Coins and close it.<br><br><strong style="color:#171b2a;">We never ask for your password.</strong> If TikTok sends you a code, type it only on your order page, nowhere else.`,
         },
         processing_uid: {
             subject: (id) => `Payment confirmed — order #${id} — KidStore`,
@@ -722,6 +742,8 @@ const STATUS_T = {
         confirm: '✅ Once you\'ve checked it, <strong style="color:#171b2a;">open your order and confirm you got it.</strong>',
         passWait: 'We bought your Gamepass. <strong style="color:#171b2a;">Roblox holds the Robux as pending and credits them in about 5 days.</strong>',
         keyLink: '🔗 Your activation link is in your order chat, with the steps to activate it. <strong style="color:#171b2a;">It\'s valid for 24 hours: activate it today.</strong> Open it, sign in with your Discord account and add an active payment method (Discord charges US$0.99 and refunds it right away).',
+        qrClosed: '🔒 We already closed our session on your TikTok account. You can check it in the app: Profile → ☰ → Settings and privacy → Security & permissions → Manage devices.',
+        qrCheck: "🔒 If you approved our sign-in on TikTok, check that our session is no longer open: Profile → ☰ → Settings and privacy → Security & permissions → Manage devices.",
         safeAccess: "🔒 We'll never ask for your password on WhatsApp or by email — send it only with the secure button in your order chat.",
         safeCode: '🔒 We only need your Supercell ID email, no password: send it with the secure button in your order chat.',
     },
@@ -735,20 +757,22 @@ const netLink = (kind) => {
     return `<a href="https://www.kidstoreperu.net/${page}?utm_source=kidstoreperu.com&amp;utm_medium=email&amp;utm_campaign=pedido-entregado-correo${tag}" style="color:#6846c5; font-weight:700; text-decoration:underline;">KidStorePeru.net</a>`;
 };
 
-export function orderStatusEmail({ reviewed = false, orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, codes = [], onlyClub = false, off = null, giftAuto = false }) {
+export function orderStatusEmail({ reviewed = false, orderId, name, status, items = [], lang = 'ES', note = '', trackUrl = null, proof = false, shot = false, kind = 'access', amount = '', club = false, modes = [], invite = null, clubCode = false, codes = [], onlyClub = false, off = null, giftAuto = false, qrSent = false }) {
     const T = STATUS_T[lang] || STATUS_T.ES;
     const gift = kind === 'gift';
     // reviewed: ya dejó su reseña (se le entregó otra vez): no se le vuelve a pedir, solo que confirme.
     // club: Club de Fortnite Global, el cliente elige en el chat cómo activarlo (código o su cuenta).
     // modes (directModes): entregas sin acceso del pedido. 'key': prueba de Discord Nitro, con un link de activación;
-    // 'pass': Robux comprando su Gamepass, que Roblox acredita unos 5 días después.
+    // 'pass': Robux comprando su Gamepass, que Roblox acredita unos 5 días después; 'qr': monedas de TikTok (van solas en su pedido).
     // off: pago confirmado con la tienda cerrada (lib/hours.js → offHoursInfo): el correo dice cuándo lo atendemos.
     // invite: 'gift' | 'pavos' | 'packs' | 'club'; al entregar, abajo del todo se le invita a kidstoreperu.net.
     // giftAuto: todos los regalos del pedido salen solos (lib/gifts.js).
     // clubCode: se entregó con un código del Club; al entregar se le recuerda canjearlo (lib/netInvite.js → deliveredExtras).
+    // qrSent: monedas de TikTok a las que se les llegó a mandar un QR; si el pedido termina sin entregarse, que mire que no quede
+    // abierta nuestra sesión.
     // codes: esos códigos ({ code, url }), para canjearlos desde el correo · onlyClub: el pedido no lleva nada más.
     const code = status === 'delivered' && proof && clubCode && codes.length > 0;
-    const S = (proof && status === 'processing' && (gift ? (giftAuto ? T.processing_gift_auto : T.processing_gift) : kind === 'uid' ? (modes.length === 1 && modes[0] === 'key' ? T.processing_key : T.processing_uid)
+    const S = (proof && status === 'processing' && (gift ? (giftAuto ? T.processing_gift_auto : T.processing_gift) : kind === 'uid' ? (modes.length === 1 && T[`processing_${modes[0]}`] || T.processing_uid)
         : club ? T.processing_club : T.processing_proof)) || (code && onlyClub && T.delivered_code) || T[status];
     if (!S) return null; // "pending" u otros: no se avisa
     const waHref = `https://wa.me/${BRAND.waNumber}?text=${encodeURIComponent(T.waText(orderId))}`;
@@ -767,6 +791,8 @@ export function orderStatusEmail({ reviewed = false, orderId, name, status, item
         ${status === 'delivered' && gift ? LEAD(T.giftAccept) : ''}
         ${status === 'delivered' && proof && modes.includes('key') ? LEAD(T.keyLink) : ''}
         ${status === 'delivered' && modes.includes('pass') ? LEAD(T.passWait) : ''}
+        ${status === 'delivered' && modes.includes('qr') ? LEAD(T.qrClosed) : ''}
+        ${qrSent && ['cancelled', 'rejected', 'refunded'].includes(status) ? LEAD(T.qrCheck) : ''}
         ${status === 'delivered' && proof && clubCode && !code ? LEAD(T.clubCode) : ''}
         ${proof && status === 'processing' && !gift && kind !== 'uid' ? LEAD(`<strong style="color:#171b2a;">${codeLogin(kind) ? T.safeCode : T.safeAccess}</strong>`) : ''}
       </td></tr>
@@ -983,6 +1009,53 @@ export function chatMessageEmail({ orderId, name, text = '', image = false, auto
         subject: T.subject(orderId),
         html: renderEmail({ preheader: T.pre(orderId), content, lang }),
     };
+}
+
+const QR_AGAIN_T = {
+    ES: {
+        subject: (id) => `Falta un paso en tu pedido #${id} — KidStore`,
+        pre: (id) => `Para cargar tus monedas de TikTok del pedido #${id} tienes que aprobar otra vez.`,
+        eyebrow: 'Falta un paso',
+        h1: 'Aprueba otra vez en TikTok',
+        again: (id) => `Para cargar las monedas de tu pedido <strong style="color:#171b2a;">#${id}</strong> tienes que aprobar otra vez en TikTok.`,
+        other: (id, user) => `Al aprobar en TikTok para tu pedido <strong style="color:#171b2a;">#${id}</strong> se abrió otra cuenta. En la app, cámbiate a ${user ? `<strong style="color:#171b2a;">@${esc(user)}</strong>` : 'la cuenta que escribiste en tu pedido'}.`,
+        steps: 'Con tu celular a mano, entra a tu pedido y toca <strong style="color:#171b2a;">«Estoy listo»</strong>. Ahí te saldrá de nuevo cómo aprobar.',
+        wrote: 'También te escribimos en el chat de tu pedido.',
+        note: '🔒 Nunca te pedimos tu contraseña. Si TikTok te manda un código, escríbelo solo en la página de tu pedido.',
+    },
+    EN: {
+        subject: (id) => `One step left for your order #${id} — KidStore`,
+        pre: (id) => `To add the TikTok Coins of order #${id}, you need to approve again.`,
+        eyebrow: 'One step left',
+        h1: 'Approve again on TikTok',
+        again: (id) => `To add the Coins of your order <strong style="color:#171b2a;">#${id}</strong>, you need to approve again on TikTok.`,
+        other: (id, user) => `When you approved on TikTok for your order <strong style="color:#171b2a;">#${id}</strong>, another account was opened. In the app, switch to ${user ? `<strong style="color:#171b2a;">@${esc(user)}</strong>` : 'the account you entered in your order'}.`,
+        steps: 'With your phone at hand, open your order and tap <strong style="color:#171b2a;">“I\'m ready”</strong>. It will show you how to approve again.',
+        wrote: 'We also wrote to you in your order chat.',
+        note: '🔒 We never ask for your password. If TikTok sends you a code, type it only on your order page.',
+    },
+};
+
+/** Monedas de TikTok: hace falta que apruebe otro QR y no tiene la página abierta (lib/chatNotice.js). `other`: se abrió otra cuenta · `wrote`: tiene además un mensaje nuestro sin leer. */
+export function tiktokAgainEmail({ orderId, name, user = '', other = false, wrote = false, lang = 'ES', trackUrl }) {
+    const T = QR_AGAIN_T[lang] || QR_AGAIN_T.ES, S = STATUS_T[lang] || STATUS_T.ES;
+    const content = `
+    <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+      <tr><td style="padding:38px 36px 0;">
+        ${EYEBROW(T.eyebrow)}
+        ${H1(T.h1)}
+        ${LEAD(S.greeting(mailName(name)))}
+        ${LEAD(other ? T.other(orderId, shortValue(user)) : T.again(orderId))}
+        ${LEAD(T.steps)}${wrote ? LEAD(T.wrote) : ''}
+      </td></tr>
+      <tr><td style="padding:26px 36px 0;">
+        ${button(esc(trackUrl), S.trackCtaChat)}
+      </td></tr>
+      <tr><td style="padding:16px 36px 40px; text-align:center;">
+        ${MUTED(T.note)}
+      </td></tr>
+    </table>`;
+    return { subject: T.subject(orderId), html: renderEmail({ preheader: T.pre(orderId), content, lang }) };
 }
 
 /* ─────────────────────────────────────────────────────────────
