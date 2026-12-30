@@ -54,15 +54,15 @@ export function giftLeftText(step, { lang, items = [], readyAt, why, bots, added
     const left = many ? `*${items.length} ${EN ? 'gifts' : 'regalos'}*` : bold(lit(items[0]));
     if (step === 'unavailable') return waitText(EN, { many, left, bots, added, why, readyAt, part: true });
     const when = limaWhen(readyAt, EN ? 'EN' : 'ES'), tip = botsTip(added, EN);
-    return (EN ? `⏳ Still to go: ${left}. ${many ? 'They go' : 'It goes'} out on ${many ? 'their' : 'its'} own *${when}* (Peru time)${behind ? ': other gifts go first' : `, when Fortnite's 48 hours of friendship are up`}.`
-        : `⏳ ${many ? 'Faltan' : 'Falta'} ${left}. ${many ? 'Salen solos' : 'Sale solo'} *${when}* (hora de Perú)${behind ? ': antes van otros regalos de la cola' : ', al cumplirse las 48 horas de amistad que exige Fortnite'}.`) + (tip ? `\n\n${tip}` : '');
+    return (EN ? `⏳ Still to go: ${left}. ${many ? 'They go' : 'It goes'} out on ${many ? 'their' : 'its'} own *${when}* (Peru time)${behind ? ', when another gift frees up: Fortnite allows 5 every 24 hours per account' : `, when Fortnite's 48 hours of friendship are up`}.`
+        : `⏳ ${many ? 'Faltan' : 'Falta'} ${left}. ${many ? 'Salen solos' : 'Sale solo'} *${when}* (hora de Perú)${behind ? ', cuando se libere otro envío: Fortnite permite 5 regalos cada 24 horas por cuenta' : ', al cumplirse las 48 horas de amistad que exige Fortnite'}.`) + (tip ? `\n\n${tip}` : '');
 }
 
 /** «full»: la cuenta que agregó tiene la lista de amigos llena y no lo aceptará: le toca agregar otra.
  *  @param {'not_added'|'full'|'pending_acceptance'|'waiting_friendship'|'unavailable'} step
  *  @param {{ lang?: string, items?: string[], accounts?: string[], readyAt?: string|null, leavesAt?: number|null, why?: string, again?: boolean, bots?: number, added?: number, behind?: boolean, spread?: boolean }} o
  *    leavesAt: cuándo sale de la tienda el primero de esos objetos · why, again, bots, added: ver waitText
- *    behind: a `readyAt` ya habrá cumplido las 48 h, pero antes van otros regalos de la cola · spread: van a horas distintas, y esa es la primera */
+ *    behind: a `readyAt` ya habrá cumplido las 48 h, pero recién ahí hay un envío libre (sus bots ya usaron los suyos, o los usan los que van antes) · spread: van a horas distintas, y esa es la primera */
 export function giftStepText(step, { lang, items = [], accounts = [], readyAt, leavesAt, why, again, bots, added, behind, spread } = {}) {
     const EN = lang === 'EN', L = EN ? 'EN' : 'ES', many = items.length !== 1;
     // Con varios objetos no se listan todos: el mensaje es de la amistad, no del pedido.
@@ -79,8 +79,8 @@ export function giftStepText(step, { lang, items = [], accounts = [], readyAt, l
             + (addBy && addBy > Date.now() ? `\n\n⏰ Hazlo antes ${beforeEs(limaWhen(addBy, L))} (hora de Perú): después, ${many ? 'alguno ' : ''}saldría de la tienda sin poder enviártelo.` : '');
     // Ya somos amigos: la hora es la del panel, que cuenta los regalos que van antes. A veces es más tarde que las 48 horas.
     const at = readyAt ? limaWhen(readyAt, L) : '', from = `*${at.replace(/^on /, '')}*`, friends = EN
-        ? `🤝 *We're friends in Fortnite now.* ${many ? (spread ? 'Your gifts start going' : 'Your gifts go') : `${what} goes`} out on ${many ? 'their' : 'its'} own ${behind && at ? `${spread ? `from ${from}` : `*${at}*`} (Peru time): the 48 hours are up before that, but other gifts go first` : spread && at ? `from ${from} (Peru time), as the 48 hours are up` : `when the 48 hours are up${at ? `: *${at}* (Peru time)` : ''}`}.${end}`
-        : `🤝 *Ya somos amigos en Fortnite.* ${many ? (spread ? 'Tus regalos van saliendo solos' : 'Tus regalos salen solos') : `${what} sale solo`} ${behind && at ? `${spread ? 'desde ' : ''}*${at}* (hora de Perú): las 48 horas se cumplen antes, pero hay otros regalos en la cola` : spread && at ? `desde *${at}* (hora de Perú), al cumplirse las 48 horas` : `cuando se cumplan las 48 horas${at ? `: *${at}* (hora de Perú)` : ''}`}.${end}`;
+        ? `🤝 *We're friends in Fortnite now.* ${many ? (spread ? 'Your gifts start going' : 'Your gifts go') : `${what} goes`} out on ${many ? 'their' : 'its'} own ${behind && at ? `${spread ? `from ${from}` : `*${at}*`} (Peru time): the 48 hours are up before that, but no gift frees up until then (Fortnite allows 5 every 24 hours per account)` : spread && at ? `from ${from} (Peru time), as the 48 hours are up` : `when the 48 hours are up${at ? `: *${at}* (Peru time)` : ''}`}.${end}`
+        : `🤝 *Ya somos amigos en Fortnite.* ${many ? (spread ? 'Tus regalos van saliendo solos' : 'Tus regalos salen solos') : `${what} sale solo`} ${behind && at ? `${spread ? 'desde ' : ''}*${at}* (hora de Perú): las 48 horas se cumplen antes, pero recién ahí se libera un envío (Fortnite permite 5 cada 24 horas por cuenta)` : spread && at ? `desde *${at}* (hora de Perú), al cumplirse las 48 horas` : `cuando se cumplan las 48 horas${at ? `: *${at}* (hora de Perú)` : ''}`}.${end}`;
     if (EN) return {
         not_added: `🎁 To send you ${what}, add ${all || 'one of our accounts'} as ${three.length > 1 ? 'friends' : 'a friend'} in Fortnite.${more}${rule}`,
         full: `🤝 The account you added can't take more friends. To send you ${what}, also add ${list}.${rule}`,

@@ -104,18 +104,19 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         : { not_added: 'not_added', pending_acceptance: 'pending_acceptance', waiting_friendship: 'waiting_friendship', unavailable: 'no_slots' }[delivery(p).status] ?? '');
     /** Otra cuenta que agregó cumple sus 48 h antes de que se libere un envío: el panel espera a esa. */
     const young = (p) => { const at = Math.min(...(p.friends ?? []).filter((a) => a.friendship === 'waiting' && !a.problem).map((a) => Date.parse(a.ready_at))); return at < (p.readyAt ?? Infinity) ? at : null; };
-    /** Cuándo lo intenta de nuevo, como el panel de verdad: 30 s después de esa hora, como mucho en 6 h y 3 min antes de que salga de la tienda. */
-    const nextTry = (p, code, leaves) => {
+    /** Cuándo lo intenta de nuevo, como el panel de verdad (desde el 2026-12-30): 30 s después de que una cuenta pueda, aunque falten días y
+     *  contando los que van antes (`turn`); si no se sabe, en 15 min. Si para entonces ya no está en la tienda, 3 min antes de que salga. */
+    const nextTry = (p, code, leaves, turn) => {
         const now = api.now(), at = code === 'no_slots' ? p.readyAt : code === 'waiting_friendship' ? (p.status === 'unavailable' ? young(p) : p.readyAt) : null, last = Date.parse(leaves ?? '') - 3 * 60_000;
         if (!code) return now;
-        const next = Math.max(now + 60_000, Math.min(now + 6 * H, at ? at + 30_000 : now + 15 * 60_000));
-        return next > last ? (last > now ? last : now + 60_000) : next;
+        const next = Math.max(now + 60_000, at ? at + 30_000 : now + 15 * 60_000), own = next > last ? (last > now ? last : now + 60_000) : next;
+        return turn < Date.parse(leaves ?? '') ? Math.max(own, turn + 30_000) : own;
     };
     const codeOf = (i, p) => i.waiting_code ?? api.code?.(i) ?? (p.each?.[i.offer_id]?.status === 'ready' ? '' : waitCode(p));
     /** `full`: con `delivery` y la hora de cada objeto en cola (GET /orders/{id}, POST /orders y el aviso de espera; la lista y los demás avisos no lo traen). */
     const view = (o, full = true) => {
         const { _p, _sig, ...rest } = o, p = _p(), wait = o.items.filter((i) => i.status === 'queued');
-        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, _told, _told_at, ...i }) => ({ ...i, ...(i.status === 'queued' ? { next_attempt_at: i.next_attempt_at ?? iso(nextTry(p, codeOf(i, p), i.leaves_at)), ...(full && !api.old ? { ready_at: iso(forecast(p, i.offer_id, codeOf(i, p)).at) } : {}) } : {}),
+        return JSON.parse(JSON.stringify({ ...rest, items: o.items.map(({ _at, _fail, _told, _told_at, ...i }) => ({ ...i, ...(i.status === 'queued' ? { next_attempt_at: i.next_attempt_at ?? iso(nextTry(p, codeOf(i, p), i.leaves_at, forecast(p, i.offer_id, codeOf(i, p)).at)), ...(full && !api.old ? { ready_at: iso(forecast(p, i.offer_id, codeOf(i, p)).at) } : {}) } : {}),
             waiting_code: i.status === 'queued' ? codeOf(i, p) : '', error_code: i.error_code ?? '', sent_by_hand: !!i.sent_by_hand })), ...(full && wait.length ? { delivery: delivery(p, byPrice(wait).map((i) => forecast(p, i.offer_id, codeOf(i, p)))) } : {}) }));
     };
     const settle = (o) => {

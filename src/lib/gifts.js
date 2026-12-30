@@ -118,7 +118,8 @@ function friendOf(d) {
 /** En qué está ESE regalo de un pedido. El panel da la hora de cada uno (`ready_at`: null = ya puede salir, o no se sabe
  *  cuándo); la amistad la dice del pedido entero: si no sale ninguno, la del más caro; si una parte sale ya, la del último.
  *  @returns {{ friend: string, readyAt: string|null, goes?: true, behind?: true }} goes: sale ya · behind: a esa hora ya habrá
- *    cumplido las 48 h, pero antes van otros regalos de la cola */
+ *    cumplido las 48 h, pero recién ahí hay un envío libre: sus bots ya usaron los suyos (`waiting_code` «no_slots»), o los usan los que
+ *    van antes en la cola */
 function stateOf(d, item) {
     const code = item.waiting_code ?? '?', now = Date.now(), at = item.ready_at === undefined && !(inPart(d) && GOING.includes(code)) ? d.ready_at : item.ready_at, t = Date.parse(at ?? '');
     const young = youngOf(d), old = friendsOf(d).some((a) => a.friendship === 'complete');
@@ -712,7 +713,7 @@ function readRow(data, row) {
     const item = itemOf(data, row), d = data.delivery && typeof data.delivery === 'object' ? data.delivery : null, code = item.waiting_code ?? '?';
     const queue = data.items.filter((i) => i?.status === 'queued'), waits = item.status === 'queued' && d, now = Date.now(), leaves = Date.parse(item.leaves_at ?? ''), next = Date.parse(item.next_attempt_at ?? '');
     const info = {
-        check: item.needs_check === true, cancelling: item.cancel_requested === true, mates: item.status === 'cancelled' || matesFailed(data, row), wait: shortReason(item.waiting_reason, 200) || null, next: iso(item.next_attempt_at), leaves: iso(item.leaves_at),
+        check: item.needs_check === true, cancelling: item.cancel_requested === true, mates: item.status === 'cancelled' || matesFailed(data, row), wait: shortReason(item.waiting_reason, 290) || null, next: iso(item.next_attempt_at), leaves: iso(item.leaves_at),
         from: clip(item.sent_from, 60) || null, sentAt: iso(item.sent_at), seen: new Date().toISOString(), lostAt: null, misses: 0,
         code: clip(item.status === 'failed' ? item.error_code : item.waiting_code, 40) || null, byHand: item.sent_by_hand === true,
         ...(row.info?.again && item.status !== 'failed' ? { again: null } : {}), // el reintento ya entró
@@ -783,7 +784,7 @@ async function settle(row, data, opts = {}) {
             const saved = await save(row, { status, reason: info.wait, finished_at: null, wake_at: stuck ? inSeconds(20) : kept && !past ? inSeconds(65) : nextLook(row, item) }, { ...info, ...(past ? { regroup: null } : {}) });
             if (!saved) return load(row.id);
             const was = row.info ?? {}, now = saved.info ?? {};
-            if (status !== row.status || ['friend', 'goes', 'slotLate', 'owner'].some((k) => (now[k] || null) !== (was[k] || null)) || !sameHour(now.readyAt, was.readyAt)) notifyOrder(row.order_id);
+            if (status !== row.status || ['friend', 'goes', 'slotLate', 'owner', 'code', 'wait'].some((k) => (now[k] || null) !== (was[k] || null)) || !sameHour(now.readyAt, was.readyAt)) notifyOrder(row.order_id);
             if (want && status === 'processing') await tell(saved, data).catch((err) => console.error('❌ Regalos (aviso al cliente):', err.message));
             // Le falta algo que solo puede hacer el dueño (pavos, volver a vincular la cuenta): se avisa al saberlo, aunque
             // falten horas de amistad, y otra vez cuando ya tendría que salir. Sin motivo de espera, el panel está por enviarlo.
@@ -975,7 +976,7 @@ async function tell(row, data) {
 /** Lo que ve el cliente en «Mi pedido»: por cada jugador, en qué va y qué le toca hacer.
  * @returns {Promise<null | { player: string, platform: string, status: string, message: string, readyAt: string|null, accounts: string[], bots?: number, added?: number, slotLate?: true, behind?: true, addBefore: string|null, wait?: number, unsure?: true,
  *    items: { name: string, state: 'sent'|'sending'|'waiting'|'team', late?: true, readyAt?: string }[] }[]>} null = ese pedido va a mano, como siempre ·
- *    unsure: pidió comprobar y no se pudo · behind: a `readyAt` ya habrá cumplido las 48 h, pero antes van otros regalos · late: sale de la tienda antes de poder enviárselo · readyAt: desde cuándo puede salir ese */
+ *    unsure: pidió comprobar y no se pudo · behind: a `readyAt` ya habrá cumplido las 48 h, pero recién ahí hay un envío libre · late: sale de la tienda antes de poder enviárselo · readyAt: desde cuándo puede salir ese */
 export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) {
     if (!['payment_review', 'processing'].includes(order.status)) return null;
     const { form_data: form } = (await pool.query('SELECT form_data FROM orders WHERE id = $1', [order.id])).rows[0] ?? {};

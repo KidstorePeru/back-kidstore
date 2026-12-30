@@ -1652,12 +1652,36 @@ test('cumple las 48 horas, pero antes van otros regalos: se le da la hora de ver
     const y = young(5), at = Date.parse(y.ready_at) + 4 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: at, friends: [y] } };
     const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing');
     const [said] = await until(async () => { const w = await waits(id); return w.length && w; });
-    assert.ok(said.includes(`sale solo *${limaWhen(at)}* (hora de Perú): las 48 horas se cumplen antes, pero hay otros regalos en la cola.`), said);
+    assert.ok(said.includes(`sale solo *${limaWhen(at)}* (hora de Perú): las 48 horas se cumplen antes, pero recién ahí se libera un envío (Fortnite permite 5 cada 24 horas por cuenta).`), said);
     // Ya las cumplió y sigue siendo a esa hora: ya lo sabe.
     api.players = { Ana: { status: 'unavailable', readyAt: at, friends: complete(1) } }; await later15(); await run(3); assert.equal((await waits(id)).length, 1);
     const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0]; assert.deepEqual([g.status, Date.parse(g.readyAt)], ['unavailable', at]);
     // Y si se corre tanto que el objeto ya no estará en la tienda, el equipo se entera a tiempo.
     leaves('pico', 7); await run(3); await until(() => alerts().some((a) => a.includes(`#${num} `) && /no pueden enviarlo hasta/.test(a)));
+});
+
+test('el panel aclara el motivo sin que cambie la hora: se guarda enseguida y nadie recibe otro mensaje', async () => {
+    // Cumple las 48 h dentro de 20 h, y para entonces su bot no tendrá un envío libre hasta 10 h después: «no_slots», y lo intentará a esa hora.
+    const y = young(20), at = Date.parse(y.ready_at) + 10 * H; api.players = { Ana: { status: 'waiting_friendship', readyAt: at, friends: [y] } };
+    const id = await order(), num = n; await move(id, 'processing'); await settled(id, 'processing'); await until(async () => (await waits(id)).length); await api.tellWaits(); await sleep(120);
+    const before = await last(id); assert.equal(before.info.code, 'waiting_friendship'); assert.ok(Math.abs(Date.parse(before.info.next) - at - 30_000) < 5_000, 'la hora del intento puede ser dentro de más de 6 horas');
+    // Aunque falte un día, la web lo sigue mirando por si se pierde un aviso.
+    assert.ok(Date.parse(before.wake_at) - Date.now() < 15 * 60_000);
+    await pool.query("UPDATE supplier_orders SET wake_at = NOW() + INTERVAL '1 hour'"); api.code = () => 'no_slots';
+    assert.equal(await api.tellWaits(), 1); const r = await until(async () => { const x = await last(id); return x.info.code === 'no_slots' && x; });
+    assert.deepEqual([r.status, r.info.friend, r.info.behind, Date.parse(r.info.readyAt), r.info.slotLate], ['processing', 'waiting_friendship', true, at, null]);
+    await run(3); await sleep(80); assert.equal((await waits(id)).length, 1); assert.equal(alerts().filter((a) => a.includes(`#${num} `)).length, 0);
+    const g = (await post(`/orders/track/token_de_prueba_${num}/gift`, {})).gift[0];
+    assert.deepEqual([g.status, g.behind, Date.parse(g.readyAt)], ['waiting_friendship', true, at]); assert.ok(!JSON.stringify(g).includes(r.info.next), 'la hora del intento no se le enseña al cliente');
+    api.code = null;
+});
+
+test('agrega otro bot que sí llega y el panel todavía dice el motivo de antes: vale la hora, no se da por perdido', async () => {
+    // Visto en el panel de verdad: recién agregado, el motivo y el último intento son los de antes hasta 5 minutos; la hora ya es la nueva.
+    const y = young(8), at = Date.parse(y.ready_at); api.code = () => 'no_slots';
+    const { mine, id } = await waiting([gift('pico')], { status: 'waiting_friendship', readyAt: at, friends: [young(5), y] }, () => { leaves('pico', 10); api.orders[0].items[0].next_attempt_at = new Date(Date.now() + 10 * H - 3 * 60_000).toISOString(); });
+    await run(3); await sleep(80); const r = await last(id);
+    assert.deepEqual([r.info.slotLate, r.info.friend, Date.parse(r.info.readyAt)], [null, 'waiting_friendship', at]); assert.equal(mine().length, 0); api.code = null;
 });
 
 test('varios regalos, cada uno a su hora: el chat dice desde cuándo van saliendo y «Mi pedido» la de cada uno', async () => {

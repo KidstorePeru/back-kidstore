@@ -89,10 +89,10 @@ test('textos: cortos, con el dato justo y sin nada roto', () => {
     assert.doesNotMatch(giftStepText('not_added', { items: ['Pico'], accounts: ['KS1'], leavesAt: Date.now() + 3600_000 }), /Hazlo|Mejor/);
     assert.match(botsTip(1), new RegExp(`Solo tienes \\*1 de nuestros ${BOTS} bots\\*`)); assert.match(botsTip(3), /^💡 Tienes \*3 de/); assert.deepEqual([botsTip(0), botsTip(undefined), botsTip(ENOUGH_BOTS)], ['', '', '']);
     assert.match(plainChat(giftLeftText('waiting_friendship', { items: ['Pico'], readyAt: new Date(far).toISOString(), added: 7 }), true), /^⏳ Falta Pico\. Sale solo .*\(hora de Perú\), al cumplirse las 48 horas de amistad que exige Fortnite\.$/);
-    // La hora es la del panel, que cuenta los regalos que van antes en la cola: a veces es más tarde que las 48 horas.
+    // La hora es la del panel, que cuenta los envíos usados y los que van antes: a veces es más tarde que las 48 horas.
     for (const lang of ['ES', 'EN']) for (const items of [['Pico'], ['Uno', 'Dos']]) for (const behind of [false, true]) for (const spread of [false, true]) for (const h of [3, 30, 60]) {
         const at = new Date(Date.now() + h * 3600_000).toISOString(), o = { lang, items, readyAt: at, behind, spread: spread && items.length > 1, added: 2 }, t = plainChat(giftStepText('waiting_friendship', o), true), l = plainChat(giftLeftText('waiting_friendship', o), true);
-        for (const x of [t, l]) { assert.ok(words(x) <= 75, x); assert.ok(x.includes(limaWhen(at, lang).replace(/^on /, '')), x); assert.doesNotMatch(x, /undefined|null| {2}|\.\.|pavos|from on /, x); assert.equal(/cola|go first/.test(x), behind, x); }
+        for (const x of [t, l]) { assert.ok(words(x) <= 75, x); assert.ok(x.includes(limaWhen(at, lang).replace(/^on /, '')), x); assert.doesNotMatch(x, /undefined|null| {2}|\.\.|pavos|from on /, x); assert.equal(/Fortnite permite 5|Fortnite allows 5/.test(x), behind, x); assert.doesNotMatch(x, /cola|go first/, x); }
         assert.equal(/van saliendo|start going/.test(t), o.spread, t);
     }
     // Agregó varios y ninguno cumple todavía las 48 h: en plural, como en «Mi pedido».
