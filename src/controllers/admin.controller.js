@@ -7,7 +7,7 @@ import { amountText } from '../lib/money.js';
 import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof } from '../lib/paymentProof.js';
 import { trackUrl } from './orders.controller.js';
-import { chatImageKey, orderProductIds } from '../lib/chat.js';
+import { chatImageKey, orderItems, orderProductIds } from '../lib/chat.js';
 import { hasQrLink, tiktokCoins } from '../lib/tiktok.js';
 import { TIKTOK_CLOSE, TIKTOK_INSIDE_SQL, TIKTOK_STEP_SQL, tiktokState } from '../lib/tiktokSteps.js';
 import { cleanBlock } from '../lib/cleanText.js';
@@ -17,6 +17,7 @@ import { applyOrderStatus } from '../lib/orderStatus.js';
 import { queueAutoDelivery, releaseAutoDelivery, autoTargetsFor, deliversAlone, AUTO_SUMMARY_SQL } from '../lib/autoDelivery.js';
 import { queueGifts, releaseGifts } from '../lib/gifts.js';
 import { giftReceipts } from '../lib/giftReceipt.js';
+import { handBack, handOver } from '../lib/handDelivery.js';
 import { giftReady } from '../lib/giftApi.js';
 import { isOpenNow } from '../lib/hours.js';
 import { supplierMode } from '../lib/eyad.js';
@@ -148,7 +149,8 @@ export const getAllOrdersController = async (req, res) => {
                 'price',    oi.price,
                 'quantity', oi.quantity,
                 'image',    oi.image,
-                'details',  oi.details
+                'details',  oi.details,
+                'done',     o.status = 'processing' AND oi.done_at IS NOT NULL -- el equipo ya lo entregó (lib/handDelivery.js)
               ) ORDER BY oi.id
             ) FILTER (WHERE oi.id IS NOT NULL),
             '[]'
@@ -273,6 +275,27 @@ function readStatusImages(body) {
     return { list };
 }
 
+/** Guarda las capturas; null si alguna no se pudo (entonces no queda ninguna). */
+async function storeImages(list) {
+    const uploads = await Promise.allSettled(list.map(async (img) => {
+        const key = chatImageKey(img.ext);
+        await putObject(key, img.buffer, img.type);
+        return { key, type: img.type };
+    }));
+    const stored = uploads.filter((u) => u.status === 'fulfilled').map((u) => u.value);
+    const failed = uploads.find((u) => u.status === 'rejected');
+    if (!failed) return stored;
+    console.error('❌ Capturas de la entrega no guardadas:', failed.reason?.message || failed.reason);
+    drop(stored);
+    return null;
+}
+const drop = (stored) => stored.forEach((s) => deleteObject(s.key).catch(() => {}));
+const NO_UPLOAD = 'No se pudieron subir las imágenes. Inténtalo de nuevo.';
+/** Lo que se confirma antes de dar por cargadas unas monedas de TikTok. */
+const TIKTOK_DONE = ['account', 'card', 'session'];
+const TIKTOK_CHECKS = 'Antes de marcarlo Entregado confirma las tres cosas: que la cuenta era la del pedido, que quitaste tu tarjeta y que cerraste la sesión.';
+const confirmed = (body, keys) => keys.every((k) => body?.tiktok?.[k] === true);
+
 const CHANGED = 'Este pedido acaba de cambiar de estado. Revisa cómo quedó e inténtalo de nuevo.';
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -381,13 +404,14 @@ export const adminUpdateStatusController = async (req, res) => {
 
     // Monedas de TikTok: no se da por entregado sin confirmar que la cuenta era la del pedido, que nuestra tarjeta ya no está
     // en ella y que la sesión quedó cerrada.
-    if (status === 'delivered' && before.status !== 'delivered' && !['account', 'card', 'session'].every((k) => req.body?.tiktok?.[k] === true)
-      && (await orderProductIds(id)).some(tiktokCoins)) {
-      return res.status(409).json({ success: false, code: 'TIKTOK_CHECKS', error: 'Antes de marcarlo Entregado confirma las tres cosas: que la cuenta era la del pedido, que quitaste tu tarjeta y que cerraste la sesión.' });
+    // (Las que ya se marcaron aparte se confirmaron entonces.)
+    if (status === 'delivered' && before.status !== 'delivered' && !confirmed(req.body, TIKTOK_DONE)
+      && (await orderItems(id)).some((i) => tiktokCoins(i.id) && !(i.done && before.status === 'processing'))) {
+      return res.status(409).json({ success: false, code: 'TIKTOK_CHECKS', error: TIKTOK_CHECKS });
     }
     // Y si se deja a medias con la cuenta abierta en nuestra computadora, lo mismo: nuestra tarjeta no se queda en una cuenta ajena.
     const inside = async () => (await tiktokState(id))?.inside && res.status(409).json({ success: false, code: 'TIKTOK_CLOSE', error: TIKTOK_CLOSE });
-    const notInside = ['cancelled', 'rejected', 'refunded', 'payment_review'].includes(status) && !['card', 'session'].every((k) => req.body?.tiktok?.[k] === true)
+    const notInside = ['cancelled', 'rejected', 'refunded', 'payment_review'].includes(status) && !confirmed(req.body, ['card', 'session'])
       && before.status === 'processing' && (await orderProductIds(id)).some(tiktokCoins);
     if (notInside && await inside()) return;
 
@@ -395,26 +419,13 @@ export const adminUpdateStatusController = async (req, res) => {
     const withImages = images.list.length > 0 && before.proof_key
       && ((status === 'delivered' && before.status !== 'delivered') || status === 'refunded');
     // Se guardan ANTES de cambiar el estado: si falla la subida, el pedido no queda a medias.
-    let stored = [];
-    if (withImages) {
-      const uploads = await Promise.allSettled(images.list.map(async (img) => {
-        const key = chatImageKey(img.ext);
-        await putObject(key, img.buffer, img.type);
-        return { key, type: img.type };
-      }));
-      stored = uploads.filter((u) => u.status === 'fulfilled').map((u) => u.value);
-      const failed = uploads.find((u) => u.status === 'rejected');
-      if (failed) {
-        console.error('❌ Capturas del cambio de estado no guardadas:', failed.reason?.message || failed.reason);
-        stored.forEach((s) => deleteObject(s.key).catch(() => {}));
-        return res.status(503).json({ success: false, error: 'No se pudieron subir las imágenes. Inténtalo de nuevo.' });
-      }
-    }
+    let stored = withImages ? await storeImages(images.list) : [];
+    if (!stored) return res.status(503).json({ success: false, error: NO_UPLOAD });
 
     // Recargas automáticas de este pedido (lib/autoDelivery.js): una compra en curso no se puede deshacer, así que se
     // avisa antes de entregarlo a mano, cancelarlo o reembolsarlo; las que aún no salieron se anulan.
     const conflict = (code, error, extra = {}) => {
-      stored.forEach((s) => deleteObject(s.key).catch(() => {}));
+      drop(stored);
       return res.status(409).json({ success: false, code, error, ...extra });
     };
     // Cambió justo ahora, entre la lectura de arriba y este punto.
@@ -470,6 +481,57 @@ export const adminUpdateStatusController = async (req, res) => {
   } catch (err) {
     console.error('❌ Error actualizando estado:', err.message);
     res.status(500).json({ success: false, error: 'Error al actualizar el estado.' });
+  }
+};
+
+/* ══════════════════════════════════════════
+   «YA LO ENTREGUÉ»
+   POST /admin/orders/:id/done { items: [ids], images?, link?, tiktok?, undo? } — en un pedido con algo a mano y algo que sale
+   solo, el equipo marca lo que ya entregó, con sus capturas. El pedido sigue en curso y pasa solo a Entregado cuando sale lo
+   que falta (lib/handDelivery.js). `undo`: se marcó por error.
+══════════════════════════════════════════ */
+const DONE_WHY = {
+  status: CHANGED,
+  item: 'Este pedido acaba de cambiar. Revisa cómo quedó e inténtalo de nuevo.',
+  code: 'Ese Club ya se entregó con un código que el cliente tiene en el chat: no se puede deshacer.',
+};
+export const adminHandOverController = async (req, res) => {
+  const id = rowId(req.params.id), { items, undo } = req.body || {};
+  if (!id || !Array.isArray(items) || !items.length || items.length > 100 || !items.every((n) => Number.isSafeInteger(n) && n > 0)) {
+    return res.status(400).json({ success: false, error: 'Elige qué producto ya entregaste.' });
+  }
+  const log = (action, detail) => pool.query('INSERT INTO admin_audit (action, detail) SELECT $1, $2::jsonb || jsonb_build_object(\'orderId\', order_id) FROM orders WHERE id = $3',
+    [action, JSON.stringify(detail), id]).catch((err) => console.error('⚠️ Auditoría:', err.message));
+  try {
+    if (undo === true) {
+      const r = await handBack(id, items);
+      if (r.why) return res.status(409).json({ success: false, code: 'STATE_CHANGED', error: DONE_WHY[r.why] });
+      await log('items_undone', { items: r.names });
+      return res.json({ success: true });
+    }
+    const images = readStatusImages(req.body);
+    if (images.error) return res.status(400).json({ success: false, error: images.error });
+    const rawLink = typeof req.body.link === 'string' ? req.body.link.trim() : '', link = rawLink ? parseActivationLink(rawLink) : null;
+    if (rawLink && !link) return res.status(400).json({ success: false, error: 'Ese link no es válido: pega el enlace completo (empieza con https://).' });
+    if (hasQrLink(link)) return res.status(422).json({ success: false, code: 'QR_IN_CHAT', error: 'Ese es el enlace de un QR de TikTok, no el link de activación del Nitro.' });
+    const mine = (await orderItems(id)).filter((i) => items.includes(i.item) && !i.done);
+    if (link && !usesActivationLink(mine.map((i) => i.id))) return res.status(400).json({ success: false, error: 'Ese producto no se entrega con un link de activación.' });
+    if (mine.some((i) => tiktokCoins(i.id)) && !confirmed(req.body, TIKTOK_DONE)) return res.status(409).json({ success: false, code: 'TIKTOK_CHECKS', error: TIKTOK_CHECKS });
+    const chat = !!(await pool.query('SELECT proof_key FROM orders WHERE id = $1', [id])).rows[0]?.proof_key;
+    if (!chat && (link || images.list.length)) return res.status(400).json({ success: false, error: 'Este pedido no tiene chat: mándale las capturas por WhatsApp.' });
+    // Se guardan ANTES de marcar nada: si falla la subida, el pedido no queda a medias.
+    const stored = images.list.length ? await storeImages(images.list) : [];
+    if (!stored) return res.status(503).json({ success: false, error: NO_UPLOAD });
+    const r = await handOver(id, items, { stored, link }).catch((err) => { drop(stored); throw err; });
+    if (r.why || r.again) drop(stored);
+    if (r.again) return res.json({ success: true, again: true });
+    if (r.why === 'auto') return res.status(409).json({ success: false, code: 'AUTO_IN_PROGRESS', error: `«${r.name}» se está entregando solo: espera a que termine o detenlo primero, para que no le llegue dos veces.` });
+    if (r.why) return res.status(409).json({ success: false, code: 'STATE_CHANGED', error: DONE_WHY[r.why] });
+    await log('items_done', { items: r.names, ...(stored.length ? { images: stored.length } : {}) });
+    res.json({ success: true, delivered: r.delivered, left: r.left });
+  } catch (err) {
+    console.error('❌ Producto entregado a mano no guardado:', err.message);
+    if (!res.headersSent) res.status(500).json({ success: false, error: 'No se pudo guardar. Inténtalo de nuevo.' });
   }
 };
 

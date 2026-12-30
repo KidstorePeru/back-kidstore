@@ -10,6 +10,12 @@ const LIVE = ['queued', 'sending', 'processing'];
 /** Soles por cada 100 pavos. El mismo de la web: front/src/data/fortnite.ts (PEN_PER_100_VBUCKS). */
 export const PEN_PER_100 = 1.30;
 export const isGift = (productId) => /^v2:\/[0-9a-f]+$/i.test(String(productId || ''));
+/** Los regalos de la tienda que quedaban cuando el equipo ya había entregado lo demás (`done`, lib/handDelivery.js): al pasar el
+ *  pedido a «Entregado» son la novedad, salvo los que ya se le avisaron (`told`). Vacío si no es ese caso. */
+export const lateGifts = (items) => { const rest = items.some((i) => i.done) ? items.filter((i) => !i.done) : []; return rest.every((i) => isGift(i.product_id ?? i.id)) ? rest.filter((i) => !i.told) : []; };
+/** `told` de cada línea (`oi`): de ese regalo ya se le avisó antes de cerrar el pedido (el que lo cierra se anota después). */
+export const TOLD_SQL = `COALESCE((SELECT bool_and(COALESCE(s.announced_at < d.delivered_at, FALSE)) FROM supplier_orders s JOIN orders d ON d.id = s.order_id
+    WHERE s.item_id = oi.id AND s.status = 'completed'), FALSE)`;
 
 /** Plataformas del nombre, como las llama la API → como las ve la gente. */
 export const PLATFORMS = { epic: 'Epic Games', psn: 'PlayStation', xbl: 'Xbox' };
@@ -67,7 +73,7 @@ export async function giftsGoAlone(orderId, db = pool) {
     if (!(await giftsOn(db))) return false;
     const o = (await db.query('SELECT form_data, delivered_at, refunded_at FROM orders WHERE id = $1', [orderId])).rows[0];
     if (!o || o.delivered_at || o.refunded_at) return false; // reabierto: ahí lo decide el equipo (queueGifts)
-    const all = (await db.query('SELECT id, product_id, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows, items = all.filter((i) => isGift(i.product_id));
+    const all = (await db.query('SELECT id, product_id, quantity, details FROM order_items WHERE order_id = $1 AND done_at IS NULL ORDER BY id', [orderId])).rows, items = all.filter((i) => isGift(i.product_id));
     if (all.some((i) => !isGift(i.product_id) && deliveryKind([i.product_id]) === 'gift')) return false;
     const past = items.length ? (await db.query("SELECT item_id, status FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' ORDER BY id", [orderId])).rows : [];
     return items.length > 0 && items.every((it) => {

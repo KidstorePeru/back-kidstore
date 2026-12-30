@@ -8,6 +8,7 @@ import {
   getRegisteredUsersController,
   getOrderProofController,
   adminOrderEventsController,
+  adminHandOverController,
 } from '../controllers/admin.controller.js';
 import {
   adminMessagesController, adminSendController, adminImageController, adminAccessController, adminTiktokController, adminTiktokOtpController,
@@ -21,6 +22,8 @@ router.get('/admin/orders',          requireAdmin, getAllOrdersController);
 // Novedades al instante para el panel (long polling): cualquier cambio en cualquier pedido.
 router.get('/admin/orders/events',   requireAdmin, adminOrderEventsController);
 router.patch('/admin/orders/status', requireAdmin, adminUpdateStatusController);
+// «Ya lo entregué»: lo que se hace a mano en un pedido que también lleva algo que sale solo
+router.post('/admin/orders/:id/done', requireAdmin, adminHandOverController);
 router.get('/admin/users',           requireAdmin, getRegisteredUsersController);
 router.get('/admin/orders/:id/proof', requireAdmin, getOrderProofController);
 // Seguridad del panel: aviso al entrar (lo llama /api/admin-login del front) y últimos movimientos.

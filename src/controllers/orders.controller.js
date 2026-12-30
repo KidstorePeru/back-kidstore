@@ -315,10 +315,11 @@ export const getMyOrdersController = async (req, res) => {
             `SELECT
                 o.order_id, o.total, o.currency, o.payment_method,
                 o.status, o.form_data, o.created_at, o.updated_at, o.access_token, o.proof_key, o.guest,
-                -- Mensajes del equipo que aún no ha leído en el chat de ese pedido (los automáticos no cuentan).
+                -- Mensajes del equipo que aún no ha leído en el chat de ese pedido (de los automáticos, solo los
+                -- que le piden algo o le dicen que ya tiene una parte: igual que en lib/chatNotice.js).
                 (SELECT COUNT(*)::int FROM order_messages m
                   WHERE m.order_id = o.id AND m.sender = 'admin' AND m.kind IN ('text', 'image') AND m.id > o.customer_seen_msg
-                    AND COALESCE(m.meta->>'auto', 'via_account') IN ('via_account', 'gift_add')) AS unread,
+                    AND COALESCE(m.meta->>'auto', 'via_account') IN ('via_account', 'gift_add', 'hand_done')) AS unread,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -380,7 +381,8 @@ export const trackOrderController = async (req, res) => {
                     o.received_at, o.delivered_at, o.chat_state,
                     o.form_data->>'name' AS name, o.form_data->>'platform' AS platform,
                     COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'price', oi.price,
-                             'quantity', oi.quantity, 'image', oi.image, 'details', oi.details) ORDER BY oi.id)
+                             'quantity', oi.quantity, 'image', oi.image, 'details', oi.details,
+                             'done', o.status = 'processing' AND oi.done_at IS NOT NULL) ORDER BY oi.id)
                              FILTER (WHERE oi.id IS NOT NULL), '[]') AS items
                FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
               WHERE o.access_token = $1

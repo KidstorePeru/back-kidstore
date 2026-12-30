@@ -316,11 +316,11 @@ export async function queueGifts(orderId, { retry = false } = {}) {
         const o = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
         if (o?.status !== 'processing') return { why: 'status' };
         if (!retry && (o.delivered_at || o.refunded_at)) return { why: 'delivered' };
-        const items = (await c.query('SELECT id, product_id, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows.filter((i) => isGift(i.product_id));
+        const items = (await c.query('SELECT id, product_id, quantity, details, done_at FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows.filter((i) => isGift(i.product_id));
         const past = items.length ? (await c.query("SELECT item_id, status FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' ORDER BY id", [orderId])).rows : [];
         const queued = [], held = [];
         for (const it of items) {
-            if (!wouldGift(past.filter((r) => r.item_id === it.id))) continue;
+            if (it.done_at || !wouldGift(past.filter((r) => r.item_id === it.id))) continue;
             const problem = giftProblem(it, o, items);
             const row = await insertRow(c, o, it, { past, ...(problem ? { status: 'held', reason: problem } : {}) });
             if (row) (problem ? held : queued).push(row);
@@ -459,7 +459,7 @@ async function create(row) {
             if (!on && !r.info?.byTeam) { say('Los regalos automáticos están apagados: envíalo a mano, o enciéndelos y pulsa Reintentar.'); continue; }
             if (!today) { say('Tu panel de regalos no respondió.', { wait: 30 }); continue; }
             const offer = today.offers.get(r.product_id);
-            if (!offer) { today.fresh ? say('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.') : say('Esperando a que tu panel lea la tienda de hoy.', { wait: 45 }); continue; }
+            if (!offer) { today.fresh ? say('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.', { gone: true }) : say('Esperando a que tu panel lea la tienda de hoy.', { wait: 45 }); continue; }
             if (go.some((g) => g.r.product_id === r.product_id)) { say(TWIN); continue; }
             const it = items.find((i) => i.id === r.item_id), vbucks = Number(offer.price_vbucks), cost = (vbucks / 100) * PEN_PER_100;
             if (!r.info?.force && !paidEnough({ price: it.price, currency: o.currency, total: o.total, sum, method: o.payment_method, rate }, vbucks)) {
@@ -483,7 +483,7 @@ async function create(row) {
         return { no, sent };
     });
     if (!out) return;
-    await Promise.all(out.no.map((n) => (n.wait ? later(n.r, n.why, n.wait) : close(n.r, n.status ?? 'held', n.why, n.low ? { low: true } : {}, { quiet: n.why === STOPPED }))));
+    await Promise.all(out.no.map((n) => (n.wait ? later(n.r, n.why, n.wait) : close(n.r, n.status ?? 'held', n.why, n.low ? { low: true } : n.gone ? { late: true } : {}, { quiet: n.why === STOPPED }))));
     if (!out.sent.length) return;
     notifyOrder(row.order_id);
     await post(out.sent, true);
@@ -561,11 +561,11 @@ async function refuse(rows, r, first) {
             const lost = bad.filter((x) => x.info?.rechecked || !(blind || fine(x)));
             const out = await Promise.all(bad.map((x) => (!lost.includes(x)
                 ? later(x, 'Se vuelve a comprobar la amistad con el cliente.', c.wait ? c.wait + 1 : 10, { ...same(x), rechecked: !blind, ...(rest.length ? { apart: true } : {}) })
-                : close(x, 'held', full ? lateSlots(cur.readyAt) : 'Sale de la tienda antes de poder enviarlo (faltan las 48 horas de amistad): ofrécele otro objeto o devuélvele su dinero.', full ? { slotLate: true, ...botsOf(del) } : {}))));
+                : close(x, 'held', full ? lateSlots(cur.readyAt) : 'Sale de la tienda antes de poder enviarlo (faltan las 48 horas de amistad): ofrécele otro objeto o devuélvele su dinero.', full ? { slotLate: true, ...botsOf(del) } : { late: true }))));
             if (full && lost.length) await tellLate(lost, botsOf(del)).catch((err) => console.error('❌ Regalos (aviso al cliente):', err.message));
             return out;
         }
-        case 'item_not_in_shop': return hold('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.');
+        case 'item_not_in_shop': return hold('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.', { late: true });
         case 'player_not_found': return hold(`Fortnite no encuentra a ${NAMED(row)}: pídele su usuario exacto por el chat y corrígelo.`, { who: true });
         case 'player_ambiguous': return hold(`Hay varios jugadores llamados ${NAMED(row)}: pregúntale si es de Epic, PlayStation o Xbox y corrígelo.`, { who: true });
         case 'no_accounts': return hold('Tu panel de regalos no tiene cuentas conectadas.');
@@ -889,7 +889,7 @@ const titles = (rows, o) => rows.map((r) => publicName({ id: r.product_id, name:
 /** Se envió una parte: por qué no salió lo que falta, para decirlo en ese mismo aviso (autoDelivery.js → finishNow).
  *  null = no se sabe, o está por salir: ese aviso no lo explica. `data`: lo que acaba de contestar el panel; lo guardado de los
  *  demás puede ser de antes de este envío. */
-async function whatIsLeft(o, missing, data) {
+export async function whatIsLeft(o, missing, data) {
     const rows = (await lastRows(o.id)).filter((r) => missing.includes(r.item_id));
     if (rows.length !== missing.length || new Set(rows.map((r) => `${r.server}|${r.user_id?.toLowerCase()}`)).size !== 1) return null;
     const now = rows.map((r) => (data?.id && r.supplier_order_id === clip(data.id, 80) && itemOf(data, r) ? readRow(data, r) : { item: {}, info: r.info ?? {}, old: true }));

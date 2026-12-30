@@ -31,13 +31,16 @@ const LAST = `FROM order_messages m WHERE m.order_id = o.id AND m.kind = 'status
                AND m.id > ${PAID}
              ORDER BY m.id DESC LIMIT 1`;
 
+/** ¿Le faltan sus monedas a ese pedido (`o`)? Las que el equipo ya marcó como entregadas (lib/handDelivery.js) no cuentan. */
+const TO_DELIVER = `EXISTS (SELECT 1 FROM order_items t WHERE t.order_id = o.id AND t.done_at IS NULL AND t.${IS_COINS})`;
+
 /** Para la lista del panel: en qué paso va cada pedido (`o`), o NULL si no lleva monedas de TikTok por entregar. 'late' = su «Estoy
  *  listo» se venció sin un QR y nadie del equipo le ha escrito desde que venció (un «dame 5 minutos» de antes no cuenta). */
-export const TIKTOK_STEP_SQL = `CASE WHEN o.status = 'processing' AND EXISTS (SELECT 1 FROM order_items t WHERE t.order_id = o.id AND t.${IS_COINS})
+export const TIKTOK_STEP_SQL = `CASE WHEN o.status = 'processing' AND ${TO_DELIVER}
                                      THEN COALESCE((SELECT CASE WHEN m.body = 'tt_ready' AND ${LEFT} <= 0 AND NOT EXISTS (SELECT 1 FROM order_messages a
                                              WHERE a.order_id = o.id AND a.created_at > m.created_at + make_interval(secs => ${TIKTOK_READY_SECONDS}) AND a.sender = 'admin' AND a.meta->>'auto' IS NULL AND a.kind IN ('text', 'image')) THEN 'late' ELSE ${STEP} END ${LAST}), 'start') END`;
 /** Y si seguimos dentro de su cuenta (`o`). */
-export const TIKTOK_INSIDE_SQL = `(o.status = 'processing' AND ${INSIDE})`;
+export const TIKTOK_INSIDE_SQL = `(o.status = 'processing' AND ${INSIDE} AND ${TO_DELIVER})`;
 
 /**
  * En qué va el QR; null si el pedido no lleva monedas de TikTok o no está en «processing». Nunca incluye el enlace ni el código.
@@ -50,7 +53,7 @@ export async function tiktokState(orderId, db = pool) {
     const r = await db.query(
         `SELECT t.username, s.id, s.body, s.meta, s.step, s.left_s, ${INSIDE} AS inside
            FROM orders o
-           JOIN LATERAL (SELECT details->>'gameName' AS username FROM order_items WHERE order_id = o.id AND ${IS_COINS} ORDER BY id LIMIT 1) t ON TRUE
+           JOIN LATERAL (SELECT details->>'gameName' AS username FROM order_items WHERE order_id = o.id AND ${IS_COINS} AND done_at IS NULL ORDER BY id LIMIT 1) t ON TRUE
            LEFT JOIN LATERAL (SELECT m.id, m.body, m.meta, ${STEP} AS step, CEIL(${LEFT})::int AS left_s ${LAST}) s ON TRUE
           WHERE o.id = $1 AND o.status = 'processing'`, [orderId]);
     const row = r.rows[0];
@@ -178,7 +181,7 @@ export const teamStep = (orderId, action, id, { url, look, via, other = false, c
     await client.query(`SELECT pg_advisory_xact_lock(hashtext('kidstore-tiktok-qr'))`);
     // Otro cliente buscando su código también cuenta: las ventanas de incógnito comparten la sesión y se mezclarían las cuentas.
     const busy = await client.query(
-        `SELECT o.order_id, m.body FROM order_messages m JOIN orders o ON o.id = m.order_id AND o.status = 'processing'
+        `SELECT o.order_id, m.body FROM order_messages m JOIN orders o ON o.id = m.order_id AND o.status = 'processing' AND ${TO_DELIVER}
           WHERE m.kind = 'status' AND m.secret_until > clock_timestamp() AND m.order_id <> $1
             AND (m.body = 'tt_qr' AND m.secret_enc IS NOT NULL OR m.body IN ('tt_code', 'tt_code_sent')
                  AND NOT EXISTS (SELECT 1 FROM order_messages n WHERE n.order_id = m.order_id AND n.id > m.id AND n.kind = 'status' AND (n.body = 'processing' OR n.body LIKE 'tt!_%' ESCAPE '!' AND n.body <> 'tt_user'))) LIMIT 1`, [orderId]);

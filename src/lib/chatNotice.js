@@ -44,7 +44,8 @@ async function mailUnread(id) {
                   FROM order_messages
                  WHERE order_id = o.id AND id > o.customer_seen_msg
                    AND ((sender = 'admin' AND kind IN ('text', 'image')
-                         AND COALESCE(meta->>'auto', 'via_account') IN ('via_account', 'gift_add')) -- los automáticos, no; salvo los que le piden hacer algo
+                         AND (COALESCE(meta->>'auto', 'via_account') = 'via_account'
+                              OR (meta->>'auto' IN ('gift_add', 'hand_done') AND o.status = 'processing'))) -- los automáticos, no; salvo los que le piden hacer algo o le dicen que ya tiene una parte, si sigue en curso
                         OR (kind = 'status' AND body IN ('tt_again', 'tt_other') AND o.status = 'processing'
                             AND id = (SELECT MAX(s.id) FROM order_messages s WHERE s.order_id = o.id AND s.kind = 'status' AND s.body <> 'tt_user')))
                    AND created_at > GREATEST(COALESCE(o.chat_emailed_at, '-infinity'), NOW() - INTERVAL '24 hours')

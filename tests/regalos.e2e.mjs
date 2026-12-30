@@ -677,6 +677,461 @@ test('Entregado a mano con el regalo en cola: pregunta, y si se acepta cancela e
     assert.equal(api.orders[0].status, 'cancelled');
 });
 
+/* ── «Ya lo entregué»: algo a mano y algo que sale solo ── */
+const PAVOS = { product_id: 'pavos-800', name: '800 V-Bucks', price: 22.9, quantity: 1, details: { platform: 'Epic Games' } };
+const items = async (id) => (await pool.query('SELECT id, name, done_at FROM order_items WHERE order_id = $1 ORDER BY id', [id])).rows;
+const hand = (id, ids, extra = {}) => post(`/admin/orders/${id}/done`, { items: ids, ...extra }, { admin: true });
+const shot = (seed) => ({ data: b64(jpg({ seed })) });
+const token = async (id) => (await pool.query('SELECT access_token AS t FROM orders WHERE id = $1', [id])).rows[0].t;
+const page = async (id) => call(`/orders/track/${await token(id)}/messages`);
+const access = async (id, login = 'cliente@example.com') => post(`/orders/track/${await token(id)}/access`, { login, password: 'clave-de-prueba', platform: 'epic' });
+const secrets = async (id) => (await pool.query("SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1 AND secret_enc IS NOT NULL", [id])).rows[0].n;
+const partials = async (id) => (await chat(id)).filter((m) => m.meta?.auto === 'partial' || m.meta?.auto === 'hand_done').map((m) => m.body);
+
+test('pavos a mano y un regalo que espera: se marcan con sus capturas, y el pedido se cierra solo cuando sale el regalo', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    assert.equal((await access(id)).http, 201); assert.equal(await secrets(id), 1);
+    const [v, g] = await items(id), before = await page(id);
+    assert.deepEqual([before.kind, before.canSendAccess], ['access', true]);
+
+    await pool.query("UPDATE orders SET customer_seen_at = NOW() - INTERVAL '1 hour', chat_emailed_at = NULL WHERE id = $1", [id]);
+    const sent = mails('cliente').length, r = await hand(id, [v.id], { images: [shot(1), shot(2)] });
+    assert.deepEqual([r.http, r.success, r.delivered, r.left], [200, true, false, ['Pico de ejemplo']], JSON.stringify(r));
+    assert.equal(await state(id), 'processing', 'falta el regalo');
+    assert.equal(api.orders[0].status, 'queued', 'el regalo sigue en su cola');
+    const photos = (await pool.query("SELECT id, meta FROM order_messages WHERE order_id = $1 AND kind = 'image' ORDER BY id", [id])).rows;
+    assert.deepEqual(photos.map((m) => m.meta.delivery), [true, true]);
+    const [m] = await partials(id);
+    assert.match(m, /^✅ \*Ya te entregamos:\* 800 V-Bucks\. 🔒 Ya borramos el acceso/);
+    assert.match(m, /⏳ \*Aún falta:\* \*?Pico de ejemplo\*?\. Sale solo al cumplir \*48 horas de amistad\*[\s\S]*en la página de tu pedido dice cuáles\.$/);
+    assert.ok(m.split(/\s+/).length <= 65, `${m.split(/\s+/).length} palabras`);
+    // Sin la página abierta ni avisos en su celular, le llega por correo.
+    assert.ok(await until(() => mails('cliente').length > sent), 'correo');
+    assert.match(mails('cliente').at(-1).replace(/<[^>]+>/g, ' '), /Ya te entregamos/);
+    // Ya no se le pide su cuenta, y la que mandó se borró.
+    assert.equal(await secrets(id), 0);
+    const now = await page(id);
+    assert.deepEqual([now.kind, now.canSendAccess], ['gift', false]);
+    assert.equal(now.gift.length, 1);
+    assert.equal((await access(id)).http, 409);
+    const mine = await call(`/orders/track/${await token(id)}`), panel = (await call(`/admin/orders?ids=${id}`, { admin: true })).orders[0];
+    assert.deepEqual([mine.order.items.map((i) => i.done), panel.items.map((i) => i.done)], [[true, false], [true, false]]);
+    // Dos toques: ni otro mensaje ni otras capturas.
+    assert.deepEqual([(await hand(id, [v.id], { images: [shot(3)] })).again, (await partials(id)).length], [true, 1]);
+    assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM order_messages WHERE order_id = $1 AND kind = 'image'", [id])).rows[0].n, 2);
+    assert.equal((await hand(id, [g.id])).code, 'AUTO_IN_PROGRESS', 'el regalo sale solo: a mano le llegaría dos veces');
+
+    api.players.Ana = { status: 'ready' };
+    await run(1); await api.work();
+    await until(async () => (await state(id)) === 'delivered');
+    assert.equal(await state(id), 'delivered', 'se cierra solo');
+    assert.ok(!(await chat(id)).some((x) => /resto de tu pedido/.test(x.body)));
+    assert.equal(alerts().filter((a) => /a mano|falta/i.test(a) && /800/.test(a)).length, 0);
+    const audit = (await pool.query("SELECT detail FROM admin_audit WHERE action = 'items_done' ORDER BY id DESC LIMIT 1")).rows[0].detail;
+    assert.deepEqual([audit.items, audit.images], [['800 V-Bucks'], 2]);
+});
+
+test('ya entregado a mano: si faltan las 48 h se dice la hora, y si falta algo a mano no se promete que sale solo', async () => {
+    const at = Date.now() + 40 * H;
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: at } };
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    await until(async () => (await chat(id)).some((m) => /Ya somos amigos/.test(m.body)));
+    await hand(id, [(await items(id))[0].id]);
+    const [m] = await partials(id);
+    assert.match(m, /Ya te entregamos:\* 800 V-Bucks\.\n\n⏳ [^\n]*Pico de ejemplo/, 'sin acceso guardado no dice que lo borró');
+    assert.ok(/apenas Fortnite lo permita/.test(m) || m.includes(limaWhen(at)), m);
+
+    const en = await order([PAVOS, BOOK, gift('pico', 'Beto')], { lang: 'EN' });
+    api.players.Beto = { status: 'waiting_friendship', readyAt: at };
+    await move(en, 'processing'); await settled(en, 'processing');
+    await access(en);
+    const r = await hand(en, [(await items(en))[0].id]), [t] = await partials(en);
+    assert.deepEqual(r.left, ['Otra cosa', 'Pico de ejemplo']);
+    assert.match(t, /^✅ \*Already delivered:\* 800 V-Bucks\.\n\n⏳ \*Still to go:\* \*Otra cosa\*\. We'll get to it[^\n]*\n\n⏳ [^\n]*Pico de ejemplo/);
+    assert.equal(await secrets(en), 1, 'lo otro usa esa misma cuenta: su acceso se queda');
+    assert.equal((await page(en)).kind, 'access');
+});
+
+test('el regalo salió primero: lo que quedaba a mano cierra el pedido; y con lo último marcado no se dice «falta»', async () => {
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing'); await api.work();
+    await until(async () => (await partials(id)).length);
+    assert.match((await partials(id))[0], /Seguimos con el resto de tu pedido/);
+    await access(id);
+    const n = mails('cliente').length, r = await hand(id, [(await items(id))[0].id], { images: [shot(4)] });
+    assert.deepEqual([r.delivered, r.left, await state(id)], [true, [], 'delivered']);
+    assert.equal((await partials(id)).length, 1);
+    // Del regalo ya se le avisó: lo nuevo son sus pavos.
+    const end = await ended(id); assert.match(end, /Ya borramos el acceso/); assert.doesNotMatch(end, /Ya te enviamos/);
+    assert.doesNotMatch(await lastMail(n), /Te lo enviamos como regalo/);
+});
+
+test('marcado por error se deshace; reabrir o confirmar otra vez lo revisa de nuevo, y «Reintentar» no toca lo entregado', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    const [v] = await items(id);
+    await hand(id, [v.id]);
+    assert.equal((await hand(id, [v.id], { undo: true })).http, 200);
+    assert.equal((await items(id))[0].done_at, null);
+    assert.equal((await page(id)).kind, 'access', 'otra vez hace falta su cuenta');
+    assert.equal((await hand(id, [v.id], { undo: true })).http, 409);
+    await hand(id, [v.id]);
+    assert.equal((await move(id, 'payment_review', { accept: ['gift_waiting'] })).http, 200);
+    assert.equal((await hand(id, [v.id], { undo: true })).http, 409);
+    assert.equal((await call(`/admin/orders?ids=${id}`, { admin: true })).orders[0].items[0].done, false);
+    await move(id, 'processing');
+    assert.equal((await items(id))[0].done_at, null);
+    await until(async () => (await last(id)).status === 'processing');
+
+    // Un regalo que no salió y el equipo lo hizo por su cuenta.
+    api.players = { Beto: { status: 'ready' } }; api.code = () => 'item_not_available';
+    const two = await order([gift('pico', 'Beto'), gift('gesto', 'Beto'), PAVOS]);
+    await move(two, 'processing');
+    await pool.query("UPDATE supplier_orders SET status = 'held', reason = 'prueba', wake_at = NULL WHERE order_id = $1", [two]);
+    api.code = null;
+    const [a] = await items(two);
+    assert.equal((await hand(two, [a.id])).http, 200);
+    assert.deepEqual((await rows(two)).map((r) => r.status), ['manual', 'held']);
+    await post(`/admin/auto/orders/${two}/retry`, { only: 'gifts' }, { admin: true });
+    assert.equal((await rows(two)).filter((r) => r.item_id === a.id).length, 1, 'no se vuelve a pedir');
+    await hand(two, [a.id], { undo: true });
+    assert.equal((await rows(two)).find((r) => r.item_id === a.id).status, 'held', 'se puede reintentar');
+});
+
+test('«Ya lo entregué» no acepta lo que no es: otro pedido, sin confirmar el pago, sin chat, capturas de más o el enlace de un QR', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([PAVOS, gift('pico')]), other = await order([PAVOS]), [v] = await items(id), [x] = await items(other);
+    assert.equal((await hand(id, [v.id])).code, 'STATE_CHANGED', 'el pago no está confirmado');
+    await move(id, 'processing'); await settled(id, 'processing');
+    for (const bad of [[], [x.id], [v.id, x.id], ['1'], [0], undefined]) assert.ok([400, 409].includes((await hand(id, bad)).http), JSON.stringify(bad));
+    assert.equal((await hand(id, [v.id], { images: Array.from({ length: 7 }, (_, i) => shot(i)) })).http, 400);
+    assert.equal((await hand(id, [v.id], { images: [{ data: 'data:image/jpeg;base64,AAAA' }] })).http, 400);
+    assert.equal((await hand(id, [v.id], { link: 'https://example.com/x' })).http, 400);
+    assert.equal((await post(`/admin/orders/${id}/done`, { items: [v.id] })).http, 401);
+    assert.equal((await items(id))[0].done_at, null);
+    await pool.query('UPDATE orders SET proof_key = NULL WHERE id = $1', [id]);
+    assert.match((await hand(id, [v.id], { images: [shot(1)] })).error, /no tiene chat/);
+    const n = (await chat(id)).length;
+    assert.equal((await hand(id, [v.id])).http, 200, 'sin chat se marca igual');
+    assert.equal((await chat(id)).length, n);
+});
+
+test('monedas de TikTok y un regalo: se confirman las tres cosas y su recuadro desaparece', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([{ product_id: 'tiktok-350-monedas', name: '350 monedas', price: 17.9, quantity: 1, details: { gameName: 'ana.tk' } }, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    const [v] = await items(id), listed = async () => (await call(`/admin/orders?ids=${id}`, { admin: true })).orders[0].tiktokStep;
+    assert.equal(await listed(), 'start');
+    assert.equal((await hand(id, [v.id])).code, 'TIKTOK_CHECKS');
+    assert.equal((await hand(id, [v.id], { tiktok: { account: true, card: true, session: true } })).http, 200);
+    assert.deepEqual([await listed(), (await page(id)).tiktok], [null, null]);
+    const r = await move(id, 'delivered');
+    assert.equal(r.ask, 'gift_waiting', 'no se vuelven a pedir');
+});
+
+test('Club con código y un regalo: el código cuenta como entregado y el pedido se cierra con el regalo', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const club = { product_id: 'club-turquia', name: 'Club de Fortnite', price: 19.9, quantity: 1, details: null };
+    const id = await order([club, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    const r = await post(`/admin/orders/${id}/messages`, { clubCode: 'KS-TEST-AAAA-0001' }, { admin: true });
+    assert.deepEqual([r.http, r.delivered], [201, false]);
+    assert.ok((await items(id))[0].done_at);
+    assert.equal((await page(id)).kind, 'gift');
+    api.players.Ana = { status: 'ready' }; await run(1); await api.work();
+    await until(async () => (await state(id)) === 'delivered');
+    assert.equal(await state(id), 'delivered');
+    // Al revés: el regalo ya llegó y faltaba el código.
+    const two = await order([club, gift('pico', 'Beto')]); api.players.Beto = { status: 'ready' };
+    await move(two, 'processing'); await settled(two, 'processing'); await api.work();
+    await until(async () => (await partials(two)).length);
+    assert.equal((await post(`/admin/orders/${two}/messages`, { clubCode: 'KS-TEST-AAAA-0002' }, { admin: true })).delivered, true);
+    assert.equal(await state(two), 'delivered');
+    const end = await ended(two); assert.match(end, /Canjear mi código/); assert.doesNotMatch(end, /Ya te enviamos|borramos el acceso/);
+});
+
+const CREW = { product_id: 'club-turquia', name: 'Club de Fortnite', price: 19.9, quantity: 1, details: null };
+const crewCode = (id, code) => post(`/admin/orders/${id}/messages`, { clubCode: code }, { admin: true });
+const choose = async (id, choice) => post(`/orders/track/${await token(id)}/club`, { choice });
+
+test('al salir el regalo el aviso lo nombra y dice que lo acepte, sin repetir lo que ya se le contó de los pavos', async () => {
+    for (const lang of ['ES', 'EN']) {
+        const who = `Ana${lang}`; api.players = { [who]: { status: 'not_added' } };
+        const id = await order([PAVOS, gift('pico', who)], { lang });
+        await move(id, 'processing'); await settled(id, 'processing'); await access(id);
+        await hand(id, [(await items(id))[0].id]);
+        const sent = mails('cliente').length;
+        api.players[who] = { status: 'ready' }; await run(1); await api.work();
+        const end = await until(async () => (await chat(id)).find((m) => m.meta?.auto === 'delivered'));
+        assert.match(end.body, lang === 'ES' ? /^🎁 [\s\S]*Ya te enviamos \*?Pico de ejemplo\*?\. Acepta[\s\S]*Lo demás de tu pedido también está entregado/ : /^🎁 [\s\S]*Pico de ejemplo/);
+        assert.doesNotMatch(end.body, /borramos el acceso|deleted the access/);
+        assert.ok(await until(() => mails('cliente').length > sent)); assert.match(mails('cliente').at(-1), lang === 'ES' ? /Te lo enviamos como regalo/ : /We sent it as a gift/);
+    }
+});
+
+test('lo que falta se cuenta por separado; y si el regalo ya no llega a tiempo no se le promete', async () => {
+    const pico = api.offers.find((o) => o.offer_id === OFFERS.pico);
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([PAVOS, BOOK, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing'); await access(id);
+    await hand(id, [(await items(id))[0].id]);
+    const [m] = await partials(id);
+    assert.match(m, /⏳ \*Aún falta:\* \*?Otra cosa\*?\. Seguimos con eso[^\n]*\n\n⏳ \*Aún falta:\* \*?Pico de ejemplo\*?\. Sale solo al cumplir/);
+    // Se quedó sin tiempo mientras esperaba: su página ya lo dice.
+    for (const [lang, no, yes] of [['ES', /Sale solo/, /⚠️ \*?Pico de ejemplo\*? puede salir de la tienda antes de que podamos enviártelo\. Escríbenos aquí/], ['EN', /on its own/, /⚠️ \*?Pico de ejemplo\*? may leave the shop/]]) {
+        api.players = { Beto: { status: 'not_added' } };
+        const two = await order([PAVOS, gift('pico', 'Beto')], { lang });
+        await move(two, 'processing'); await settled(two, 'processing');
+        await pool.query("UPDATE supplier_orders SET info = info || jsonb_build_object('leaves', NOW() + INTERVAL '30 hours') WHERE order_id = $1", [two]);
+        await hand(two, [(await items(two))[0].id]);
+        const [t] = await partials(two);
+        assert.match(t, yes); assert.doesNotMatch(t, no);
+    }
+    assert.ok(pico);
+});
+
+test('LAN y LAS: se dice cuál se entregó, y la que falta se pide en vez de «seguimos con eso»', async () => {
+    const rp = (server) => ({ product_id: 'lol-1380-rp', name: '1,380 RP', price: 40, quantity: 1, details: { server } });
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([rp('LAN'), rp('LAS'), gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    const t = await token(id), sent = await post(`/orders/track/${t}/access`, { login: 'invocador', password: 'clave-de-prueba', items: ['lol-1380-rp@LAN'] });
+    assert.equal(sent.http, 201, JSON.stringify(sent));
+    const before = await page(id); assert.equal(before.accesses.length, 1);
+    await hand(id, [(await items(id))[0].id]);
+    const [m] = await partials(id);
+    assert.match(m, /entregamos:\* 1,380 RP · LAN\. 🔒/); assert.match(m, /falta:\* \*?1,380 RP · LAS\*?\. Para seguir necesitamos el acceso a tu cuenta/);
+    // La página que ya estaba abierta se entera de que ese acceso se borró: tiene que pedir el otro.
+    assert.deepEqual((await page(id)).accesses, []);
+});
+
+test('deshacer le avisa al cliente, le pide otra vez su acceso y sus capturas ya no pueden salir en la reseña', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing'); await access(id);
+    const [v] = await items(id);
+    await hand(id, [v.id], { images: [shot(1)] });
+    await pool.query("UPDATE orders SET customer_seen_at = NOW() - INTERVAL '1 hour', chat_emailed_at = NULL WHERE id = $1", [id]);
+    const sent = mails('cliente').length;
+    assert.equal((await hand(id, [v.id], { undo: true })).http, 200);
+    const said = (await partials(id)).at(-1);
+    assert.match(said, /^🙏 \*Nos adelantamos:\* todavía no te entregamos \*?800 V-Bucks\*?\. Para hacerlo necesitamos el acceso a tu cuenta\. Si ya lo habías enviado, se borró/);
+    assert.ok(await until(() => mails('cliente').length > sent), 'también por correo');
+    assert.equal((await page(id)).kind, 'access');
+    await access(id); await hand(id, [v.id], { images: [shot(2)] });
+    assert.deepEqual((await photos(id)).map((m) => m.meta?.delivery ?? false), [false, true]);
+    api.players.Ana = { status: 'ready' }; await run(1); await api.work();
+    await until(async () => (await state(id)) === 'delivered');
+    const all = (await pool.query("SELECT id FROM order_messages WHERE order_id = $1 AND kind = 'image' AND sender = 'admin' ORDER BY id", [id])).rows.map((r) => Number(r.id));
+    assert.equal((await page(id)).deliveryShot, all[1], 'la captura buena');
+});
+
+test('si se deshace justo mientras llega la foto del regalo, el pedido no se cierra sin los pavos', async () => {
+    api.players = { Ana: { status: 'not_added' } }; api.receipt = jpg({ seed: 11 });
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    const [v] = await items(id);
+    await hand(id, [v.id]);
+    let asks = 0, undone = null;
+    api.on = ({ path }) => { if (path === '/receipt' && !asks++) return (async () => { undone = await hand(id, [v.id], { undo: true }); })(); };
+    api.players.Ana = { status: 'ready' }; await run(1); await api.work();
+    await until(async () => undone && (await chat(id)).some((m) => m.meta?.auto === 'partial'));
+    api.on = null;
+    assert.deepEqual([undone.http, await state(id), (await items(id))[0].done_at], [200, 'processing', null]);
+    assert.match((await chat(id)).at(-1).body, /Ya te enviamos como regalo:\* Pico de ejemplo[\s\S]*resto de tu pedido/);
+    assert.equal((await hand(id, [v.id])).delivered, true);
+});
+
+test('si algo falla después de guardar la entrega, sus capturas no se pierden y repetir termina de cerrar el pedido', async () => {
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing'); await api.work();
+    await until(async () => (await partials(id)).length);
+    const [v] = await items(id), query = pool.query;
+    pool.query = function (sql, ...a) { if (/^SELECT id, order_id, status, lang, proof_key, delivered_at/.test(sql)) throw new Error('corte de prueba'); return query.call(this, sql, ...a); };
+    let r; try { r = await hand(id, [v.id], { images: [shot(5)] }); } finally { pool.query = query; }
+    assert.deepEqual([r.http, r.delivered, await state(id)], [200, false, 'processing']);
+    const key = (await pool.query("SELECT image_key AS k FROM order_messages WHERE order_id = $1 AND kind = 'image' AND sender = 'admin'", [id])).rows[0].k;
+    assert.ok(readdirSync(join(dir, 'uploads'), { recursive: true }).some((f) => String(f).replaceAll('\\', '/').endsWith(key.split('/').at(-1))), 'la captura sigue guardada');
+    assert.equal((await hand(id, [v.id])).again, true);
+    assert.equal(await state(id), 'delivered');
+});
+
+test('Club con código, pavos y un regalo: «Deshacer» no toca el Club, su tarjeta sigue y el pedido se cierra solo', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([CREW, PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    await crewCode(id, 'KS-TEST-BBBB-0001');
+    const [c, v] = await items(id);
+    assert.ok((await page(id)).club.byCode, 'todavía le toca canjearlo');
+    assert.equal((await call(`/admin/orders/${id}/messages`, { admin: true })).club, null, 'al panel ya no le pide otro código');
+    await hand(id, [v.id]);
+    assert.equal((await hand(id, [c.id, v.id], { undo: true })).http, 200);
+    assert.deepEqual((await items(id)).map((i) => !!i.done_at), [true, false, false]);
+    assert.equal((await hand(id, [c.id], { undo: true })).http, 409);
+    await hand(id, [v.id]);
+    api.players.Ana = { status: 'ready' }; await run(1); await api.work();
+    await until(async () => (await state(id)) === 'delivered');
+    assert.equal(await state(id), 'delivered');
+});
+
+test('Club y un regalo que se envió a mano: puede elegir cómo activarlo, y los dos botones funcionan', async () => {
+    api.players = { Ana: { status: 'ready' } }; api.code = () => 'item_not_available';
+    const id = await order([CREW, gift('pico')]);
+    await move(id, 'processing');
+    await pool.query("UPDATE supplier_orders SET status = 'held', reason = 'prueba', wake_at = NULL WHERE order_id = $1", [id]);
+    api.code = null;
+    assert.equal((await page(id)).club.option, false);
+    assert.equal((await choose(id, 'code')).http, 409, 'con el regalo por hacer se activa con su cuenta');
+    await hand(id, [(await items(id))[1].id]);
+    assert.equal((await page(id)).club.option, true);
+    for (const c of ['code', 'access']) assert.deepEqual([(await choose(id, c)).http, (await page(id)).club.choice], [200, c]);
+    // Activado a mano, sin código: ya no se le ofrece elegir.
+    api.players = { Beto: { status: 'not_added' } };
+    const two = await order([CREW, gift('pico', 'Beto')]);
+    await move(two, 'processing'); await settled(two, 'processing');
+    await hand(two, [(await items(two))[0].id]);
+    assert.equal((await page(two)).club, null);
+    assert.equal((await choose(two, 'access')).http, 409);
+    assert.ok((await items(two))[0].done_at);
+});
+
+test('el código del Club es lo último: el pedido se cierra con la foto del regalo', async () => {
+    api.receipt = jpg({ seed: 12 });
+    const id = await order([CREW, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing'); await api.work();
+    await until(async () => (await partials(id)).length);
+    assert.equal((await crewCode(id, 'KS-TEST-CCCC-0001')).delivered, true);
+    assert.deepEqual([await state(id), (await photos(id)).length], ['delivered', 1]);
+});
+
+const lastMail = (n) => until(() => mails('cliente').length > n && mails('cliente').at(-1).replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '));
+const ended = async (id) => until(async () => (await chat(id)).find((m) => m.meta?.auto === 'delivered')?.body);
+const RP = (server) => ({ product_id: 'lol-1380-rp', name: '1,380 RP', price: 40, quantity: 1, details: { server } });
+
+test('dos regalos: al salir el último, el aviso nombra solo ese (del otro ya se le avisó)', async () => {
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: Date.now() + 30 * H }, Beto: { status: 'ready' } };
+    const id = await order([PAVOS, gift('pico'), gift('gesto', 'Beto')]);
+    await move(id, 'processing'); await until(async () => (await rows(id)).every((r) => r.status === 'processing')); await access(id);
+    await hand(id, [(await items(id))[0].id]);
+    await api.finish(api.orders.find((o) => o.items.some((i) => i.offer_id === OFFERS.gesto)), null, 'sent');
+    assert.ok(await until(async () => (await partials(id)).some((m) => /Gesto de ejemplo\. Acéptalo/.test(m))), 'del primero ya se le avisó');
+    api.players.Ana = { status: 'ready' }; await run(1); await api.work();
+    const end = await ended(id);
+    assert.match(end, /Ya te enviamos \*?Pico de ejemplo\*?\. Acepta el regalo/); assert.doesNotMatch(end, /Gesto/);
+});
+
+test('con dos cuentas en el pedido: al deshacer se pide otra vez la que se borró, aunque la otra siga guardada', async () => {
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([RP('LAN'), RP('LAS'), gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    const t = await token(id);
+    for (const s of ['LAN', 'LAS']) assert.equal((await post(`/orders/track/${t}/access`, { login: `cuenta${s}`, password: 'clave-de-prueba', items: [`lol-1380-rp@${s}`] })).http, 201);
+    const [a] = await items(id);
+    await hand(id, [a.id]);
+    const [m] = await partials(id);
+    assert.doesNotMatch(m, /necesitamos el acceso/, 'la de LAS ya la tenemos'); assert.equal((await page(id)).accesses.length, 1);
+    await hand(id, [a.id], { undo: true });
+    assert.match((await partials(id)).at(-1), /todavía no te entregamos \*1,380 RP · LAN\*\. Para hacerlo necesitamos el acceso a tu cuenta/);
+    const back = await post(`/orders/track/${t}/access`, { login: 'cuentaLAN', password: 'clave-de-prueba', items: ['lol-1380-rp@LAN'] });
+    assert.equal(back.http, 201); assert.match((await chat(id)).at(-1).body, /Recibimos/); assert.equal((await page(id)).accesses.length, 2);
+});
+
+test('el código del Club no da por enviada la cuenta de otro juego', async () => {
+    const POKE = { product_id: 'pokecoins-550', name: '550 Pokemonedas', price: 20, quantity: 1, details: null };
+    const id = await order([CREW, POKE]);
+    await move(id, 'processing');
+    const send = async (item) => post(`/orders/track/${await token(id)}/access`, { login: 'cliente@example.com', password: 'clave-de-prueba', items: [item] });
+    assert.equal((await send('club-turquia')).http, 201);
+    assert.match((await until(async () => (await chat(id)).find((m) => m.meta?.auto === 'access'))).body, /550 Pokemonedas/);
+    assert.equal((await crewCode(id, 'KS-TEST-DDDD-0001')).delivered, false);
+    assert.deepEqual((await page(id)).accesses, [], 'el del Club ya no hace falta');
+    assert.equal((await send('pokecoins-550')).http, 201);
+    const said = await until(async () => { const l = (await chat(id)).filter((m) => m.meta?.auto === 'access'); return l.length > 1 && l.at(-1).body; });
+    assert.doesNotMatch(said, /de nuevo|otra vez/);
+    // Con los pavos es la misma cuenta: sigue valiendo.
+    const two = await order([CREW, PAVOS]);
+    await move(two, 'processing'); await post(`/orders/track/${await token(two)}/access`, { login: 'cliente@example.com', password: 'clave-de-prueba', items: ['club-turquia'] });
+    await crewCode(two, 'KS-TEST-DDDD-0002');
+    assert.equal((await page(two)).accesses.length, 1);
+});
+
+test('si falta que elija cómo activar su Club, se le dice; y deshacer un Club ya enviado con código explica por qué no', async () => {
+    api.players = { Ana: { status: 'ready' } };
+    for (const lang of ['ES', 'EN']) {
+        const id = await order([CREW, gift('pico')], { lang });
+        await move(id, 'processing');
+        await pool.query("UPDATE supplier_orders SET status = 'held', reason = 'prueba', wake_at = NULL WHERE order_id = $1", [id]);
+        await hand(id, [(await items(id))[1].id]);
+        assert.match((await partials(id)).at(-1), lang === 'ES' ? /Elige en la página de tu pedido cómo activar tu Club: con un código o con tu cuenta\.$/ : /Choose on your order page how to activate your Crew: with a code or with your account\.$/);
+    }
+    api.players = { Beto: { status: 'not_added' } };
+    const two = await order([CREW, gift('pico', 'Beto')]);
+    await move(two, 'processing'); await settled(two, 'processing'); await crewCode(two, 'KS-TEST-EEEE-0001');
+    const r = await hand(two, [(await items(two))[0].id], { undo: true });
+    assert.equal(r.http, 409); assert.match(r.error, /ya se entregó con un código/);
+});
+
+test('el regalo que el panel rechazó por falta de tiempo no se promete', async () => {
+    for (const code of ['cannot_deliver_in_time', 'item_not_in_shop']) {
+        api.players = { Ana: { status: 'not_added' } };
+        api.on = ({ method, path }) => (method === 'POST' && path === '/orders' ? api.fail(409, code, 'No.') : undefined);
+        const id = await order([PAVOS, gift('pico')]);
+        await move(id, 'processing');
+        await until(async () => (await last(id)).status === 'held' || (await run(1), false));
+        api.on = null;
+        await hand(id, [(await items(id))[0].id]);
+        const m = (await partials(id)).at(-1);
+        assert.match(m, /⚠️ \*?Pico de ejemplo\*? puede salir de la tienda[\s\S]*Escríbenos aquí/, code); assert.doesNotMatch(m, /Seguimos con eso|Sale solo/);
+    }
+});
+
+test('Gamepass y Nitro marcados a mano: se dice que Roblox tarda y que el link vence, y al final no se repite un link vencido', async () => {
+    const PASS = { product_id: 'gamepass-1000', name: '1.000 Robux', price: 40, quantity: 1, details: null }, NITRO = { product_id: 'discord-nitro-boost-3-meses', name: 'Discord Nitro de 3 meses', price: 30, quantity: 1, details: null };
+    for (const lang of ['ES', 'EN']) {
+        const who = `Ana${lang}`; api.players = { [who]: { status: 'not_added' } };
+        const id = await order([PASS, PAVOS, gift('pico', who)], { lang });
+        await move(id, 'processing'); await settled(id, 'processing');
+        const [p, v] = await items(id);
+        await hand(id, [p.id]);
+        const m = (await partials(id)).at(-1);
+        assert.match(m, lang === 'ES' ? /^🎟️ \*Ya compramos tu Gamepass\*[^\n]*unos 5 días/ : /^🎟️ \*We bought your Gamepass\*[^\n]*about 5 days/); assert.doesNotMatch(m, /Ya te entregamos|Already delivered/);
+        await hand(id, [v.id]);
+        const two = await order([NITRO, gift('pico', who)], { lang });
+        await move(two, 'processing'); await settled(two, 'processing');
+        const r = await hand(two, [(await items(two))[0].id], { link: 'https://promos.discord.gg/abcDEF123' });
+        assert.equal(r.http, 200, JSON.stringify(r)); assert.match((await partials(two)).at(-1), lang === 'ES' ? /vale 24 horas/ : /valid for 24 hours/);
+        const n = mails('cliente').length;
+        api.players[who] = { status: 'ready' }; await run(1); await api.work();
+        const end = await ended(two); assert.match(end, /Pico de ejemplo/); assert.doesNotMatch(end, /24 h/);
+        await until(async () => (await state(id)) === 'delivered' && (await state(two)) === 'delivered');
+        assert.ok(await lastMail(n + 1)); for (const h of mails('cliente').slice(n)) assert.doesNotMatch(h.replace(/<[^>]+>/g, ' '), /24 h/);
+    }
+});
+
+test('el correo que quedó citado no sale si mientras tanto el pedido se entregó', async () => {
+    const { sweepChatNotices } = await import('../src/lib/chatNotice.js');
+    api.players = { Ana: { status: 'not_added' } };
+    const id = await order([PAVOS, gift('pico')]);
+    await move(id, 'processing'); await settled(id, 'processing');
+    // Hace poco ya le llegó otro correo del chat: este se cita para dentro de un rato.
+    await pool.query("UPDATE orders SET customer_seen_at = NOW() - INTERVAL '1 hour', chat_emailed_at = NOW() - INTERVAL '10 minutes' WHERE id = $1", [id]);
+    await hand(id, [(await items(id))[0].id]);
+    await until(async () => (await pool.query('SELECT chat_notice_at AS t FROM orders WHERE id = $1', [id])).rows[0].t);
+    const n = mails('cliente').length;
+    api.players.Ana = { status: 'ready' }; await run(1); await api.work();
+    await ended(id); await lastMail(n);
+    const after = mails('cliente').length;
+    await pool.query("UPDATE orders SET chat_emailed_at = NOW() - INTERVAL '2 hours', chat_notice_at = NOW() - INTERVAL '1 minute' WHERE id = $1", [id]);
+    await pool.query("UPDATE order_messages SET created_at = NOW() - INTERVAL '1 hour' WHERE order_id = $1", [id]);
+    await sweepChatNotices(); await sleep(150);
+    assert.equal(mails('cliente').length, after);
+    assert.equal((await pool.query('SELECT chat_notice_at AS t FROM orders WHERE id = $1', [id])).rows[0].t, null);
+});
+
 test('«Detener» y «Ya lo envié a mano»: primero se cancela en el panel de regalos', async () => {
     api.players = { Ana: { status: 'not_added' } };
     const id = await order();
@@ -1950,6 +2405,7 @@ test('la foto del panel va con el aviso de entrega: una por jugador, con todos s
     await both(id);
     await api.work();
     await until(async () => (await state(id)) === 'delivered');
+    await until(async () => (await photos(id)).length === 2); // se guardan justo después del cambio de estado
     assert.deepEqual((await photos(id)).map((m) => m.meta), [{ delivery: true }, { delivery: true }]);
     assert.ok(await until(async () => (await chat(id)).some((m) => /las capturas/.test(m.body)))); // el mensaje sale justo después del cambio de estado
     assert.deepEqual(asked().map((c) => [c.query.get('order_ids'), c.query.get('prices')]).sort(), api.orders.map((o) => [o.id, 'vbucks']).sort());

@@ -492,7 +492,7 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
                 else if ([...SENT, 'completed'].includes(w.status)) oldId += 1;
             }
         }
-        const items = (await c.query('SELECT id, product_id, price, quantity, details FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const items = (await c.query('SELECT id, product_id, price, quantity, details, done_at FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         const last = new Map(past.map((r) => [`${r.item_id}:${r.unit}`, r.status]));
         const sum = items.reduce((a, i) => a + Number(i.price) * i.quantity, 0);
         const units = new Map(); // unidades de cada producto en todo el pedido (puede venir en varias líneas)
@@ -504,7 +504,7 @@ export async function queueAutoDelivery(orderId, { retry = false, row: rowId = n
             const p = autoProduct(it.product_id);
             const pack = p && cfg.games[p.game].on ? cfg.games[p.game].packs[p.slug] : null;
             if (!pack) continue; // no se entrega solo: a mano, como siempre
-            if (allByHand(past.filter((r) => r.item_id === it.id))) continue;
+            if (it.done_at || allByHand(past.filter((r) => r.item_id === it.id))) continue;
             const { uid, server } = targetOf(p.game, it.details, o.form_data);
             const maxUsd = maxCostUsd({ price: it.price, currency: o.currency, total: o.total, sum, rate: cfg.rate, minMargin: cfg.minMargin, method: o.payment_method });
             const count = units.get(it.product_id);
@@ -628,7 +628,7 @@ export async function moveToAccount(orderId) {
     const out = await tx(async (c) => {
         const o = (await c.query('SELECT status, lang FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
         if (o?.status !== 'processing') return { why: 'status' };
-        const items = (await c.query('SELECT id, product_id, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+        const items = (await c.query('SELECT id, product_id, quantity FROM order_items WHERE order_id = $1 AND done_at IS NULL ORDER BY id', [orderId])).rows;
         const rows = (await c.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
         const left = items.filter((it) => /^usuario-\d+-robux$/.test(it.product_id)).map((it) => {
             const rs = rows.filter((r) => r.item_id === it.id);
@@ -882,6 +882,12 @@ export async function spentToday(db = pool, { reserve = true } = {}) {
 
 /* ── Al llegar la recarga ──────────────────────────────────────────────────── */
 
+/** Lo que le falta al cliente: ni llegó solo, ni lo entregó el equipo. `items` { id, quantity, done } · `rows` de la más vieja a la última. */
+export const missingOf = (items, rows) => items.filter((it) => {
+    const rs = rows.filter((r) => r.item_id === it.id);
+    return !(it.done || allByHand(rs) || new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit)).size >= it.quantity);
+});
+
 const finishing = new Map();
 /** Todo el pedido listo → «Entregado». Una parte → aviso en el chat y el equipo termina el resto.
  *  `whyLeft`: por qué no salió todavía lo que falta (gifts.js → whatIsLeft).
@@ -893,10 +899,14 @@ export function finishOrder(orderId, whyLeft) {
     turn.then(done, done);
     return turn;
 }
+/** ¿De verdad no falta nada? Para `applyOrderStatus({ ready })`: se mira con el pedido bloqueado. */
+export const nothingLeft = (orderId) => async (db) => !missingOf(
+    (await db.query('SELECT id, quantity, done_at IS NOT NULL AS done FROM order_items WHERE order_id = $1', [orderId])).rows,
+    (await db.query('SELECT item_id, unit, status FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows).length;
 async function finishNow(orderId, whyLeft) {
     const o = (await pool.query("SELECT id, order_id, status, lang, proof_key, delivered_at, form_data->>'name' AS name FROM orders WHERE id = $1", [orderId])).rows[0];
     if (!o) return;
-    const items = (await pool.query('SELECT id, product_id, name, quantity FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
+    const items = (await pool.query('SELECT id, product_id, name, quantity, done_at IS NOT NULL AS done FROM order_items WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const rows = (await pool.query('SELECT id, item_id, unit, status, supplier, created_at, info FROM supplier_orders WHERE order_id = $1 ORDER BY id', [orderId])).rows;
     const giftItem = (id) => isGift(items.find((it) => it.id === id)?.product_id);
     const claim = async () => (await pool.query(
@@ -920,22 +930,22 @@ async function finishNow(orderId, whyLeft) {
     const waits = (r) => r.supplier === 'gift' && r.status === 'processing'
         && (Date.now() - new Date(r.created_at).getTime() > 10 * 60_000 || Date.parse(r.info?.readyAt ?? '') > Date.now() + 10 * 60_000);
     if (rows.some((r) => LIVE.includes(r.status) && !waits(r))) return;
-    const done = (it) => {
-        const rs = rows.filter((r) => r.item_id === it.id);
-        return allByHand(rs) || new Set(rs.filter((r) => DONE.includes(r.status)).map((r) => r.unit)).size >= it.quantity;
-    };
     // Se había marcado Entregado con la compra en curso, se reabrió y la recarga llegó igual: pudo recibirla dos veces.
     const warnTwice = async (claimed) => {
         const r = claimed.find((x) => o.delivered_at && !x.info?.byHand && x.created_at < o.delivered_at && x.finished_at > o.delivered_at);
         const gift = r && giftItem(r.item_id);
         if (r) await alertRow({ order_id: o.id, item_id: r.item_id }, 'late', `Ya lo habías marcado Entregado antes. Si también ${gift ? 'lo enviaste' : 'la hiciste'} a mano, el cliente ${gift ? 'lo' : 'la'} recibió dos veces.`);
     };
-    const missing = items.filter((it) => !done(it));
+    const missing = missingOf(items, rows);
     if (!missing.length) {
         // La foto «¡REGALO ENVIADO!», si el panel de regalos la da: va con el aviso de entrega.
         const stored = o.proof_key ? await giftReceipts(o.id) : [];
-        const applied = await applyOrderStatus({ id: o.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', stored, auto: true });
-        if (!applied) dropReceipts(stored);
+        // La foto puede tardar varios segundos y en ese rato el equipo pudo deshacer una entrega: se mira otra vez al guardar.
+        const applied = await applyOrderStatus({ id: o.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', stored, auto: true, ready: nothingLeft(o.id) });
+        if (!applied) {
+            dropReceipts(stored);
+            if ((await pool.query('SELECT status FROM orders WHERE id = $1', [o.id])).rows[0]?.status === 'processing') return finishNow(orderId, whyLeft);
+        }
         await warnTwice(await claim());
         applied?.announce();
         if (applied) console.log(`🤖 Pedido #${o.order_id} entregado solo`);
@@ -943,7 +953,7 @@ async function finishNow(orderId, whyLeft) {
     }
     const fresh = await claim();
     await warnTwice(fresh);
-    const came = items.filter((it) => done(it) && fresh.some((f) => f.item_id === it.id));
+    const came = items.filter((it) => !missing.includes(it) && fresh.some((f) => f.item_id === it.id));
     if (came.length && o.proof_key) {
         // Los Robux de un Gamepass comprado todavía no están en su cuenta: Roblox los acredita unos 5 días después.
         const pass = came.filter((it) => isGamepass(autoProduct(it.product_id)?.game)).map((it) => lit(it.name)).join(', ');

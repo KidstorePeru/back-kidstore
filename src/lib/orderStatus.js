@@ -7,7 +7,7 @@ import { deleteObject } from './storage.js';
 import { askedKind, CLUB_CODE_PRODUCT, clubCodeOption, directModes } from './paymentProof.js';
 import { deliveredExtras } from './netInvite.js';
 import { offHoursInfo } from './hours.js';
-import { giftsGoAlone, isGift } from './giftRules.js';
+import { giftsGoAlone, isGift, lateGifts, TOLD_SQL } from './giftRules.js';
 import { trackUrl } from '../controllers/orders.controller.js';
 import { addMessage, purgeAccess, withLockedOrder, FINAL_STATUSES } from './chat.js';
 import { activationLinkText } from './activationLink.js';
@@ -25,8 +25,8 @@ export const STATUSES_WITH_NOTE = ['rejected', 'cancelled', 'refunded'];
 export const moneyText = (n, currency = 'PEN') => `${currency === 'USD' ? '$' : 'S/'} ${amountText(n)}`;
 
 async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
-  const items = await pool.query('SELECT name, quantity, product_id FROM order_items WHERE order_id = $1 ORDER BY id', [order.id]);
-  const ids = items.rows.map((i) => i.product_id);
+  const items = await pool.query(`SELECT name, quantity, product_id, done_at IS NOT NULL AS done, ${TOLD_SQL} AS told FROM order_items oi WHERE order_id = $1 ORDER BY id`, [order.id]);
+  const ids = items.rows.map((i) => i.product_id), late = order.status === 'delivered' && lateGifts(items.rows).length > 0;
   // Al entregar: recordarle su código del Club o invitarlo a la web automática. Si falla, el correo sale sin eso.
   const extras = order.status === 'delivered'
     ? await deliveredExtras(order.id, ids).catch((err) => { console.error('❌ Correo de entrega sin invitación:', err.message); return {}; })
@@ -44,9 +44,9 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
     trackUrl: order.access_token ? trackUrl(order.access_token) : null,
     proof: !!order.proof_key,
     shot: shots,
-    kind: askedKind(ids),
+    kind: late ? 'gift' : askedKind(ids),
     club: clubCodeOption(ids),
-    modes: directModes(ids),
+    modes: directModes(ids).filter((m) => m !== 'key' || !late), // el link del Nitro (vale 24 h) se le mandó al marcarlo
     qrSent: directModes(ids).includes('qr') && await qrWasSent(order.id),
     invite: extras.invite,
     clubCode: extras.clubCode,
@@ -74,11 +74,12 @@ async function notifyStatusChange(order, { shots = 0, alone = false } = {}) {
  *   again: se rechaza también la otra captura que mandó tras el rechazo (rechazado → rechazado): se le avisa con el motivo
  *   nuevo, una sola vez aunque se pulse dos veces ·
  *   codeNow: se entrega al enviarle el código del Club, que queda justo encima: el mensaje y el aviso hablan de canjearlo ·
- *   notInside: solo si no estamos dentro de su cuenta de TikTok (se mira con el pedido bloqueado; devuelve null si lo estamos).
+ *   notInside: solo si no estamos dentro de su cuenta de TikTok (se mira con el pedido bloqueado; devuelve null si lo estamos) ·
+ *   ready: `(db) => ¿se puede?`, también con el pedido bloqueado (devuelve null si no).
  * @returns {Promise<null | { order: any, changed: boolean, announce: () => void }>} `announce` manda el correo y el
  *   aviso push: se llama al final para no hacer esperar a quien cambió el estado.
  */
-export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false, alone = false, again = false, codeNow = false, notInside = false }) {
+export async function applyOrderStatus({ id, from, status, note = '', refundAmount = null, stored = [], link = null, onlyFrom, auto = false, onlyRefundAt, quiet = false, alone = false, again = false, codeNow = false, notInside = false, ready = null }) {
   const refund = status === 'refunded' && refundAmount != null;
   const params = [status, id, STATUSES_WITH_NOTE.includes(status) && note ? note : null, refundAmount];
   const guards = [];
@@ -105,6 +106,9 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
       WHERE id = $2${guards.map((g) => ` AND ${g}`).join('')}
   RETURNING id, order_id, status, status_note, user_email, form_data, lang, access_token, proof_key, updated_at,
             total, currency, refund_amount),
+${status === 'processing' && from !== 'processing' ? `
+     -- Vuelve a empezar: lo que se había marcado entregado a mano (lib/handDelivery.js) se revisa otra vez.
+     fresh AS (UPDATE order_items SET done_at = NULL WHERE done_at IS NOT NULL AND order_id IN (SELECT id FROM done)),` : ''}
      -- Cada devolución queda anotada junto con el cambio: o las dos cosas o ninguna.
      noted AS (
      INSERT INTO order_refunds (order_id, amount, currency)
@@ -112,8 +116,8 @@ export async function applyOrderStatus({ id, from, status, note = '', refundAmou
      SELECT * FROM done`,
     params,
   );
-  const result = notInside
-    ? await withLockedOrder(id, pool, async (client) => ((await tiktokState(id, client))?.inside ? { rows: [] } : save(client)))
+  const result = notInside || ready
+    ? await withLockedOrder(id, pool, async (client) => ((notInside && (await tiktokState(id, client))?.inside) || (ready && !await ready(client)) ? { rows: [] } : save(client)))
     : await save(pool);
   const order = result.rows[0];
   if (!order) return null; // ya no estaba en `onlyFrom`

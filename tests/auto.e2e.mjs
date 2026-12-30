@@ -304,11 +304,13 @@ test('pago confirmado con la tienda cerrada: dice cuándo, salvo que todo el ped
     await turnOn();
     const confirm = async (items, lang) => {
         const id = await order(items, { status: 'payment_review', lang }), res = { status(c) { this.code = c; return this; }, json(b) { this.body = b; } };
-        const before = customerMails();
+        const num = (await pool.query('SELECT order_id FROM orders WHERE id = $1', [id])).rows[0].order_id;
+        // El de este pedido: el que se entrega solo manda otro correo mientras tanto.
+        const find = () => readdirSync(MAIL).map((f) => readFileSync(join(MAIL, f), 'utf8')).find((h) => h.includes(`Asunto: ${lang === 'EN' ? 'Payment confirmed — order' : 'Pago confirmado — pedido'} #${num} `) && h.includes('</html>'));
         await adminUpdateStatusController({ body: { id: String(id), status: 'processing', from: 'payment_review' } }, res);
         assert.equal(res.code, 200, res.body.error);
-        for (let i = 0; i < 40 && customerMails() === before; i++) await sleep(25);
-        const mail = readFileSync(join(MAIL, readdirSync(MAIL).filter((f) => f.includes('cliente@example.com')).sort().at(-1)), 'utf8');
+        for (let i = 0; i < 40 && !find(); i++) await sleep(25);
+        const mail = find() ?? '';
         return { chat: (await chat(id)).find((m) => /confirmado|confirmed/.test(m.body)).body, mail };
     };
     mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-21T04:00:00Z') }); // domingo, 11:00 p. m. en Lima

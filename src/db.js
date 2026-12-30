@@ -220,6 +220,8 @@ async function prepare() {
             -- Datos de cuenta de cada producto (UID, usuario, servidor, enlace…): un pedido puede llevar
             -- productos para cuentas distintas. form_data guarda además los del primero (como antes).
             ALTER TABLE order_items ADD COLUMN IF NOT EXISTS details JSONB;
+            -- Pedido con algo a mano y algo que sale solo: cuándo entregó el equipo ese producto (lib/handDelivery.js).
+            ALTER TABLE order_items ADD COLUMN IF NOT EXISTS done_at TIMESTAMPTZ;
 
             CREATE INDEX IF NOT EXISTS idx_orders_user_email ON orders(user_email);
             CREATE INDEX IF NOT EXISTS idx_orders_order_id   ON orders(order_id);

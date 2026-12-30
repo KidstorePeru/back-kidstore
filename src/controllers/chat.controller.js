@@ -8,7 +8,7 @@ import { sendImageFile } from '../lib/sendImage.js';
 import { parseProof, proofHash } from '../lib/paymentProof.js';
 import { subscribeOrder, notifyOrder } from '../lib/chatBus.js';
 import {
-    addAccess, addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, accountsOf, onlyXbox, orderItems, refersTo, orderProductIds,
+    addAccess, addMessage, addStatusOnce, listMessages, chatFull, chatImageKey, chatClosure, canReopen, cleanClientId, messageByClientId, accountsOf, onlyXbox, orderItems, refersTo, orderProductIds, stillOpen,
     hasOpenProblem, MAX_TEXT,
 } from '../lib/chat.js';
 import { cleanBlock, cleanLine, isBlank } from '../lib/cleanText.js';
@@ -18,7 +18,8 @@ import { CLUB_CHOICES, clubCodesLeft, clubCodeText, clubCodeUsed, clubState, par
 import { activationLinkPush, activationLinkText, parseActivationLink, usesActivationLink } from '../lib/activationLink.js';
 import { addAutoMessage } from '../lib/chatAuto.js';
 import { applyOrderStatus } from '../lib/orderStatus.js';
-import { moveToAccount } from '../lib/autoDelivery.js';
+import { dropReceipts, giftReceipts } from '../lib/giftReceipt.js';
+import { moveToAccount, nothingLeft } from '../lib/autoDelivery.js';
 import { sealAccess, openAccess, vaultReady, ACCESS_TTL_HOURS } from '../lib/accessVault.js';
 import { PLATFORM_LABELS, SIGN_IN, loginKind, loginOk, signsInWith } from '../lib/signIn.js';
 import { adminTexts, customerTexts, pushToOrder } from '../lib/push.js';
@@ -26,6 +27,7 @@ import { alertAdmins } from '../lib/adminAlert.js';
 import { hasQrLink, looksLikeCode, looksLikePassword, qrLook, tiktokOtp, tiktokCoins, tiktokQrUrl, tiktokUser, tiktokVia } from '../lib/tiktok.js';
 import { anyLiveOtp, customerOtp, customerStep, fixUser, liveOtp, liveQr, teamStep, tiktokState, TIKTOK_CLOSE } from '../lib/tiktokSteps.js';
 import { giftForCustomer } from '../lib/gifts.js';
+import { clubDone, clubPending } from '../lib/handDelivery.js';
 import { giftsOn, isGift } from '../lib/giftRules.js';
 import { publicName } from '../lib/reviewCheck.js';
 
@@ -100,6 +102,13 @@ async function giftState(order) {
         return {};
     }
 }
+
+/** Para saber cómo va el Club: lo que falta del pedido y también el Club ya entregado (con su código, todavía le toca canjearlo). */
+const clubItems = (all, status) => { const open = stillOpen(all, status); return all.filter((i) => i.id === CLUB_CODE_PRODUCT || open.includes(i)).map((i) => i.id); };
+/** Accesos que siguen guardados: la página que ya estaba abierta no vuelve a pedir los mensajes viejos y los daría por enviados. */
+const accessesOf = async (orderId) => (await pool.query(
+    "SELECT id FROM order_messages WHERE order_id = $1 AND kind = 'access' AND secret_enc IS NOT NULL AND created_at > NOW() - make_interval(hours => $2) ORDER BY id",
+    [orderId, ACCESS_TTL_HOURS])).rows.map((m) => Number(m.id));
 
 /** Cuánto hace que no se anota la visita del cliente para volver a escribirla (cada página abierta pregunta sin parar). */
 const SEEN_EVERY_MS = 15_000;
@@ -186,11 +195,15 @@ async function readChat(req, res, load, viewer) {
             problem,
         };
         // Cómo se entrega (access / xbox / gift / <juego> / multi / uid), sin acceso cómo (mode) y qué compró (grupo o mixed).
-        const products = await orderProductIds(order.id);
-        const kind = deliveryKind(products);
+        // Lo que el equipo ya entregó a mano no pide nada más mientras sale lo que falta.
+        const all = await orderItems(order.id), products = stillOpen(all, order.status).map((i) => i.id);
+        const kind = deliveryKind(products), club = await clubState(order.id, clubItems(all, order.status));
         const base = {
             success: true, messages, order: orderState(order), chat, kind, mode: directMode(products), modes: directModes(products), group: orderGroup(products),
-            club: await clubState(order.id, products), // Club de Fortnite Global: código o su cuenta (null si no lo lleva)
+            // Club de Fortnite Global: código o su cuenta (null si no lo lleva o ya se activó). Con el código enviado, la tarjeta para
+            // canjearlo sigue en la página del cliente aunque falte lo demás.
+            club: products.includes(CLUB_CODE_PRODUCT) || (viewer === 'customer' && club?.byCode) ? club : null,
+            accesses: await accessesOf(order.id),
             tiktok: products.some(tiktokCoins) ? await tiktokState(order.id) : null, // en qué va su QR (nunca el enlace)
             ...(await deliveryState(order)),
             ...(viewer === 'customer' && ACCESS_STATUSES.includes(order.status) && products.some(isGift) ? await giftState(order) : {}),
@@ -415,7 +428,7 @@ export const adminSendController = async (req, res) => {
  * (solo el código, el enlace o el mensaje completo) y aquí se arma el mensaje con el formato de siempre.
  * El aviso al celular no muestra el código (solo que ya está en el chat).
  * Con el código ya no queda nada por entregar: el pedido pasa solo a Entregado (si lleva varios Clubs, con el último código;
- * si lleva algo más, se marca a mano). Por eso un código que ya se envió antes se avisa: `reuse` = mandarlo igual.
+ * si lleva algo más, el Club queda como entregado y el pedido espera a lo que falta). Por eso un código que ya se envió antes se avisa: `reuse` = mandarlo igual.
  */
 async function sendClubCode(req, res, order) {
     const code = parseClubCode(typeof req.body.clubCode === 'string' ? req.body.clubCode : '');
@@ -440,9 +453,13 @@ async function sendClubCode(req, res, order) {
     if (id === null) return repeated(res, await messageByClientId(order.id, clientId), { code });
     // El código ya está guardado: si esto fallara, el pedido sigue «por entregar» y se marca Entregado a mano.
     const left = order.status === 'processing' ? await clubCodesLeft(order.id).catch(() => null) : null;
-    const done = left !== 0 ? null : await applyOrderStatus({ id: order.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', codeNow: true })
+    const all = left === 0 || (left === null && order.status === 'processing' && await clubDone(order.id)
+        .catch((err) => { console.error(`❌ Club: el del pedido #${order.order_id} no quedó como entregado:`, err.message); return false; }));
+    // Llevaba también un regalo que ya salió: su foto va con este aviso, como en las demás entregas.
+    const stored = all && left === null ? await giftReceipts(order.id) : [];
+    const done = !all ? null : await applyOrderStatus({ id: order.id, from: 'processing', onlyFrom: 'processing', status: 'delivered', stored, codeNow: true, ready: left === null ? nothingLeft(order.id) : null })
         .catch((err) => { console.error(`❌ Club: el pedido #${order.order_id} no pasó a Entregado:`, err.message); return null; });
-    if (!done) notifyOrder(order.id);
+    if (!done) { dropReceipts(stored); notifyOrder(order.id); }
     res.status(201).json({ success: true, id, code, delivered: !!done, ...(left ? { left } : {}) });
     if (done) { done.announce(); return null; } // un solo aviso: el correo y el push de la entrega ya hablan del código
     return { id, text, image: false, pushText: lang === 'EN' ? '🎟️ Your Fortnite Crew code is ready. Tap to see it.' : '🎟️ Tu código del Club de Fortnite está listo. Toca para verlo.' };
@@ -487,14 +504,16 @@ export const customerClubChoiceController = async (req, res) => {
             return res.status(409).json({ success: false, error: order.status === 'payment_review'
                 ? 'Primero verificamos tu pago: te avisamos aquí.' : 'Tu pedido ya no está en curso.' });
         }
-        const products = await orderProductIds(order.id);
+        const all = await orderItems(order.id), products = clubItems(all, order.status); // igual que su página (readChat)
         if (!clubCodeOption(products)) return res.status(409).json({ success: false, error: 'Tu pedido se activa con el acceso a tu cuenta.' });
         const now = await clubState(order.id, products);
         if (now?.choice === choice) return res.json({ success: true, choice }); // ya lo había elegido
+        if (!now?.byCode && all.some((i) => i.id === CLUB_CODE_PRODUCT && i.done) && all.some((i) => !i.done)) return res.status(409).json({ success: false, error: 'Tu Club ya está activado.' });
         if (await isFull(res, order, 'customer')) return;
         const added = await addStatusOnce(order.id, CLUB_CHOICES[choice],
             async (db) => (await clubState(order.id, products, db))?.choice !== choice);
         if (!added) return res.json({ success: true, choice }); // otro toque llegó primero
+        if (choice === 'access') await clubPending(order.id);
         await addAutoMessage(order.id, CLUB_CHOICES[choice]).catch((e) => console.error('⚠️ Chat: mensaje automático no guardado:', e.message));
         notifyOrder(order.id);
         res.json({ success: true, choice });
@@ -639,7 +658,7 @@ export const customerAccessController = async (req, res) => {
             return res.status(409).json({ success: false, error: 'En este momento no necesitamos el acceso a tu cuenta.' });
         }
         // Los pases se envían como regalo y Marvel Rivals se recarga por UID: nunca pedimos la contraseña.
-        const rows = await orderItems(order.id), products = rows.map((i) => i.id), kind = deliveryKind(products);
+        const rows = stillOpen(await orderItems(order.id), order.status), products = rows.map((i) => i.id), kind = deliveryKind(products);
         if (!needsAccess(kind)) {
             return res.status(409).json({ success: false, error: kind === 'gift'
                 ? 'Tu pedido se entrega como regalo: no necesitamos tu contraseña.'

@@ -24,13 +24,13 @@ export const clubRedeemUrl = (code) => `${CLUB_REDEEM_URL}#codigo=${encodeURICom
 
 /**
  * Cuántos códigos faltan para que el pedido quede entregado (uno por cada Club que lleva), o null si lleva algo más: eso
- * se entrega aparte y se marca Entregado a mano.
+ * se entrega aparte. Lo que el equipo ya entregó a mano no cuenta.
  */
 export async function clubCodesLeft(orderId, db = pool) {
     const r = await db.query(
         `SELECT BOOL_AND(product_id = $2) AS only, SUM(quantity)::int AS units,
                 (SELECT COUNT(DISTINCT meta->>'clubCode')::int FROM order_messages WHERE order_id = $1 AND meta->>'clubCode' IS NOT NULL) AS sent
-           FROM order_items WHERE order_id = $1`, [orderId, CLUB_CODE_PRODUCT]);
+           FROM order_items WHERE order_id = $1 AND done_at IS NULL`, [orderId, CLUB_CODE_PRODUCT]);
     const o = r.rows[0];
     return o?.only ? Math.max(0, o.units - o.sent) : null;
 }

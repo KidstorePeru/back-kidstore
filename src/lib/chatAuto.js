@@ -22,7 +22,7 @@ import { bold, lit } from './chatFormat.js';
 import { CLUB_CODE_PRODUCT, GAMES, accessGames, clubCodeOption, codeLogin, deliveryKind, directMode, directModes, needsAccess, orderGroup, productGroup, usesZone } from './paymentProof.js';
 import { clubState } from './club.js';
 import { deliveredExtras } from './netInvite.js';
-import { giftsGoAlone, isGift } from './giftRules.js';
+import { giftsGoAlone, isGift, lateGifts, TOLD_SQL } from './giftRules.js';
 
 import { isOpenNow, offHoursInfo } from './hours.js';
 import { amountText } from './money.js';
@@ -669,8 +669,10 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
                 COALESCE(array_agg(oi.product_id) FILTER (WHERE oi.product_id IS NOT NULL), '{}') AS products,
                 COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'details', oi.details) ORDER BY oi.id)
                          FILTER (WHERE oi.details IS NOT NULL), '[]') AS details,
-                COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'qty', oi.quantity, 'server', oi.details->>'server', 'platform', oi.details->>'platform') ORDER BY oi.id) FILTER (WHERE oi.id IS NOT NULL), '[]') AS names
+                COALESCE(json_agg(json_build_object('id', oi.product_id, 'name', oi.name, 'qty', oi.quantity, 'server', oi.details->>'server', 'platform', oi.details->>'platform', 'done', oi.done_at IS NOT NULL, 'told', ${TOLD_SQL}) ORDER BY oi.id) FILTER (WHERE oi.id IS NOT NULL), '[]') AS names
            FROM orders o LEFT JOIN order_items oi ON oi.order_id = o.id
+                -- En curso, lo que el equipo ya entregó a mano no se vuelve a pedir ni a nombrar (salvo que ya esté todo).
+                AND (o.status <> 'processing' OR oi.done_at IS NULL OR NOT EXISTS (SELECT 1 FROM order_items p WHERE p.order_id = o.id AND p.done_at IS NULL))
           WHERE o.id = $1
           GROUP BY o.id`,
         [orderId],
@@ -697,8 +699,10 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
     if (accounts.length > 1 && (key === 'delivered' ? extras.clubCode : key === 'access' && (await clubState(orderId, o.products, db))?.byCode)) {
         accounts = accounts.filter((a) => a.ids.some((id) => id !== CLUB_CODE_PRODUCT));
     }
-    const kind = all === 'multi' && accounts.length === 1 ? deliveryKind(accounts[0].ids) : all;
-    const gifts = kind === 'gift' ? o.names.filter((n) => !directModes([n.id]).length) : [];
+    // Lo que el equipo entregó a mano ya se le contó al marcarlo: este aviso es del regalo que acaba de salir.
+    const late = key === 'delivered' ? lateGifts(o.names) : [];
+    const kind = late.length ? 'gift' : all === 'multi' && accounts.length === 1 ? deliveryKind(accounts[0].ids) : all;
+    const gifts = late.length ? late : kind === 'gift' ? o.names.filter((n) => !directModes([n.id]).length) : [];
     const only = orderGroup(gifts.length ? gifts.map((n) => n.id) : o.products);
     const group = ['fftarjetas', 'brpases'].includes(only) && o.names.length > 1 ? `${only}2` : only; // dos tarjetas o dos pases a la vez
     // Los regalos de la tienda que salen solos: ni «agrega a uno de nuestros bots» ni horario de atención.
@@ -711,7 +715,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         orderId: o.order_id,
         kind,
         mode: directMode(o.products),
-        modes: directModes(o.products),
+        modes: directModes(o.products).filter((m) => m !== 'key' || !late.length), // el link del Nitro (vale 24 h) se le mandó al marcarlo
         games: accessGames(accounts.flatMap((a) => a.ids)),
         lanLas: accounts.filter((a) => a.game === 'lol').length > 1,
         codeToo: accounts.length > 1 && accounts.some((a) => codeLogin(a.game)),
@@ -725,7 +729,7 @@ export async function addAutoMessage(orderId, key, db = pool, { shot = false, am
         shot,
         amount: amount != null ? `${currency === 'USD' ? '$' : 'S/'} ${amountText(amount)}` : '',
         club,
-        clubCode: club && !!extras?.clubCode,
+        clubCode: (club || (codeNow && !late.length)) && !!extras?.clubCode,
         invite: extras?.clubCode ? 'code' : extras?.invite ?? null,
         access,
         linkAbove,

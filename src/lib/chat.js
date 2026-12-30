@@ -164,13 +164,19 @@ export async function messageByClientId(orderId, clientId) {
     return r.rows[0] ? Number(r.rows[0].id) : null;
 }
 
-/** Productos del pedido, con su nombre, el servidor que eligió y con qué inicia sesión (si lo piden). */
+/** Productos del pedido, con su nombre, el servidor que eligió y con qué inicia sesión (si lo piden). `done`: el equipo ya lo entregó a mano. */
 export async function orderItems(orderId, db = pool) {
-    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server, details->>'platform' AS platform, order_items.id AS item FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
+    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server, details->>'platform' AS platform, order_items.id AS item, done_at IS NOT NULL AS done FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
     return r.rows;
 }
 /** Solo sus códigos (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
 export const orderProductIds = async (orderId) => (await orderItems(orderId)).map((i) => i.id);
+/** Con el pedido en curso, lo que falta: lo que el equipo ya entregó a mano no le pide nada más al cliente (ni su cuenta). En
+ *  otro estado, o si ya está todo, el pedido entero. Igual en el front: components/orders/access.ts. */
+export const stillOpen = (items, status = 'processing') => {
+    const left = status === 'processing' ? items.filter((i) => !i.done) : items;
+    return left.length ? left : items;
+};
 
 /* ── Acceso a las cuentas: cuántas hacen falta y cuáles llegaron ───────────── */
 
@@ -220,13 +226,14 @@ export function accountsOf(items) {
  * cuántas faltan (`left`) pero no cuáles (`open` son las posibles). Igual en el front: components/orders/access.ts.
  * @param {{ id: number, item?: string }[]} sent accesos que siguen guardados
  * @param {{ moved?: number, clubCode?: boolean }} [o] moved: mensaje que pidió la cuenta de Roblox (lo que llegó antes sin
- *   decir de qué era es de otra); clubCode: el Club ya fue con un código, sin su cuenta
+ *   decir de qué era es de otra); clubCode: el Club ya fue con un código, sin su cuenta; all: las del pedido entero, si `accounts`
+ *   son solo las de lo que falta (un acceso pudo quedar a nombre de algo ya entregado, y el de otra cuenta no vale por esta)
  */
-export function accountsLeft(accounts, sent, { moved = 0, clubCode = false } = {}) {
-    const is = (a, s) => !!s.item && a.names.includes(s.item);
+export function accountsLeft(accounts, sent, { moved = 0, clubCode = false, all = accounts } = {}) {
+    const is = (a, s) => !!s.item && all.some((b) => b.game === a.game && b.server === a.server && b.names.includes(s.item));
     let open = accounts.filter((a) => !sent.some((s) => is(a, s)));
     if (clubCode && accounts.length > 1) open = open.filter((a) => a.ids.some((id) => id !== CLUB_CODE_PRODUCT));
-    const loose = sent.filter((s) => !accounts.some((a) => is(a, s)));
+    const loose = sent.filter((s) => !all.some((a) => is(a, s)));
     if (loose.some((s) => s.id < moved)) open = open.filter((a) => a.game === 'roblox');
     const left = Math.max(0, open.length - loose.filter((s) => s.id > moved).length);
     return { open: left ? open : [], left };
@@ -240,8 +247,8 @@ export function accountsLeft(accounts, sent, { moved = 0, clubCode = false } = {
  *   si no se sabe cuál); first: no había ninguno; news: es de una cuenta que faltaba
  * `platform`: con qué inicia sesión («google»): queda en sus productos, para que se lea en el pedido.
  */
-export const addAccess = (orderId, secret, productIds = [], db = pool, platform = '') => withLockedOrder(orderId, db, async (client) => {
-    const products = await orderItems(orderId, client), accounts = accountsOf(products);
+export const addAccess = (orderId, secret, productIds = [], db = pool, platform = '') => withLockedOrder(orderId, db, async (client, order) => {
+    const every = await orderItems(orderId, client), products = stillOpen(every, order?.status), accounts = accountsOf(products);
     const ref = (p) => (accountServer(p) ? `${p.id}@${accountServer(p)}` : p.id), sentFor = products.filter((p) => productIds.includes(ref(p)));
     const forAccounts = accounts.filter((a) => sentFor.some((p) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '')));
     const r = await client.query(
@@ -252,7 +259,7 @@ export const addAccess = (orderId, secret, productIds = [], db = pool, platform 
           ORDER BY id`, [orderId, ACCESS_TTL_HOURS]);
     const rows = r.rows.map((m) => ({ ...m, id: Number(m.id) }));
     const sent = rows.filter((m) => m.kind === 'access');
-    const o = { moved: rows.findLast((m) => m.auto === 'via_account')?.id ?? 0, clubCode: rows.some((m) => m.kind !== 'access' && !m.auto) };
+    const o = { moved: rows.findLast((m) => m.auto === 'via_account')?.id ?? 0, clubCode: rows.some((m) => m.kind !== 'access' && !m.auto), all: accountsOf(every) };
     const before = accountsLeft(accounts, sent, o);
     const added = [], items = forAccounts.map((a) => accountLabel(sentFor.find((p) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '')))).filter(Boolean);
     for (const item of items.length ? items : [null]) {
