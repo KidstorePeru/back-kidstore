@@ -195,6 +195,7 @@ const DAILY = [
 // «A», «A y B», «A, B y C».
 const LIST = { ES: new Intl.ListFormat('es'), EN: new Intl.ListFormat('en') };
 
+const HOYO = { ES: 'HoYoverse, Google, Apple, Facebook o X', EN: 'HoYoverse, Google, Apple, Facebook or X' };
 // A qué cuenta entramos, quién envía el código de verificación y en qué juego no debe entrar,
 // según cómo se entrega (ver lib/paymentProof.js → deliveryKind).
 const ACCOUNT = {
@@ -203,9 +204,9 @@ const ACCOUNT = {
         xbox: 'tu cuenta de Xbox (la vinculada a Epic Games)',
         wildrift: 'tu cuenta de Wild Rift (la que usas para iniciar sesión: Riot, Google, Facebook o Xbox; debe ser de Latinoamérica)',
         pokemongo: 'tu cuenta de Pokémon GO (la que usas para iniciar sesión: Central de Entrenadores Pokémon, Facebook o Google)',
-        genshin: 'tu cuenta de HoYoverse (la que usas en Genshin Impact)',
-        hsr: 'tu cuenta de HoYoverse (la que usas en Honkai: Star Rail)',
-        zzz: 'tu cuenta de HoYoverse (la que usas en Zenless Zone Zero)',
+        genshin: `tu cuenta de Genshin Impact (la que usas para iniciar sesión: ${HOYO.ES})`,
+        hsr: `tu cuenta de Honkai: Star Rail (la que usas para iniciar sesión: ${HOYO.ES})`,
+        zzz: `tu cuenta de Zenless Zone Zero (la que usas para iniciar sesión: ${HOYO.ES})`,
         wuwa: 'tu cuenta de Wuthering Waves (la que usas para iniciar sesión: Kuro, correo, Facebook o Google)',
         tft: 'tu cuenta de Riot Games (la que usas en Teamfight Tactics: Riot, Facebook, Xbox o PlayStation)',
         lol: 'tu cuenta de League of Legends (la que usas para iniciar sesión: Riot, Google, Facebook, Xbox o PlayStation; debe ser de LAN o LAS)',
@@ -220,9 +221,9 @@ const ACCOUNT = {
         xbox: 'your Xbox account (the one linked to Epic Games)',
         wildrift: 'your Wild Rift account (the one you sign in with: Riot, Google, Facebook or Xbox; it must be from Latin America)',
         pokemongo: 'your Pokémon GO account (the one you sign in with: Pokémon Trainer Club, Facebook or Google)',
-        genshin: 'your HoYoverse account (the one you use in Genshin Impact)',
-        hsr: 'your HoYoverse account (the one you use in Honkai: Star Rail)',
-        zzz: 'your HoYoverse account (the one you use in Zenless Zone Zero)',
+        genshin: `your Genshin Impact account (the one you sign in with: ${HOYO.EN})`,
+        hsr: `your Honkai: Star Rail account (the one you sign in with: ${HOYO.EN})`,
+        zzz: `your Zenless Zone Zero account (the one you sign in with: ${HOYO.EN})`,
         wuwa: 'your Wuthering Waves account (the one you sign in with: Kuro, email, Facebook or Google)',
         tft: 'your Riot Games account (the one you use in Teamfight Tactics: Riot, Facebook, Xbox or PlayStation)',
         lol: 'your League of Legends account (the one you sign in with: Riot, Google, Facebook, Xbox or PlayStation; it must be LAN or LAS)',
@@ -235,13 +236,13 @@ const ACCOUNT = {
 };
 const CODE_FROM = {
     ES: { access: 'Epic Games', xbox: 'Xbox o Epic Games', wildrift: 'Riot, Google, Facebook o Xbox',
-          pokemongo: 'la Central de Entrenadores Pokémon, Facebook o Google', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse',
+          pokemongo: 'la Central de Entrenadores Pokémon, Facebook o Google', genshin: HOYO.ES, hsr: HOYO.ES, zzz: HOYO.ES,
           wuwa: 'Kuro Games, Facebook o Google', tft: 'Riot, Facebook, Xbox o PlayStation', lol: 'Riot, Google, Facebook, Xbox o PlayStation', brawl: 'Supercell', rocketleague: 'Epic Games',
-          roblox: 'Roblox', discord: 'Discord', multi: 'alguna de tus cuentas' },
+          roblox: 'Roblox, Google o Apple', discord: 'Discord', multi: 'alguna de tus cuentas' },
     EN: { access: 'Epic Games', xbox: 'Xbox or Epic Games', wildrift: 'Riot, Google, Facebook or Xbox',
-          pokemongo: 'Pokémon Trainer Club, Facebook or Google', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse',
+          pokemongo: 'Pokémon Trainer Club, Facebook or Google', genshin: HOYO.EN, hsr: HOYO.EN, zzz: HOYO.EN,
           wuwa: 'Kuro Games, Facebook or Google', tft: 'Riot, Facebook, Xbox or PlayStation', lol: 'Riot, Google, Facebook, Xbox or PlayStation', brawl: 'Supercell', rocketleague: 'Epic Games',
-          roblox: 'Roblox', discord: 'Discord', multi: 'one of your accounts' },
+          roblox: 'Roblox, Google or Apple', discord: 'Discord', multi: 'one of your accounts' },
 };
 const GAME = {
     ES: { access: 'Fortnite', xbox: 'Fortnite', ...GAMES, multi: (games) => games.join(' ni en ') },
@@ -253,11 +254,17 @@ const pick = (map, kind, games = []) => {
     return typeof v === 'function' ? v(games.length ? games : ['Fortnite']) : v;
 };
 
-/** Quién puede mandar el código. En Fortnite, también con lo que dijo que inicia sesión: «Google o Epic Games». */
-const codeFrom = (L, kind, via) => (via && (kind === 'access' || kind === 'rocketleague') && via !== 'Epic Games' ? `${via} ${L === 'EN' ? 'or' : 'o'} Epic Games` : pick(CODE_FROM[L], kind));
+// La cuenta propia de estos juegos: el código puede llegar de ella o de con lo que dijo que inicia sesión.
+const OWN = { access: 'Epic Games', rocketleague: 'Epic Games', genshin: 'HoYoverse', hsr: 'HoYoverse', zzz: 'HoYoverse', roblox: 'Roblox' };
+/** Quién puede mandar el código: «Google o Epic Games», «HoYoverse»… */
+const codeFrom = (L, kind, via) => (!via || !OWN[kind] ? pick(CODE_FROM[L], kind) : via === OWN[kind] ? via : `${via} ${L === 'EN' ? 'or' : 'o'} ${OWN[kind]}`);
 
 /** «tu cuenta de Epic Games (la que usas en Fortnite)»: qué cuenta es, en negrita. */
 const account = (s) => s.replace(/^[^(.]+?(?= \(|\.|$)/, bold);
+/** La cuenta a la que entramos. Si ya dijo con qué inicia sesión, eso en vez de la lista: «tu cuenta de Genshin Impact con Google». */
+const accountOf = (L, kind, games, via) => (via && GAMES[kind] && OWN[kind] && kind !== 'rocketleague'
+    ? bold(L === 'EN' ? `your ${GAMES[kind]} account` : `tu cuenta de ${GAMES[kind]}`) + (via === GAMES[kind] ? '' : ` ${L === 'EN' ? 'with' : 'con'} ${via}`)
+    : account(pick(ACCOUNT[L], kind, games)));
 
 // Regalos (tienda y pases): se nombra lo que compró. Con 3 o más productos, repetidos o con un nombre larguísimo, se dice
 // cuántos son.
@@ -442,7 +449,7 @@ const T = {
               `👉 ¿Aún no nos tienes de amigo? Agrega a varios de nuestros bots: *${FIRST_BOT} al ${LAST_BOT}*.\n\n` +
               `Epic pide *48 h de amistad*. Si ya pasaron, ${off ? `${items.length > 1 ? 'te los' : 'te lo'} enviamos ${bold(off.when)}, apenas abramos` : 'te llega hoy mismo'}: ten activado «Recibir regalos» en Fortnite.` +
               (rest ? '\n\n_Lo demás de tu pedido va aparte: te avisamos aquí._' : '')
-            : `Para cargar ${what} necesitamos entrar a ${account(pick(ACCOUNT.ES, kind, games.map(epic)))}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${safe(kind, 'ES', via)}`,
+            : `Para cargar ${what} necesitamos entrar a ${accountOf('ES', kind, games.map(epic), via)}.${lanLas ? ' En League of Legends son *dos cuentas*, una de LAN y otra de LAS: envíanos el acceso de cada una.' : ''}${codeToo ? CODE_ASIDE.ES : ''}\n\n${safe(kind, 'ES', via)}`,
         // Todavía no hay código: ni parece que ya esté aquí ni se da el enlace para canjearlo (llega con él, en su botón).
         club_code: ({ off }) =>
             '🎟️ *¡Perfecto!* Estamos preparando tu código del Club de Fortnite.\n\n' +
@@ -543,7 +550,7 @@ const T = {
               `👉 Not friends with us yet? Add several of our bots: *${FIRST_BOT} to ${LAST_BOT}*.\n\n` +
               `Epic requires *48 h of friendship*. If they have passed, ${off ? `we'll send ${items.length > 1 ? 'them' : 'it'} ${bold(off.when)}, as soon as we open` : "you'll get it today"}: keep "Receive gifts" turned on in Fortnite.` +
               (rest ? "\n\n_The rest of your order goes separately: we'll let you know here._" : '')
-            : `To load ${what} we need to log in to ${account(pick(ACCOUNT.EN, kind, games.map(epic)))}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${safe(kind, 'EN', via)}`,
+            : `To load ${what} we need to log in to ${accountOf('EN', kind, games.map(epic), via)}.${lanLas ? ' For League of Legends there are *two accounts*, one on LAN and one on LAS: send us the access for each one.' : ''}${codeToo ? CODE_ASIDE.EN : ''}\n\n${safe(kind, 'EN', via)}`,
         club_code: ({ off }) =>
             "🎟️ *Great!* We're getting your Fortnite Crew code ready.\n\n" +
             (off ? `🌙 We're closed right now: we'll send it ${bold(off.when)}, as soon as we open. It will arrive *in this chat*`

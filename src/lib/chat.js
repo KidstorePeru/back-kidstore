@@ -166,7 +166,7 @@ export async function messageByClientId(orderId, clientId) {
 
 /** Productos del pedido, con su nombre, el servidor que eligió y con qué inicia sesión (si lo piden). `done`: el equipo ya lo entregó a mano. */
 export async function orderItems(orderId, db = pool) {
-    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server, details->>'platform' AS platform, order_items.id AS item, done_at IS NOT NULL AS done FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
+    const r = await db.query("SELECT product_id AS id, name, details->>'server' AS server, details->>'platform' AS platform, details->>'gameName' AS player, order_items.id AS item, done_at IS NOT NULL AS done FROM order_items WHERE order_id = $1 ORDER BY order_items.id", [orderId]);
     return r.rows;
 }
 /** Solo sus códigos (para saber cómo se entrega: ver paymentProof.js → deliveryKind). */
@@ -276,10 +276,17 @@ export const addAccess = (orderId, secret, productIds = [], db = pool, platform 
  *  como al comprar; los regalos de la tienda no cuentan: ahí es de dónde es su usuario). */
 async function saveSignIn(client, orderId, products, accounts, platform) {
     const mine = products.filter((p) => accounts.some((a) => a.ids.includes(p.id) && accountServer(p) === (a.server ?? '') && signsInWith(a.game, platform) && (platform === 'xbox' || !onlyXbox(a))));
-    if (!mine.length) return;
+    // Dos usuarios del MISMO juego (dos hermanos en Roblox): no se sabe de cuál es este acceso, así que si no dice lo mismo que
+    // lo que ya dijeron, solo se completa el que no lo dijo. Entre juegos el nombre sí cambia y la persona es la misma.
+    const change = mine.filter((p) => {
+        const same = mine.filter((q) => gameOf(q.id) === gameOf(p.id));
+        const users = new Set(same.map((q) => String(q.player ?? '').trim().toLowerCase()).filter(Boolean));
+        return !p.platform || users.size < 2 || same.every((q) => !q.platform || q.platform === PLATFORM_LABELS[platform]);
+    });
+    if (!change.length) return;
     await client.query(
         `UPDATE order_items SET details = (CASE WHEN jsonb_typeof(details) = 'object' THEN details ELSE '{}'::jsonb END) || jsonb_build_object('platform', $2::text)
-          WHERE id = ANY($1)`, [mine.map((p) => p.item), PLATFORM_LABELS[platform]]);
+          WHERE id = ANY($1)`, [change.map((p) => p.item), PLATFORM_LABELS[platform]]);
     await client.query(
         `UPDATE orders SET form_data = COALESCE(form_data, '{}'::jsonb) || jsonb_build_object('platform', f.platform)
            FROM (SELECT details->>'platform' AS platform FROM order_items

@@ -227,12 +227,12 @@ test('correos de la prueba de Discord Nitro: link de activación y requisitos', 
 
 test('textos automáticos del resto de juegos', async () => {
     const { autoText } = await import('./mensajes.mjs');
-    assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicristales' }).includes('cuenta de HoYoverse'));
+    assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicristales' }).includes('cuenta de Genshin Impact (la que usas para iniciar sesión: HoYoverse, Google, Apple, Facebook o X)'));
     for (const group of ['gicristales', 'gicrononucleos', 'giwelkin']) for (const lang of ['ES', 'EN']) for (const t of ['confirmed', 'delivered'])
         assert.doesNotMatch(autoText(t, { kind: 'genshin', group, lang }), /undefined|tu pedido|your order/i, `${t} ${group} ${lang}`);
     assert.ok(autoText('confirmed', { kind: 'genshin', group: 'gicrononucleos' }).includes('tus Crononúcleos'));
     assert.ok(autoText('access', { kind: 'genshin' }).includes('no inicies sesión en Genshin Impact'));
-    assert.ok(autoText('access', { kind: 'roblox' }).includes('Si Roblox te envía un código'));
+    assert.ok(autoText('access', { kind: 'roblox' }).includes('Si Roblox, Google o Apple te envía un código'));
     // League of Legends: con acceso a la cuenta, solo LAN y LAS
     const lol = autoText('confirmed', { kind: 'lol', group: 'lolrp' });
     for (const t of ['tus RP de League of Legends', 'cuenta de League of Legends', 'LAN o LAS']) assert.ok(lol.includes(t), t);

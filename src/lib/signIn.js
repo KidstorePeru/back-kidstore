@@ -7,12 +7,14 @@ export const PLATFORM_LABELS = {
     google: 'Google', playstation: 'PlayStation', steam: 'Steam',
     apple: 'Apple', lego: 'LEGO', riot: 'Riot', ptc: 'Central de Entrenadores Pokémon',
     kuro: 'Kuro Games', email: 'Correo', gmail: 'Gmail',
+    hoyo: 'HoYoverse', twitter: 'X (Twitter)', roblox: 'Roblox',
 };
 const IDS = new Map(Object.entries(PLATFORM_LABELS).map(([id, label]) => [label, id]));
 /** Del nombre guardado en el pedido a su código. */
 export const platformId = (label) => (typeof label === 'string' ? IDS.get(label.trim()) : undefined);
 
 const EPIC = ['epic', 'xbox', 'facebook', 'google', 'playstation', 'steam', 'apple', 'lego'];
+const HOYO = ['hoyo', 'google', 'apple', 'facebook', 'twitter'];
 /** Las que ofrece cada juego. Los que no están entran con una sola cuenta. */
 export const SIGN_IN = {
     fortnite: EPIC, rocketleague: EPIC,
@@ -21,10 +23,14 @@ export const SIGN_IN = {
     lol: ['riot', 'google', 'facebook', 'xbox', 'playstation'],
     pokemongo: ['ptc', 'facebook', 'google'],
     wuwa: ['kuro', 'email', 'facebook', 'google'],
+    genshin: HOYO, hsr: HOYO, zzz: HOYO,
+    roblox: ['roblox', 'google', 'apple'],
 };
 /** ¿Ese juego ofrece entrar así? */
 export const signsInWith = (game, platform) => typeof platform === 'string' && !!SIGN_IN[game]?.includes(platform);
 
+// En HoYoverse, Roblox y X valen el usuario y el correo.
+const ANY = new Set(['lego', 'ptc', 'hoyo', 'roblox', 'twitter']);
 /**
  * Qué se escribe para entrar:
  *   'email'  solo su correo (Epic Games, Xbox, PlayStation, Google…): con el nombre de usuario no se puede entrar
@@ -37,7 +43,7 @@ export function loginKind(game, platform) {
     const id = signsInWith(game, platform) ? platform : null;
     if (id === 'steam' || id === 'riot') return 'user';
     if (id === 'facebook') return 'phone';
-    if (id) return id === 'lego' || id === 'ptc' ? 'any' : 'email';
+    if (id) return ANY.has(id) ? 'any' : 'email';
     return game === 'fortnite' || game === 'rocketleague' ? 'email' : 'any';
 }
 

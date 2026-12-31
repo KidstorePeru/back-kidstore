@@ -755,6 +755,32 @@ test('acceso a la cuenta: en Fortnite va el correo (no el usuario) y queda con q
     // Algo que ese juego no ofrece no se guarda.
     assert.equal((await send(mix, 'ana_riot', { platform: 'steam', items: ['lol-575-rp@LAN'] })).status, 201);
     assert.deepEqual(await saved(mix), ['Xbox', 'Apple', 'Riot', 'Apple']);
+
+    // Genshin, Honkai, Zenless y Roblox por cuenta: lo que dijo al comprar, o lo que elige al mandar el acceso.
+    const GI = { id: 'cristales-300', name: '300 Cristales de Génesis', price: 15.9, quantity: 1, details: { gameName: 'Lumine', server: 'América' } };
+    const bought = await start([{ ...GI, details: { ...GI.details, platform: 'X (Twitter)' } }], { platform: 'X (Twitter)' });
+    const g0 = await send(bought, 'lumine_x', { items: [GI.id] });
+    assert.deepEqual([g0.status, (await opened(bought, g0.id)).platform, await saved(bought), await general(bought)], [201, 'X (Twitter)', ['X (Twitter)'], 'X (Twitter)']);
+    assert.equal((await listed(bought.dbId)).items[0].details.platform, 'X (Twitter)');
+    for (const [id, platform, label, login] of [['cristales-300', 'hoyo', 'HoYoverse', 'lumine_1'], ['esquirla-300', 'google', 'Google', 'ana@gmail.com'], ['fotogramas-300', 'facebook', 'Facebook', '999888777'], ['cuenta-1000-robux', 'roblox', 'Roblox', 'juan_123'], ['roblox-plus', 'apple', 'Apple', 'ana@icloud.com']]) {
+        const o = await start([{ id, name: 'Recarga', price: 15.9, quantity: 1, details: { gameName: 'Ana' } }]), r = await send(o, login, { platform, items: [id] });
+        assert.deepEqual([r.status, (await opened(o, r.id)).platform, await saved(o), await general(o)], [201, label, [label], label], id);
+    }
+    // Dos usuarios distintos que entran distinto: mandar uno no cambia lo que dijo del otro.
+    const kid = (gameName, platform, id) => ({ id, name: `Recarga ${gameName}`, price: 15.9, quantity: 1, details: { gameName, platform } });
+    const kids = await start([kid('hijo_1', 'Google', 'cuenta-1000-robux'), kid('hijo_2', 'Roblox', 'cuenta-2000-robux')]);
+    const k1 = await send(kids, 'ana@gmail.com', { platform: 'google', items: ['cuenta-1000-robux'] });
+    assert.deepEqual([k1.status, (await opened(kids, k1.id)).platform, await saved(kids)], [201, 'Google', ['Google', 'Roblox']]);
+    const both = await start([kid('hijo_1', 'Google', 'cuenta-1000-robux'), kid('hijo_2', 'Google', 'cuenta-2000-robux')]);
+    assert.deepEqual([(await send(both, 'hijo_2', { platform: 'roblox', items: ['cuenta-1000-robux'] })).status, await saved(both)], [201, ['Google', 'Google']]);
+    // Genshin y Honkai con la misma cuenta: el nombre cambia de un juego a otro, pero se corrigen los dos.
+    const two = await start([kid('Lumine', 'Google', 'cristales-300'), kid('Stelle', 'HoYoverse', 'esquirla-300')], { platform: 'Google' });
+    assert.deepEqual([(await send(two, 'lumine_1', { platform: 'hoyo', items: ['cristales-300', 'esquirla-300'] })).status, await saved(two), await general(two)], [201, ['HoYoverse', 'HoYoverse'], 'HoYoverse']);
+    // Una página abierta de antes no manda con qué: entra igual, con su usuario.
+    const before = await start([GI]);
+    assert.deepEqual([(await send(before, 'lumine_1', { items: [GI.id] })).status, await saved(before)], [201, [null]]);
+    // Con Google hace falta el correo.
+    assert.equal((await send(before, 'lumine_1', { platform: 'google', items: [GI.id] })).status, 400);
 });
 
 test('reembolso: el monto se redondea antes de mirarlo (0.004 quedaba como reembolsado por 0.00)', async () => {

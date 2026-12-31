@@ -167,4 +167,15 @@ test('el mensaje que pide el acceso dice lo mismo que el formulario, según con 
     assert.doesNotMatch(ask('xbox', 'Xbox'), /elige con qué/);
     assert.match(autoText('club_access', { lang: 'ES' }), /elige con qué inicias sesión y escribe \*tu correo\*/);
     assert.doesNotMatch(ask('genshin', ''), /con qué inicias|tu correo/);
+    // Los de HoYoverse y Roblox: con lo que dijo, en vez de la lista de todas.
+    assert.match(ask('genshin', 'Google'), /entrar a \*tu cuenta de Genshin Impact\* con Google\./);
+    assert.match(ask('hsr', 'X (Twitter)'), /entrar a \*tu cuenta de Honkai: Star Rail\* con X \(Twitter\)\./);
+    assert.match(ask('zzz', 'HoYoverse', 'EN'), /log in to \*your Zenless Zone Zero account\* with HoYoverse\./);
+    assert.match(ask('roblox', 'Roblox'), /entrar a \*tu cuenta de Roblox\*\./);
+    assert.match(ask('roblox', 'Apple'), /entrar a \*tu cuenta de Roblox\* con Apple\./);
+    const got = (kind, via, lang = 'ES') => autoText('access', { kind, via, lang });
+    assert.match(got('genshin', 'Google'), /Si Google o HoYoverse te envía/);
+    assert.match(got('genshin', 'HoYoverse'), /Si HoYoverse te envía/);
+    assert.match(got('zzz', ''), /Si HoYoverse, Google, Apple, Facebook o X te envía/);
+    assert.match(got('roblox', 'Google', 'EN'), /If Google or Roblox sends/);
 });
