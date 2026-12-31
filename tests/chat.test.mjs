@@ -108,7 +108,10 @@ test('días de descanso (BREAKS): cerrado, con la fecha de vuelta y sin frases d
     assert.equal(isOpenNow(at('2026-12-24T21:59:00')), true);
     assert.equal(isOpenNow(at('2026-12-25T12:00:00')), false);
     assert.equal(isOpenNow(new Date(BREAKS[0].to)), true);
-    for (const [day, es, en] of [['2026-12-24T23:43:00', 'el sábado a las 2:00 p. m.', 'on Saturday at 2:00 PM'], ['2026-12-25T12:00:00', 'mañana a las 2:00 p. m.', 'tomorrow at 2:00 PM'], ['2026-12-26T10:00:00', 'hoy a las 2:00 p. m.', 'today at 2:00 PM']]) {
+    // Año Nuevo: el 31 hasta las 9 p. m.; vuelve el sábado 2 a las 2 p. m.
+    assert.deepEqual(['2026-12-31T20:59:00', '2026-12-31T21:00:00', '2027-01-01T12:00:00', '2027-01-02T13:59:00', '2027-01-02T14:00:00'].map((s) => isOpenNow(at(s))), [true, false, false, false, true]);
+    for (const [day, es, en] of [['2026-12-24T23:43:00', 'el sábado a las 2:00 p. m.', 'on Saturday at 2:00 PM'], ['2026-12-25T12:00:00', 'mañana a las 2:00 p. m.', 'tomorrow at 2:00 PM'], ['2026-12-26T10:00:00', 'hoy a las 2:00 p. m.', 'today at 2:00 PM'],
+        ['2026-12-31T21:30:00', 'el sábado a las 2:00 p. m.', 'on Saturday at 2:00 PM'], ['2027-01-01T12:00:00', 'mañana a las 2:00 p. m.', 'tomorrow at 2:00 PM']]) {
         for (let i = 0; i < 30; i++) for (const [lang, when] of [['ES', es], ['EN', en]]) {
             const off = offHoursInfo(lang, at(day));
             assert.equal(off.when, when);

@@ -12,6 +12,7 @@ const DAY_MS = 86_400_000;
 /** Días sin atención (descanso, feriado): horas en punto, hora de Perú. Los mismos que en front/src/lib/serviceHours.ts. */
 export const BREAKS = [
     { from: Date.parse('2026-12-24T22:00:00-05:00'), to: Date.parse('2026-12-26T14:00:00-05:00') },
+    { from: Date.parse('2026-12-31T21:00:00-05:00'), to: Date.parse('2027-01-02T14:00:00-05:00') },
 ];
 const breakAt = (ms) => BREAKS.find((b) => ms >= b.from && ms < b.to) ?? null;
 
