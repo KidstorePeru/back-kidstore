@@ -1484,7 +1484,7 @@ test('el panel no lo acepta porque no habrá un envío libre a tiempo: al equipo
 
 test('hay otro bot con envíos y sin pavos (o en descanso): al dueño se le pide eso, no que devuelva el dinero; al cliente, sin detalles', async () => {
     const rest = { ...complete(2)[1], problem: 'paused' };
-    for (const [code, friends, must] of [['no_vbucks', complete(2), /Te toca recargar pavos en uno de los bots que agregó\. Sigue en la cola y sale solo apenas lo hagas/], ['account_unavailable', [...complete(1), rest], /Te toca quitarle el descanso a Tienda0002\./],
+    for (const [code, friends, must] of [['no_vbucks', complete(2), /Te toca recargar pavos en uno de los bots que agregó\. Sigue en la cola y sale solo después de eso/], ['account_unavailable', [...complete(1), rest], /Te toca quitarle el descanso a Tienda0002\./],
         ['no_vbucks', [...complete(1), young(12)], /Te toca recargar pavos en uno de los bots que agregó/]]) {
         api.players = { Ana: { status: 'unavailable', readyAt: Date.now() + 20 * H, friends } };
         api.offers.find((o) => o.offer_id === OFFERS.pico).leaves = Date.now() + 40 * H; G.clearGiftCache();
@@ -1706,10 +1706,10 @@ const PENDING = acc('Tienda0002', { friendship: 'pending' }), PAUSED = acc('Tien
 test('el panel no pide al dueño porque cuenta con una cuenta llena: si solo sale recargando o vinculando, se le avisa igual', async () => {
     api.code = () => 'no_vbucks';
     const a = await waiting([gift('pico')], { status: 'unavailable', needs: false, friends: [acc('Tienda0001'), PENDING] });
-    await until(() => a.mine().length); assert.equal(a.mine().length, 1); assert.match(a.mine()[0], /Te toca recargar pavos en uno de los bots que agregó\. Sigue en la cola y sale solo apenas lo hagas/);
+    await until(() => a.mine().length); assert.equal(a.mine().length, 1); assert.match(a.mine()[0], /Te toca recargar pavos en uno de los bots que agregó\. Sigue en la cola y sale solo después de eso/);
     api.code = () => 'account_unavailable';
     const b = await waiting([gift('pico')], { status: 'pending_acceptance', full: true, needs: false, friends: [acc('Tienda0001', { problem: 'disconnected' }), PENDING] });
-    await until(() => b.mine().length); await run(2); await sleep(60); assert.equal(b.mine().length, 1); assert.match(b.mine()[0], /Te toca volver a vincular Tienda0001\. Sigue en la cola y sale solo apenas lo hagas/);
+    await until(() => b.mine().length); await run(2); await sleep(60); assert.equal(b.mine().length, 1); assert.match(b.mine()[0], /Te toca volver a vincular Tienda0001\. Sigue en la cola y sale solo después de eso/);
     assert.doesNotMatch(JSON.stringify([await chat(a.id), await a.page(), await b.page()]), /recarg|vincular|owner/i);
     // Fortnite no contesta: con eso no se inventa nada que hacer.
     api.players = { Ana: { status: 'unknown', needs: false, friends: [acc('Tienda0001')] } }; api.code = () => 'no_vbucks';
@@ -1847,7 +1847,7 @@ test('API nueva: le falta algo que solo hace el dueño: se entera ya y otra vez 
     assert.equal(mine().length, 1); assert.match(mine()[0], /Regalo por revisar.*Sale solo .*, pero antes te toca recargar 1,500 pavos en Tienda0001\./);
     api.players = { Ana: { status: 'unavailable', owner: low('complete') } };
     await run(3); await until(() => mine().length === 2); await run(2); await sleep(120);
-    assert.equal(mine().length, 2); assert.match(mine()[1], /Te toca recargar 1,500 pavos en Tienda0001\. Sigue en la cola y sale solo apenas lo hagas: no lo envíes a mano\./);
+    assert.equal(mine().length, 2); assert.match(mine()[1], /Te toca recargar 1,500 pavos en Tienda0001\. Sigue en la cola y sale solo después de eso: no lo envíes a mano\./);
     assert.equal((await last(id)).info.owner, 'recargar 1,500 pavos en Tienda0001');
     const seen = JSON.stringify([await chat(id), await call(`/orders/track/token_de_prueba_${num}`), await call(`/orders/track/token_de_prueba_${num}/messages`), await post(`/orders/track/token_de_prueba_${num}/gift`, {})]);
     assert.doesNotMatch(seen, /recargar|1,?500 pavos en|missing|owner/i);

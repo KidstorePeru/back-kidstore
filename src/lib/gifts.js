@@ -797,7 +797,7 @@ async function settle(row, data, opts = {}) {
             const other = fix && !saved.info.ownerOk && !!known && !asks.some((a) => known.some((b) => a === b || (/uno de los bots/.test(a + b) && a[0] === b[0])));
             if (want && left && status === 'processing' && stage && !saved.info.slotLate && (back || other || stage > (saved.info.ownerTold ?? 0)) && !tooLate(saved.info)) {
                 const told = await save(saved, {}, { ownerTold: stage, ownerAt: new Date().toISOString(), ownerOk: null, ownerFor: [...(back ? [] : known ?? []), ...asks].slice(-8) });
-                if (told) await alertGift(told, 'held', early || (Date.parse(saved.info.readyAt ?? '') > Date.now() && !fix) ? `Sale solo ${saved.info.readyAt ? limaWhen(saved.info.readyAt) : 'al cumplirse las 48 horas de amistad'}, pero antes te toca ${must}.` : `Te toca ${must}. Sigue en la cola y sale solo ${saved.info.code === 'no_slots' ? 'cuando se libere un envío' : 'apenas lo hagas'}: no lo envíes a mano.`);
+                if (told) await alertGift(told, 'held', early || (Date.parse(saved.info.readyAt ?? '') > Date.now() && !fix) ? `Sale solo ${saved.info.readyAt ? limaWhen(saved.info.readyAt) : 'al cumplirse las 48 horas de amistad'}, pero antes te toca ${must}.` : `Te toca ${must}. Sigue en la cola y sale solo ${saved.info.code === 'no_slots' ? 'cuando se libere un envío' : 'después de eso'}: no lo envíes a mano.`);
                 return stuck ? { ...(told ?? saved), unknown: true } : told ?? load(row.id);
             }
             // No nos agregó a tiempo: el equipo se entera ahora, no cuando el objeto salga de la tienda.
