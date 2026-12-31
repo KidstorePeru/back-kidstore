@@ -267,7 +267,7 @@ export const adminTexts = {
     /** Entregas automáticas (lib/autoDelivery.js). kind: 'held' | 'failed' | 'slow' | 'partial' | 'late'. */
     auto: ({ dbId, orderId, name, kind, product, reason, gift = false }) => ({
         title: gift ? {
-            held: `🎁 Regalo por revisar · #${orderId}`, failed: `⚠️ Un regalo no salió · #${orderId}`, slow: `⏳ Regalo sin confirmar · #${orderId}`,
+            held: `🎁 Regalo por revisar · #${orderId}`, failed: `⚠️ Un regalo no salió · #${orderId}`, slow: `⏳ Regalo sin confirmar · #${orderId}`, paused: `⏳ Regalo en pausa · #${orderId}`,
             partial: `🧩 Falta una parte por entregar · #${orderId}`, late: `❗ Un regalo salió igual · #${orderId}`,
         }[kind] : {
             held: `🖐️ Entrégalo a mano · #${orderId}`, failed: `⚠️ La recarga automática falló · #${orderId}`,
@@ -284,6 +284,16 @@ export const adminTexts = {
         body: `Quedan $${Number(balance).toFixed(2)}. Recarga para que los pedidos se sigan entregando solos.`,
         url: '/admin?tab=auto',
         tag: 'auto-balance',
+    }),
+    /** El panel de regalos falla, o ya volvió (lib/giftHealth.js). gifts: los regalos están (o estaban) detenidos · problems: lo que
+     *  dice él; vacío = no contesta · since: su hora ya termina en punto («p. m.»). */
+    giftPanel: ({ since, problems = [], back = false, gifts = false }) => ({
+        title: back ? (gifts ? '✅ Tu panel de regalos ya funciona' : '✅ Tu panel de regalos ya está bien') : problems.length ? '⚠️ Tu panel de regalos tiene un problema' : '⚠️ Tu panel de regalos no responde',
+        body: clip(back ? (gifts ? `Fallaba desde ${since} Los regalos que esperaban salen solos.${problems.length ? ` Le queda algo menor: ${problems.join(' · ')}.` : ''}` : `Ya se arregló: ${problems.join(' · ')}. Los regalos no se detuvieron.`)
+            : `${problems.length ? `${problems.join(' · ')}. ` : ''}Pasa desde ${since} ${gifts ? 'Los regalos automáticos ya pagados quedan guardados y salen solos cuando vuelva.' : 'Los regalos siguen saliendo.'}`, 240),
+        url: '/admin?tab=auto',
+        tag: back ? 'gift-panel-ok' : 'gift-panel',
+        ...(gifts && !back ? { urgent: true } : {}), // hay clientes que ya pagaron: siempre se muestra
     }),
     /** Libro de Reclamaciones: hay 15 días hábiles para responder por escrito. */
     complaint: ({ id, code, kind, name, due }) => ({

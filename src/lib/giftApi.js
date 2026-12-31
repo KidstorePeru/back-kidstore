@@ -56,6 +56,19 @@ export async function giftCall(method, path, body, { timeoutMs = 20_000 } = {}) 
         return { ...none, why: String(err?.cause?.code || err?.name || 'error').slice(0, 40) };
     }
 }
+/** ¿El panel funciona? No pide clave, así que no se le manda. Que conteste otra cosa (p. ej. una versión sin esa página) no es un fallo;
+ *  el 404 de Railway cuando el panel no está publicado, sí.
+ *  @returns {Promise<{ ok: boolean, problems: string[] }>} problems: lo que él mismo dice que le falla (vacío = no contesta) */
+export async function giftHealth({ timeoutMs = 10_000 } = {}) {
+    try {
+        const res = await fetch(`${base().replace(/\/api\/v1$/, '')}/health`, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+        const data = await res.json().catch(() => null), list = Array.isArray(data?.problems) ? data.problems : [];
+        const ok = res.status < 500 && !(res.status === 404 && (res.headers.get('x-railway-fallback') === 'true' || data?.message === 'Application not found'));
+        return { ok, problems: ok ? [] : list.filter((p) => typeof p === 'string' && p).slice(0, 5).map((p) => p.replace(/\s+/g, ' ').trim().slice(0, 80)) };
+    } catch {
+        return { ok: false, problems: [] };
+    }
+}
 const MAX_IMAGE = 3 * 1024 * 1024;
 /** Baja una imagen de la API, en base64. null = no la hay o no se pudo (nunca lanza error). Se pide otra vez, una sola, si el
  *  panel avisa que le faltó una foto o que está dibujando otras. */

@@ -12,13 +12,14 @@ const lastEmail = new Map(); // tag -> instante del último correo
 
 const RETRY_MS = [5_000, 30_000]; // reintentos del correo de un aviso urgente
 
-export async function alertAdmins({ urgent = false, ...payload }, { retryMs = RETRY_MS } = {}) {
+/** always: avisos que ya vienen espaciados (el estado del panel de regalos): su correo no espera los 30 minutos. */
+export async function alertAdmins({ urgent = false, ...payload }, { retryMs = RETRY_MS, always = false } = {}) {
     try {
         const sent = await pushToAdmins(urgent ? { ...payload, urgent } : payload); // urgent: /sw.js lo muestra siempre
         if (sent > 0 || !ADMIN_EMAIL.length) return;
         const tag = payload.tag || payload.title;
         const now = Date.now();
-        if (!urgent && now - (lastEmail.get(tag) || 0) < EMAIL_GAP) return;
+        if (!urgent && !always && now - (lastEmail.get(tag) || 0) < EMAIL_GAP) return;
         // Se marca antes de enviar: dos avisos casi a la vez no mandan dos correos. Uno urgente, al revés: solo cuando
         // ya salió, para no callar lo que el cliente escriba mientras se reintenta.
         if (urgent) lastEmail.delete(tag); else lastEmail.set(tag, now);

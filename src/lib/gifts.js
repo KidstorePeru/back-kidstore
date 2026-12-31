@@ -23,7 +23,8 @@ import {
     GIFT_GAME, PEN_PER_100, PLATFORMS, giftConfig, giftPlatform, giftPlayer, giftProblem, giftTarget, giftsOn, isGift, isPlayerId, limaWhen, paidEnough, sameGiftTarget, shopDay, tooLate, wouldGift,
 } from './giftRules.js';
 import { alertRow, finishOrder, loadConfig } from './autoDelivery.js';
-import { giftLeftText, giftStepText } from './giftTexts.js';
+import { giftLeftText, giftSlowText, giftStepText } from './giftTexts.js';
+import { giftsStopped, startPanelWatch } from './giftHealth.js';
 import { addMessage } from './chat.js';
 import { notifyCustomer } from './chatNotice.js';
 import { notifyOrder } from './chatBus.js';
@@ -31,6 +32,7 @@ import { publicName } from './productNames.js';
 
 const LEASE_S = 120;                     // mientras una instancia trabaja una fila, otra no la toma
 const GIVE_UP_MS = 30 * 60_000;          // sin poder pedirlo: queda para el equipo
+const DOWN_MS = 24 * 3600_000;           // el panel caído: cuánto se sigue intentando antes de dejárselo al equipo
 const REGROUP_MS = 3 * 3600_000;         // se canceló en el panel por culpa de otro regalo: hasta cuándo se vuelve a pedir solo (aunque el panel tarde en volver)
 const MAX_ITEMS = 20;                    // objetos por pedido del panel
 const SLOW_MS = 10 * 60_000;             // pidiéndose sin saber cómo terminó: se avisa al equipo…
@@ -69,14 +71,14 @@ async function call(method, path, body, o) {
 }
 
 /* ── La tienda de hoy, según el panel ──────────────────────────────────────── */
-let shop = null, reading = null;
+let shop = null, reading = null, noShop = null; // noShop: qué contestó el panel la última vez que no la dio
 /** @returns {Promise<null | { at: number, fresh: boolean, offers: Map<string, any> }>} fresh: ya es la de hoy (cambia a las
  *    00:00 UTC y el panel puede tardar unos minutos en leer la nueva) */
 export function getShop(maxAgeMs = 120_000) {
     if (shop && shop.at >= shopDay() && Date.now() - shop.at < (shop.fresh ? maxAgeMs : Math.min(maxAgeMs, 20_000))) return Promise.resolve(shop);
     return (reading ??= (async () => {
         const r = await call('GET', '/shop', null, { timeoutMs: 15_000 });
-        if (r.http !== 200 || !Array.isArray(r.data.offers) || !r.data.offers.length) return null;
+        if (r.http !== 200 || !Array.isArray(r.data.offers) || !r.data.offers.length) { noShop = r; return null; }
         shop = { at: Date.now(), fresh: !(Date.parse(r.data.updated_at) < shopDay()), offers: new Map(r.data.offers.filter((o) => o?.offer_id).map((o) => [o.offer_id, o])) };
         return shop;
     })().finally(() => { reading = null; }));
@@ -165,6 +167,7 @@ function verdict(item, d) {
  *   readyAt?: string|null, accounts?: string[], bots?: number, added?: number, wait?: number, items?: { id: string, name: string, ok: boolean|null, reason?: 'gone'|'leaves'|'slots'|'soon'|'owned'|'coming'|'off', leavesAt: string|null, from: string|null }[] }>}
  *   status: los de la API, más 'not_found' | 'ambiguous' | 'format' (el dato no puede ser un nombre) | 'unavailable_api' (no se
  *   pudo preguntar: la compra sigue como siempre) · wait: segundos para poder preguntar otra vez a Fortnite
+ *   slow: los envíos están detenidos desde hace rato: su regalo va a tardar
  *   message: del panel, para mostrárselo tal cual; si ninguno de los objetos le puede llegar, dice por qué
  *   enabled: false = los regalos van a mano, como siempre.
  */
@@ -218,7 +221,7 @@ async function askCustomer({ name, plat, ids, refresh, key, buying }) {
     if (!unsure(r) && !busy(r)) console.error('❌ Regalos: no se pudo comprobar al cliente:', JSON.stringify({ http: r.http, code: r.code, message: r.message }));
     // Sin permiso o sin cuentas: el equipo los hace a mano, como siempre.
     if (locked(r) || r.code === 'no_accounts') return { enabled: false };
-    return { enabled: true, status: 'unavailable_api' };
+    return { enabled: true, status: 'unavailable_api', ...(giftsStopped() ? { slow: true } : {}) };
 }
 function show({ at: _a, ttl: _t, none, items: all, ...res }, ids) {
     if (!all) return { enabled: true, ...res };
@@ -371,7 +374,24 @@ async function close(row, status, reason, info = {}, { quiet = false, fields = {
 /** Seguro que no se pidió nada: vuelve a la cola, hasta media hora. */
 async function later(row, reason, seconds = 45, info = {}) {
     if (Date.now() - bornAt(row) > GIVE_UP_MS) return close(row, 'held', `${dot(reason)} Se intentó durante media hora.`);
-    return await save(row, { status: 'queued', reason, request: null, wake_at: inSeconds(seconds) }, { ref: null, ...info }) ?? load(row.id);
+    return await save(row, { status: 'queued', reason, request: null, wake_at: inSeconds(seconds) }, { ref: null, lostAt: null, ...info }) ?? load(row.id);
+}
+
+/** El panel no funciona y de este no se pidió nada: se intenta cada pocos minutos hasta que vuelva, aunque tarde horas. A los
+ *  diez minutos lo saben el equipo y el cliente. */
+async function waitPanel(row, reason) {
+    const now = new Date().toISOString(), lostAt = row.info?.lostAt ?? now, age = Date.now() - Date.parse(lostAt), n = Number(row.info?.misses) || 0;
+    if (age > DOWN_MS) return close(row, 'held', `${reason} Se intentó durante un día: envíalo a mano o, cuando tu panel funcione, pulsa Reintentar.`);
+    const slow = age > SLOW_MS && (!row.alerted_at || Date.now() - new Date(row.alerted_at).getTime() > SLOW_AGAIN_MS);
+    // `since`: mientras se está intentando, su media hora no corre (la del servidor apagado sí: ver create).
+    const saved = await save(row, { status: 'queued', reason: `${reason} Este regalo aún no se pidió: sale solo cuando vuelva.`, request: null, wake_at: inSeconds(Math.min(120, 30 * 2 ** Math.min(2, n))), ...(slow ? { alerted_at: new Date() } : {}) },
+        { ref: null, lostAt, since: now, misses: n + 1 });
+    if (saved && !n) notifyOrder(row.order_id);
+    // A todos los del pedido les pasa lo mismo: avisa el primero.
+    const first = saved && slow && !(await pool.query("SELECT 1 FROM supplier_orders WHERE order_id = $1 AND supplier = 'gift' AND status = 'queued' AND id < $2 AND info->>'lostAt' IS NOT NULL", [row.order_id, row.id])).rowCount;
+    if (first) await alertGift(saved, 'paused', `${reason.replace(/\.$/, '')}: sale solo cuando vuelva. Para enviarlo a mano, primero pulsa «Detener».`);
+    if (saved && delayed(saved)) await tellSlow(saved);
+    return saved ?? load(row.id);
 }
 
 /** Se cerró sin saber si llegó: cuándo volver a mirar si el panel ya lo aclaró (null = ya no hace falta, o pasó un día). */
@@ -398,6 +418,7 @@ async function lost(row, r) {
     const wait = busy(r) ? r.retryAfter || 60 : gone ? 1800 : Math.min(300, 15 * 2 ** Math.min(5, Number(row.info?.misses) || 0));
     const saved = await save(row, { wake_at: inSeconds(wait), ...(gone ? { reason: why } : {}), ...(tellTeam ? { alerted_at: new Date() } : {}) },
         { lostAt: new Date(since).toISOString(), misses: (Number(row.info?.misses) || 0) + 1 });
+    if (saved && delayed(saved)) await tellSlow(saved);
     if (saved && tellTeam) await alertGift(saved, 'slow', `${why} El regalo puede salir igual: míralo en tu panel antes de enviarlo a mano o devolver el dinero. Pedido ${refOf(row)}.`);
     return { ...(saved ?? row), unknown: true };
 }
@@ -458,7 +479,8 @@ async function create(row) {
             // El servidor estuvo apagado (o sin clave) un buen rato: para entonces el equipo ya pudo enviarlo a mano.
             if (Date.now() - bornAt(r) > GIVE_UP_MS + 5 * 60_000) { say('Pasó demasiado tiempo sin poder pedirse. Si no lo enviaste a mano, pulsa Reintentar.'); continue; }
             if (!on && !r.info?.byTeam) { say('Los regalos automáticos están apagados: envíalo a mano, o enciéndelos y pulsa Reintentar.'); continue; }
-            if (!today) { say('Tu panel de regalos no respondió.', { wait: 30 }); continue; }
+            // (Que no acepte la clave no se arregla esperando: a la media hora queda para el equipo.)
+            if (!today) { locked(noShop) ? say('Tu panel de regalos no acepta la clave de la web.', { wait: 30 }) : say(noShop.code ? 'Tu panel de regalos no pudo leer la tienda de Fortnite.' : 'Tu panel de regalos no responde.', { down: true }); continue; }
             const offer = today.offers.get(r.product_id);
             if (!offer) { today.fresh ? say('Este objeto ya no está en la tienda de Fortnite: ofrécele otro al cliente o devuélvele su dinero.', { gone: true }) : say('Esperando a que tu panel lea la tienda de hoy.', { wait: 45 }); continue; }
             if (go.some((g) => g.r.product_id === r.product_id)) { say(TWIN); continue; }
@@ -478,13 +500,13 @@ async function create(row) {
         };
         const sent = [];
         for (const g of go) {
-            sent.push(await save(g.r, { status: 'sending', request, reason: null, sent_at: new Date(), wake_at: inSeconds(LEASE_S) },
-                { ref: go.length > 1 || ref !== g.r.reference ? ref : null, key: keyMark(), posted: new Date().toISOString(), unsure: null, lostAt: null }, c));
+            sent.push(await save(g.r, { status: 'sending', request, reason: null, sent_at: new Date(), alerted_at: null, wake_at: inSeconds(LEASE_S) },
+                { ref: go.length > 1 || ref !== g.r.reference ? ref : null, key: keyMark(), posted: new Date().toISOString(), unsure: null, lostAt: null, misses: 0 }, c));
         }
         return { no, sent };
     });
     if (!out) return;
-    await Promise.all(out.no.map((n) => (n.wait ? later(n.r, n.why, n.wait) : close(n.r, n.status ?? 'held', n.why, n.low ? { low: true } : n.gone ? { late: true } : {}, { quiet: n.why === STOPPED }))));
+    await Promise.all(out.no.map((n) => (n.down ? waitPanel(n.r, n.why) : n.wait ? later(n.r, n.why, n.wait) : close(n.r, n.status ?? 'held', n.why, n.low ? { low: true } : n.gone ? { late: true } : {}, { quiet: n.why === STOPPED }))));
     if (!out.sent.length) return;
     notifyOrder(row.order_id);
     await post(out.sent, true);
@@ -505,6 +527,7 @@ async function post(rows, first) {
             const n = Number(row.info?.misses) || 0;
             const saved = await save(row, { reason: 'Tu panel de regalos no respondió: se repite con el mismo número, así no sale dos veces.', wake_at: inSeconds(Math.min(300, 8 * 2 ** Math.min(5, n))), ...(slow ? { alerted_at: new Date() } : {}) }, { unsure: true, misses: n + 1, lostAt: row.info?.lostAt ?? new Date().toISOString() });
             if (saved && slow) await alertGift(saved, 'slow', `Tu panel de regalos lleva más de 10 minutos sin responder. No lo envíes a mano todavía: podría llegar dos veces. Pedido ${refOf(row)}.`);
+            if (saved && delayed(saved)) await tellSlow(saved);
             return saved ?? load(row.id);
         }));
     }
@@ -626,7 +649,8 @@ async function look(row, opts = {}) {
     if (row.info?.again && LIVE.includes(row.status) && item.status === 'failed' && !item.needs_check && !opts.stop && await wanted(row)) {
         if (matesFailed(r.data, row)) return requeue(row);
         const again = await call('POST', `${path}/retry`, { offer_ids: [row.product_id] }, { timeoutMs: 15_000 });
-        if (unsure(again) || busy(again)) return await save(row, { wake_at: inSeconds(again.retryAfter || 20) }, unsure(again) ? { lostAt: row.info?.lostAt ?? new Date().toISOString() } : {}) ?? load(row.id);
+        if (unsure(again)) return lost(row, again);
+        if (busy(again)) return await save(row, { wake_at: inSeconds(again.retryAfter || 20) }) ?? load(row.id);
         const now = await call('GET', path);
         const it = now.http === 200 && itemOf(now.data, row);
         if (!it) return lost(row, now);
@@ -781,11 +805,14 @@ async function settle(row, data, opts = {}) {
             // Se canceló otro regalo de este pedido y este sigue en la cola: pasado un minuto, cancelarlo allá ya es cosa del equipo.
             const kept = row.info?.regroup && status === 'processing' && !item.cancel_requested, past = kept && Date.now() - Date.parse(row.info.regroup) > 60_000;
             if (info.owner === null && row.info?.ownerTold) info.ownerOk = true; // se arregló: si vuelve a pasar, se avisa otra vez
-            const saved = await save(row, { status, reason: info.wait, finished_at: null, wake_at: stuck ? inSeconds(20) : kept && !past ? inSeconds(65) : nextLook(row, item) }, { ...info, ...(past ? { regroup: null } : {}) });
+            // El panel contesta, pero tiene detenidos los envíos (`slowAt`): el pedido se ve atrasado, no como si estuviera saliendo.
+            const slowAt = want && delayed({ ...row, status, info: { ...row.info, ...info } }) ? row.info?.slowAt ?? new Date().toISOString() : null;
+            const saved = await save(row, { status, reason: info.wait, finished_at: null, wake_at: stuck ? inSeconds(20) : kept && !past ? inSeconds(65) : nextLook(row, item) }, { ...info, slowAt, ...(past ? { regroup: null } : {}) });
             if (!saved) return load(row.id);
             const was = row.info ?? {}, now = saved.info ?? {};
-            if (status !== row.status || ['friend', 'goes', 'slotLate', 'owner', 'code', 'wait'].some((k) => (now[k] || null) !== (was[k] || null)) || !sameHour(now.readyAt, was.readyAt)) notifyOrder(row.order_id);
+            if (status !== row.status || ['friend', 'goes', 'slotLate', 'owner', 'code', 'wait', 'slowAt'].some((k) => (now[k] || null) !== (was[k] || null)) || !sameHour(now.readyAt, was.readyAt)) notifyOrder(row.order_id);
             if (want && status === 'processing') await tell(saved, data).catch((err) => console.error('❌ Regalos (aviso al cliente):', err.message));
+            if (slowAt) await tellSlow(saved);
             // Le falta algo que solo puede hacer el dueño (pavos, volver a vincular la cuenta): se avisa al saberlo, aunque
             // falten horas de amistad, y otra vez cuando ya tendría que salir. Sin motivo de espera, el panel está por enviarlo.
             const must = saved.info?.owner, fix = FIX.includes(saved.info?.code), early = ['waiting_friendship', 'pending_acceptance', 'not_added'].includes(saved.info?.friend) && !(fix && saved.info.bots > 0 && !saved.info.readyAt), stage = !must ? 0 : early ? 1 : saved.info.code ? 2 : 0;
@@ -916,7 +943,7 @@ async function write(row, make) {
         const o = (await c.query('SELECT id, order_id, status, lang, access_token, proof_key, customer_seen_at FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0];
         if (o?.status !== 'processing') return null;
         const rows = (await c.query(
-            `SELECT s.id, s.item_id, s.status, s.supplier_order_id, s.info, i.name, i.product_id, ${IS_LAST} AS last FROM supplier_orders s JOIN order_items i ON i.id = s.item_id
+            `SELECT s.id, s.item_id, s.status, s.supplier_order_id, s.sent_at, s.created_at, s.info, i.name, i.product_id, ${IS_LAST} AS last FROM supplier_orders s JOIN order_items i ON i.id = s.item_id
               WHERE s.order_id = $1 AND s.supplier = 'gift' AND lower(s.user_id) = lower($2) AND s.server = $3 ORDER BY s.item_id`, [row.order_id, row.user_id, row.server])).rows;
         const said = await make(rows, o, c);
         if (!said || !o.proof_key) return null; // sin chat
@@ -934,6 +961,22 @@ const tellLate = (lost, { bots, added }) => write(lost[0], async (rows, o, c) =>
     await markTold(rows, RANK.unavailable, 'late', null, c);
     return { auto: 'gift_wait', text: giftStepText('unavailable', { lang: o.lang, items: titles(mine, o), why: 'late', bots, added }) };
 });
+/** Ya tendría que haber salido y lleva más de diez minutos sin poder pedirse, o sin que el panel conteste o envíe. Lo que espera
+ *  por la amistad, por un envío libre o por el dueño tiene su propio aviso. */
+function delayed(row) {
+    const i = row.info ?? {}, hour = Date.parse(i.readyAt ?? '');
+    // Lo que el equipo detuvo, lo que quizá ya le llegó y lo que ya no está (o no estará) en la tienda no se le promete.
+    if (i.stop || i.cancelling || i.check || i.slotLate || Date.parse(i.leaves ?? '') <= Date.now() || tooLate(i)) return false;
+    if (!LIVE.includes(row.status) || !(['queued', 'sending'].includes(row.status) || !i.friend || i.goes || i.friend === 'ready' || hour <= Date.now())) return false;
+    return Date.now() - Date.parse(i.lostAt ?? '') > SLOW_MS || (giftsStopped() && sentAge(row) > SLOW_MS && !(hour + SLOW_MS > Date.now()));
+}
+/** Se le dice una sola vez por jugador y pedido, pase lo que pase después. */
+const tellSlow = (row) => write(row, async (rows, o, c) => {
+    const mine = rows.filter((r) => r.last && delayed(r));
+    if (!mine.length || rows.some((r) => r.info?.slowTold)) return null;
+    await c.query("UPDATE supplier_orders SET info = info || '{\"slowTold\": true}'::jsonb WHERE id = ANY($1)", [mine.map((r) => r.id)]);
+    return { auto: 'gift_wait', text: giftSlowText({ lang: o.lang, items: titles(mine, o) }) };
+}).catch((err) => console.error('❌ Regalos (aviso al cliente):', err.message));
 /** Un mensaje por paso y por jugador, y nunca hacia atrás: aunque Fortnite vaya y venga, no se le escribe dos veces lo mismo.
  *  `data`: lo que acaba de contestar el panel; lo guardado de sus otros regalos puede ser de hace un rato. */
 async function tell(row, data) {
@@ -974,9 +1017,9 @@ async function tell(row, data) {
 }
 
 /** Lo que ve el cliente en «Mi pedido»: por cada jugador, en qué va y qué le toca hacer.
- * @returns {Promise<null | { player: string, platform: string, status: string, message: string, readyAt: string|null, accounts: string[], bots?: number, added?: number, slotLate?: true, behind?: true, addBefore: string|null, wait?: number, unsure?: true,
+ * @returns {Promise<null | { player: string, platform: string, status: string, message: string, readyAt: string|null, accounts: string[], bots?: number, added?: number, slotLate?: true, behind?: true, addBefore: string|null, wait?: number, unsure?: true, slow?: true,
  *    items: { name: string, state: 'sent'|'sending'|'waiting'|'team', late?: true, readyAt?: string }[] }[]>} null = ese pedido va a mano, como siempre ·
- *    unsure: pidió comprobar y no se pudo · behind: a `readyAt` ya habrá cumplido las 48 h, pero recién ahí hay un envío libre · late: sale de la tienda antes de poder enviárselo · readyAt: desde cuándo puede salir ese */
+ *    unsure: pidió comprobar y no se pudo · slow: ya tendría que haber salido y los envíos están detenidos · behind: a `readyAt` ya habrá cumplido las 48 h, pero recién ahí hay un envío libre · late: sale de la tienda antes de poder enviárselo · readyAt: desde cuándo puede salir ese */
 export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) {
     if (!['payment_review', 'processing'].includes(order.status)) return null;
     const { form_data: form } = (await pool.query('SELECT form_data FROM orders WHERE id = $1', [order.id])).rows[0] ?? {};
@@ -991,7 +1034,7 @@ export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) 
         const t = giftTarget(it.details, form), row = rows.find((r) => r.item_id === it.id);
         if (!t.player) return null;
         const key = `${t.platform}|${t.player.toLowerCase()}`, g = groups.get(key) ?? { ...t, rows: [], items: [], offers: [] };
-        const state = !paid ? 'waiting' : ['completed', 'manual'].includes(row?.status) ? 'sent' : row?.status === 'sending' && row.supplier_order_id ? 'sending' : LIVE.includes(row?.status) || refused(row) ? 'waiting' : 'team';
+        const state = !paid ? 'waiting' : ['completed', 'manual'].includes(row?.status) ? 'sent' : row?.status === 'sending' && row.supplier_order_id && !delayed(row) ? 'sending' : LIVE.includes(row?.status) || refused(row) ? 'waiting' : 'team';
         g.items.push({ name: it.name, state, offer: it.product_id, leaves: LIVE.includes(row?.status) ? row.info?.leaves : null, goes: LIVE.includes(row?.status) && row.info?.goes, own: LIVE.includes(row?.status) && row.info?.friend ? row.info : null, refused: refused(row) });
         if (row) g.rows.push(row);
         if (state === 'waiting' && !refused(row)) g.offers.push(it.product_id);
@@ -1024,6 +1067,8 @@ export async function giftForCustomer(order, { refresh = false, ip = '' } = {}) 
             // Si de verdad se le preguntó a Fortnite, el motor mira ya mismo: el cliente no espera a la siguiente vuelta.
             if (refresh && paid && clear && !c.wait) { await pool.query("UPDATE supplier_orders SET wake_at = LEAST(wake_at, NOW()) WHERE id = ANY($1) AND status = 'processing'", [g.rows.map((r) => r.id)]); giftKick(); }
         }
+        // (Si acaba de contestar, ya volvió; salvo que conteste y lo detenido sean los envíos.)
+        if (paid && (!news || giftsStopped()) && g.rows.some(delayed)) out = { ...out, slow: true };
         // Cada objeto tiene su fecha: que uno ya no llegue no quita que los demás sí.
         // (Con `slotLate` en todo el grupo, el aviso de arriba ya lo cuenta; si es de uno solo, se dice en ese.)
         const late = (i) => { const own = !news && i.own; return i.state === 'waiting' && (own?.slotLate ? !out.slotLate : tooLate({ friend: own ? own.friend : out.status, readyAt: own ? own.readyAt : out.readyAt, leaves: i.leaves, goes: i.goes })); };
@@ -1100,7 +1145,7 @@ function conflictsOf(rows, to, accept) {
         sending.length && { ask: 'gift_sending', title: 'El regalo está saliendo ahora mismo', confirm: 'Seguir igual',
             error: `${names(sending)} se está enviando en este momento. Espera un minuto y vuelve a intentarlo: terminará enviado o cancelado.` },
         waiting.length && { ask: 'gift_waiting', title: 'Ese regalo todavía no sale', confirm: 'Sí, ya lo envié a mano',
-            error: `${names(waiting)} está en la cola de tu panel y saldrá solo. Si marcas el pedido como Entregado se cancela ese envío: hazlo solo si ya se lo enviaste a mano.` },
+            error: `${names(waiting)} ${waiting.every((r) => r.status === 'queued') ? 'todavía no se pidió a tu panel y saldrá solo. Si marcas el pedido como Entregado, ya no se pide' : 'está en la cola de tu panel y saldrá solo. Si marcas el pedido como Entregado se cancela ese envío'}: hazlo solo si ya se lo enviaste a mano.` },
     ].filter((a) => a && !accept.includes(a.ask));
 }
 
@@ -1343,6 +1388,7 @@ export function startGifts() {
         check();
         setInterval(check, 3600_000).unref();
     }
+    startPanelWatch();
     if (giftReady()) {
         console.log(giftMode() === 'test' ? '🧪 Regalos automáticos en modo PRUEBA (no se envía nada)' : '🎁 Regalos automáticos listos');
         giftKick();

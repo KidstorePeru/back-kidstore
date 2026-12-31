@@ -21,6 +21,8 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         now: () => Date.now() + api.skew, skew: 0, secret, hookUrl, calls: [], orders: [], events: [], players: {}, requests: {}, cancelled: 0,
         /** Antes de contestar: ({ method, path, body }) => undefined | { status, json, headers } | 'cut' (corta sin responder) | 'cut-after' (hace el trabajo y no responde) */
         on: null, sendDelay: 0, me: null,
+        /** Qué contesta GET /health: () => { status, json } | 'cut' (null = que todo va bien). */
+        health: null,
         /** La foto del comprobante (sus bytes; null = no la da) · cancelar y reintentar solo los objetos que se le digan (false = como antes del 2026-12-25: el pedido completo). */
         receipt: null, partial: true,
         /** Como antes del 2026-12-27: sin la hora de cada objeto. */
@@ -255,6 +257,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
         const call = { method: req.method, path: url.pathname, query: url.searchParams, body, key };
         api.calls.push(call);
         const send = ({ status, json, bytes, headers = {} }) => { if (bytes) { res.writeHead(status, headers); return res.end(bytes); } res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers }); res.end(JSON.stringify(json)); };
+        if (url.pathname === '/health') { const h = await api.health?.(call); return h === 'cut' ? req.socket.destroy() : send(h ?? { status: 200, json: { ok: true } }); } // sin clave
         if (!/^ks_(test|live)_/.test(key)) return send(fail(401, 'unauthorized', 'Falta la clave o no es válida.'));
         const special = await api.on?.(call);
         if (special === 'cut') return req.socket.destroy();
@@ -266,7 +269,7 @@ export async function startGiftApi({ port = 0, secret = 'whsec_prueba', hookUrl 
     api.url = `http://127.0.0.1:${server.address().port}`;
     api.fail = fail;
     api.close = () => new Promise((r) => { server.closeAllConnections(); server.close(r); });
-    api.reset = () => Object.assign(api, { skew: 0, calls: [], orders: [], events: [], players: {}, on: null, sendDelay: 0, me: null, receipt: null, partial: true, code: null, old: false, offers: api.offers.map(({ leaves: _l, ...o }) => o) });
+    api.reset = () => Object.assign(api, { skew: 0, calls: [], orders: [], events: [], players: {}, on: null, health: null, sendDelay: 0, me: null, receipt: null, partial: true, code: null, old: false, offers: api.offers.map(({ leaves: _l, ...o }) => o) });
     return api;
 }
 

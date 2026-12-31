@@ -48,6 +48,13 @@ function waitText(EN, { many, what, left, bots, added, why, readyAt, again, part
         : `⏳ ${line} Tenemos muchos pedidos y ${bot} todavía no ${n ? 'pueden' : 'puede'} ${part ? (many ? 'enviártelos' : 'enviártelo') : `enviarte ${what}`}. ${many ? 'Salen solos' : 'Sale solo'} apenas se pueda y te avisamos aquí.${end}`;
 }
 
+/** Ya tendría que haber salido y los envíos están detenidos: sin hora ni promesas, y sin contarle de quién es el problema. */
+export function giftSlowText({ lang, items = [] }) {
+    const EN = lang === 'EN', many = items.length !== 1, what = many ? (EN ? 'your gifts' : 'tus regalos') : bold(lit(items[0]));
+    return EN ? `⏳ *Your order is taking longer than usual.* Your payment is confirmed and your order is saved: we'll send you ${what} as soon as we can and let you know here. Sorry for the wait.`
+        : `⏳ *Tu pedido va a tardar más de lo normal.* Tu pago está confirmado y tu pedido está guardado: te enviamos ${what} apenas se pueda y te avisamos aquí. Disculpa la espera.`;
+}
+
 /** Ya se envió una parte: qué falta y por qué. `step`: 'unavailable' (con su `why`) o 'waiting_friendship' (con readyAt). */
 export function giftLeftText(step, { lang, items = [], readyAt, why, bots, added, behind }) {
     const EN = lang === 'EN', many = items.length > 1;

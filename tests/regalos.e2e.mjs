@@ -25,7 +25,7 @@ const pg = new EmbeddedPostgres({ databaseDir: join(dir, 'db'), user: 'postgres'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) { const v = await fn(); if (v) return v; } return fn(); };
 
-let pool, G, A, Test, limaWhen;
+let pool, G, A, Test, Health, limaWhen;
 before(async () => {
     await pg.initialise(); await pg.start(); await pg.createDatabase('reg');
     pool = (await import('../src/db.js')).default;
@@ -33,6 +33,7 @@ before(async () => {
     G = await import('../src/lib/gifts.js');
     A = await import('../src/lib/autoDelivery.js');
     Test = await import('../src/lib/giftTest.js');
+    Health = await import('../src/lib/giftHealth.js');
     ({ limaWhen } = await import('../src/lib/giftRules.js'));
     await until(() => fetch(`${URL}/ready`).then((r) => r.ok, () => false), 20_000);
 }, { timeout: 90_000 });
@@ -250,6 +251,187 @@ test('la API caída no se da por «no enviado»: se avisa al equipo y se sigue i
     api.on = null;
     await run(2);
     assert.deepEqual([(await last(id)).status, (await last(id)).info.lostAt], ['processing', null]);
+});
+
+/* ── El panel caído del todo ── */
+/** Como si el panel llevara `min` minutos sin contestar, con la web intentándolo todo ese rato. */
+const downFor = (id, min) => pool.query(`UPDATE supplier_orders SET created_at = NOW() - make_interval(mins => $2::int), info = info || jsonb_build_object('lostAt', NOW() - make_interval(mins => $2::int)) WHERE order_id = $1`, [id, min]);
+const mineOf = async (id) => call(`/orders/track/token_de_prueba_${(await pool.query('SELECT order_id FROM orders WHERE id = $1', [id])).rows[0].order_id}/messages`);
+const slowSaid = async (id) => (await chat(id)).filter((m) => /más de lo normal/.test(m.body));
+
+test('el panel caído del todo: se sigue pidiendo hasta que vuelva, se avisa una vez y sale uno solo, con su número y lo pagado', async () => {
+    api.on = () => 'cut';
+    const id = await order([gift('pico'), gift('traje')]);
+    await move(id, 'processing');
+    await until(async () => { const rs = await rows(id); return rs.length === 2 && rs.every((r) => r.status === 'queued' && r.info.lostAt) && G.giftsIdle(); });
+    assert.match((await last(id)).reason, /no responde\. Este regalo aún no se pidió: sale solo cuando vuelva/);
+    assert.deepEqual([alerts().length, (await slowSaid(id)).length, (await mineOf(id)).gift[0].slow], [0, 0, undefined], 'los primeros minutos no se dice nada');
+    for (const min of [12, 50, 170]) { await downFor(id, min); await run(2); }
+    assert.ok((await rows(id)).every((r) => r.status === 'queued'), 'casi tres horas después sigue en la cola');
+    await until(async () => alerts().length && (await slowSaid(id)).length);
+    assert.equal(alerts().filter((a) => /en pausa.*no responde: sale solo cuando vuelva\. Para enviarlo a mano, primero pulsa «Detener»\./.test(a)).length, 1, 'un aviso por el pedido, no uno por regalo');
+    const said = await slowSaid(id);
+    assert.equal(said.length, 1); assert.match(said[0].body, /Tu pago está confirmado y tu pedido está guardado: te enviamos tus regalos apenas se pueda/);
+    assert.doesNotMatch(said[0].body, /panel|servidor|pavos|bot/i);
+    assert.ok(said[0].body.split(/\s+/).length <= 50);
+    assert.equal((await mineOf(id)).gift[0].slow, true);
+    assert.equal(made().filter((c) => c.body.items).length, 0, 'no se llegó a pedir nada');
+    api.on = null; api.calls.length = 0;
+    await until(async () => (await rows(id)).every((r) => r.status === 'processing') || (await run(1), false));
+    assert.equal(made().length, 1);
+    const sent = made()[0].body, o = (await pool.query('SELECT order_id FROM orders WHERE id = $1', [id])).rows[0].order_id;
+    assert.ok(sent.external_id.startsWith(`${o}-${id}-`)); assert.deepEqual(sent.items.map((i) => i.paid_cents).sort(), [1040, 1950]);
+    assert.ok((await rows(id)).every((r) => r.info.lostAt === null));
+    assert.equal((await mineOf(id)).gift[0].slow, undefined);
+    await run(3);
+    assert.equal((await slowSaid(id)).length, 1);
+});
+
+test('el panel caído: lo que ya no hace falta no se pide al volver, y el equipo puede detenerlo o entregarlo a mano', async () => {
+    api.on = () => 'cut';
+    const [a, b, c] = [await order(), await order(), await order()];
+    for (const id of [a, b, c]) { await move(id, 'processing'); await until(async () => (await last(id))?.info.lostAt); await downFor(id, 40); }
+    assert.equal((await post(`/admin/gifts/orders/${a}/stop`, { row: Number((await last(a)).id) }, { admin: true })).http, 200);
+    assert.deepEqual([(await last(a)).status, await state(a)], ['held', 'processing']);
+    const no = await move(b, 'delivered');
+    assert.equal(no.http, 409); assert.equal(no.ask, 'gift_waiting');
+    assert.equal((await move(b, 'delivered', { accept: ['gift_waiting'] })).http, 200);
+    assert.equal((await refund(c)).http, 200);
+    api.on = null;
+    await run(4);
+    assert.equal(made().length + api.orders.length, 0);
+    assert.deepEqual([(await last(b)).status, (await last(c)).status], ['cancelled', 'cancelled']);
+});
+
+test('el panel caído: un día es el tope, una clave que no acepta no se espera, y si fue esta web la que estuvo apagada tampoco se pide sola', async () => {
+    api.on = () => 'cut';
+    const day = await order();
+    await move(day, 'processing'); await until(async () => (await last(day))?.info.lostAt);
+    await downFor(day, 25 * 60); await run(1);
+    assert.deepEqual([(await last(day)).status, /durante un día/.test((await last(day)).reason)], ['held', true]);
+    // Apagada esta web (nadie lo intentó en una hora) y el panel ya funciona: el equipo pudo enviarlo a mano mientras tanto.
+    const off = await order();
+    await move(off, 'processing'); await until(async () => (await last(off))?.info.lostAt && G.giftsIdle());
+    await pool.query("UPDATE supplier_orders SET info = info || jsonb_build_object('since', NOW() - INTERVAL '1 hour', 'lostAt', NOW() - INTERVAL '1 hour') WHERE order_id = $1", [off]);
+    api.on = null;
+    await run(1);
+    assert.deepEqual([(await last(off)).status, made().length], ['held', 0]);
+    G.clearGiftCache();
+    api.on = () => api.fail(401, 'key_revoked', 'Clave anulada.');
+    const key = await order();
+    await move(key, 'processing');
+    await until(async () => /no acepta la clave/.test((await last(key))?.reason ?? ''));
+    await pool.query("UPDATE supplier_orders SET created_at = NOW() - INTERVAL '31 minutes', info = info - 'since' WHERE order_id = $1", [key]);
+    await run(1);
+    assert.deepEqual([(await last(key)).status, (await last(key)).info.lostAt], ['held', null]);
+});
+
+test('ya estaba en la cola del panel y el panel se cae: al que espera su amistad no se le dice que tarda; al que ya salía, sí', async () => {
+    api.players = { Ana: { status: 'waiting_friendship', readyAt: Date.now() + 30 * H } };
+    const wait = await order(), go = await order([gift('pico', 'Beto')]);
+    for (const id of [wait, go]) { await move(id, 'processing'); await settled(id, 'processing'); }
+    api.on = () => 'cut';
+    for (const id of [wait, go]) await downFor(id, 15);
+    await run(2);
+    await until(async () => (await slowSaid(go)).length);
+    assert.deepEqual([(await slowSaid(wait)).length, (await slowSaid(go)).length, (await mineOf(wait)).gift[0].slow, (await mineOf(go)).gift[0].slow], [0, 1, undefined, true]);
+});
+
+test('¿funciona el panel?: se avisa a los diez minutos, una vez, y cuando vuelve; la clave no viaja', async () => {
+    const T0 = Date.now() - 600 * 60_000, at = (min) => Health.watchPanel(T0 + min * 60_000), stopped = (min) => Health.giftsStopped(T0 + min * 60_000);
+    const about = () => alerts().filter((a) => /[Tt]u panel de regalos (no responde|tiene un problema|ya funciona|ya está bien) — KidStore \|/.test(a));
+    const COPY = 'Se detuvo: la copia de seguridad', SENDS = 'Se detuvo: el envío de los regalos programados', fails = (...problems) => () => ({ status: 503, json: { ok: false, problems } });
+    await at(0);
+    api.health = () => 'cut';
+    await at(1); await at(9);
+    assert.deepEqual([about().length, stopped(9)], [0, false]);
+    await at(11); await at(12);
+    assert.deepEqual([about().length, stopped(12)], [1, true]); assert.match(about()[0], /no responde .*quedan guardados y salen solos/);
+    // Se reinicia esta web: ni lo repite ni pierde el «ya funciona».
+    await Health.loadPanelWatch(); await at(30);
+    assert.deepEqual([about().length, stopped(30)], [1, true]);
+    // El que está comprando y no pudo comprobarse, lo sabe; si el panel contesta, vale lo que dice.
+    api.on = ({ path }) => (path === '/customers/check' ? 'cut' : undefined);
+    assert.deepEqual([(await check('Nueva')).status, (await check('Nueva')).slow], ['unavailable_api', true]);
+    api.on = null;
+    assert.deepEqual([(await check('Nueva')).status, (await check('Nueva')).slow], ['ready', undefined]);
+    // Railway sin el panel publicado contesta 404: sigue caído. Una versión sin esa página, no es un fallo.
+    api.health = () => ({ status: 404, json: { status: 'error', code: 404, message: 'Application not found' } });
+    await at(31);
+    assert.deepEqual([about().length, stopped(31)], [1, true]);
+    api.health = () => ({ status: 404, json: {} });
+    await at(32);
+    assert.equal(about().length, 2); assert.match(about()[1], /ya funciona .*Los regalos que esperaban salen solos/);
+    assert.equal(stopped(32), false);
+    // Algo suyo se detuvo, pero los regalos siguen saliendo: lo sabe el equipo, no los clientes.
+    api.health = fails(COPY);
+    await at(100); await at(111);
+    assert.equal(about().length, 3); assert.match(about()[2], /copia de seguridad.*Los regalos siguen saliendo/);
+    // Un minuto sin contestar encima de eso no es «lleva diez minutos»; que se detengan los envíos, sí se avisa, y con su hora.
+    api.health = () => 'cut'; await at(200);
+    assert.equal(stopped(200), false);
+    api.health = fails(COPY); await at(201);
+    api.health = fails(COPY, SENDS); await at(300);
+    assert.deepEqual([about().length, stopped(300)], [3, false]);
+    await at(311);
+    assert.deepEqual([about().length, stopped(311)], [4, true]); assert.match(about()[3], /el envío de los regalos programados.*quedan guardados/);
+    // Vuelven los envíos y queda lo otro: un solo aviso; al arreglarse todo, no dice que los regalos estuvieron parados.
+    api.health = fails(COPY); await at(320); await at(340);
+    assert.equal(about().length, 5); assert.match(about()[4], /ya funciona .*salen solos\. Le queda algo menor: Se detuvo: la copia de seguridad/);
+    api.health = null; await at(341); await at(342);
+    assert.equal(about().length, 6); assert.match(about()[5], /ya está bien .*Ya se arregló: Se detuvo: la copia de seguridad\. Los regalos no se detuvieron/);
+    assert.equal((await pool.query("SELECT 1 FROM supplier_config WHERE key = 'gifts-health'")).rowCount, 0);
+    assert.ok(api.calls.filter((c) => c.path === '/health').every((c) => c.key === ''));
+});
+
+test('los envíos detenidos, pero la API contesta: el pedido se ve atrasado y al cliente se le dice una vez', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '20 minutes'");
+    await run(1);
+    assert.deepEqual([(await last(id)).info.slowAt, (await slowSaid(id)).length], [null, 0]);
+    api.health = () => ({ status: 503, json: { ok: false, problems: ['Se detuvo: el envío de los regalos programados'] } });
+    await Health.watchPanel(Date.now() - 12 * 60_000); await Health.watchPanel();
+    await run(2);
+    assert.ok((await last(id)).info.slowAt); assert.equal((await slowSaid(id)).length, 1); assert.equal((await mineOf(id)).gift[0].slow, true);
+    api.health = null; await Health.watchPanel(); await run(1);
+    assert.deepEqual([(await last(id)).info.slowAt, (await slowSaid(id)).length, (await mineOf(id)).gift[0].slow], [null, 1, undefined]);
+});
+
+test('el panel caído: no se promete lo que el equipo detuvo, lo que quizá ya llegó ni lo que salió de la tienda', async () => {
+    const ids = [];
+    for (const [who, info] of [['Uno', { stop: true }], ['Dos', { check: true }], ['Tres', { leaves: new Date(Date.now() - 60_000).toISOString() }], ['Cuatro', { slotLate: true }]]) {
+        const id = await order([gift('pico', who)]); await move(id, 'processing'); await settled(id, 'processing'); ids.push([id, info]);
+    }
+    await until(() => G.giftsIdle());
+    api.on = () => 'cut';
+    for (const [id, info] of ids) { await downFor(id, 15); await pool.query('UPDATE supplier_orders SET info = info || $2::jsonb WHERE order_id = $1', [id, info]); }
+    await run(2);
+    for (const [id, info] of ids) assert.deepEqual([(await slowSaid(id)).length, (await mineOf(id)).gift[0].slow], [0, undefined], JSON.stringify(info));
+});
+
+test('el panel vuelve a medias: lo que se avisó mientras esperaba no calla el aviso de que quizá ya se pidió', async () => {
+    api.on = () => 'cut';
+    const id = await order(); await move(id, 'processing'); await until(async () => (await last(id))?.info.lostAt);
+    await downFor(id, 12); await run(1); await until(() => alerts().length === 1);
+    api.on = ({ method, path }) => (method === 'POST' && path === '/orders' ? 'cut' : undefined);
+    G.clearGiftCache();
+    await until(async () => (await last(id)).status === 'sending' || (await run(1), false)); await until(() => G.giftsIdle());
+    await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '15 minutes'");
+    await run(2); await until(() => alerts().length === 2);
+    assert.match(alerts()[1], /No lo envíes a mano todavía/);
+});
+
+test('reintentar y que el panel no pueda guardarlo: no se repite sin fin en silencio', async () => {
+    const id = await order(); await move(id, 'processing'); await settled(id, 'processing');
+    await api.finish(api.orders[0], null, 'failed'); const bad = await settled(id, 'failed'); await until(() => alerts().length);
+    const before = alerts().length;
+    api.on = ({ path }) => (path.endsWith('/retry') ? { status: 500, json: {} } : undefined);
+    await again(id, bad); await until(async () => (await last(id)).info.lostAt && G.giftsIdle());
+    await downFor(id, 15); await pool.query("UPDATE supplier_orders SET sent_at = NOW() - INTERVAL '15 minutes'"); await run(2);
+    await until(async () => alerts().length > before && (await slowSaid(id)).length);
+    assert.equal(alerts().length, before + 1); assert.equal((await last(id)).status, 'sending');
+    api.on = null; await run(2);
+    assert.equal((await settled(id, 'processing')).info.lostAt, null);
 });
 
 test('cada «no» de la API queda para el equipo con un motivo claro', async () => {
